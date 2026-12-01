@@ -382,6 +382,14 @@ fi
 # ------------------------------------------------------------------------------
 check_test_kill_boundary() {
     local boundary="$1"
+    if [[ "${IS_TEST_FIXTURE}" -eq 1 && -n "${PS028_TEST_PAUSE_AT:-}" ]]; then
+        if [[ "${PS028_TEST_PAUSE_AT}" == "${boundary}" && -n "${PS028_TEST_PAUSE_READY_FILE:-}" && -n "${PS028_TEST_PAUSE_RELEASE_FILE:-}" ]]; then
+            touch "${PS028_TEST_PAUSE_READY_FILE}"
+            while [[ ! -f "${PS028_TEST_PAUSE_RELEASE_FILE}" ]]; do
+                sleep 0.05
+            done
+        fi
+    fi
     if [[ "${IS_TEST_FIXTURE}" -eq 1 && -n "${PS028_TEST_KILL_AT:-}" ]]; then
         if [[ "${PS028_TEST_KILL_AT}" == "${boundary}" ]]; then
             echo "[TEST_SIGKILL] Delivering genuine SIGKILL at boundary ${boundary} (PID $$)" >&2
@@ -451,7 +459,7 @@ except OSError as exc:
     sys.stderr.write(f"[ERROR] Lock file O_NOFOLLOW verification failed: {exc}\n")
     sys.exit(1)
 
-if os.environ.get("PS028_TEST_LOCK_WRONG_MODE", "0") == "1":
+if is_test and os.environ.get("PS028_TEST_LOCK_WRONG_MODE", "0") == "1":
     sys.stderr.write(f"[ERROR] Lock descriptor 200 wrong mode: {oct(st200.st_mode & 0o777)} (expected 0600)\n")
     sys.exit(1)
 
@@ -467,10 +475,10 @@ if mode_perm != 0o600:
         sys.stderr.write(f"[ERROR] Failed to fchmod lock descriptor 200: {exc}\n")
         sys.exit(1)
 
-if os.environ.get("PS028_TEST_LOCK_WRONG_OWNER", "0") == "1" or (not is_test and os.geteuid() == 0 and st200.st_uid != 0):
+if (is_test and os.environ.get("PS028_TEST_LOCK_WRONG_OWNER", "0") == "1") or (not is_test and os.geteuid() == 0 and st200.st_uid != 0):
     sys.stderr.write(f"[ERROR] Lock descriptor 200 wrong owner: UID={st200.st_uid} (expected 0)\n")
     sys.exit(1)
-if os.environ.get("PS028_TEST_LOCK_WRONG_GROUP", "0") == "1" or (not is_test and os.geteuid() == 0 and st200.st_gid != 0):
+if (is_test and os.environ.get("PS028_TEST_LOCK_WRONG_GROUP", "0") == "1") or (not is_test and os.geteuid() == 0 and st200.st_gid != 0):
     sys.stderr.write(f"[ERROR] Lock descriptor 200 wrong group: GID={st200.st_gid} (expected 0)\n")
     sys.exit(1)
 ' "${LOCK_FILE}" "${IS_TEST_FIXTURE}"
@@ -486,6 +494,406 @@ if os.environ.get("PS028_TEST_LOCK_WRONG_GROUP", "0") == "1" or (not is_test and
 if [[ "${DRY_RUN}" -eq 0 ]]; then
     acquire_deployment_lock
 fi
+
+# ------------------------------------------------------------------------------
+# Runtime Directory & Privilege Context Resolution (Pre-Recovery)
+# ------------------------------------------------------------------------------
+HAVE_RUNTIME_DIRS=0
+RUNTIME_DIRS=()
+if [[ "${IS_TEST_FIXTURE}" -eq 0 ]]; then
+    HAVE_RUNTIME_DIRS=1
+    RUNTIME_DIRS=("/run/ps028" "/var/log/ps028" "/var/lib/ps028")
+elif [[ -n "${PS028_TEST_RUNTIME_DIRS:-}" ]]; then
+    HAVE_RUNTIME_DIRS=1
+    read -r -a RUNTIME_DIRS <<< "${PS028_TEST_RUNTIME_DIRS}"
+fi
+
+AUDIT_ROOT_FLAG="1"
+if [[ "${IS_TEST_FIXTURE}" -eq 1 ]]; then
+    AUDIT_ROOT_FLAG="0"
+elif [[ "$(id -u)" -ne 0 ]]; then
+    AUDIT_ROOT_FLAG="0"
+fi
+
+LEGACY_LOCK_HELD=0
+EXTERNAL_LOCK_HELD=0
+
+acquire_legacy_lock_before_recovery() {
+    if [[ "${DRY_RUN}" -ne 0 || "${LEGACY_LOCK_HELD:-0}" -eq 1 ]]; then
+        return 0
+    fi
+
+    local sf_state="" sf_bak=""
+    if [[ -f "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
+        sf_state="$(grep '^STATE=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_bak="$(grep '^BACKUP_DIR=' "${STATE_FILE}" | cut -d= -f2 || true)"
+    fi
+
+    local existing_inst_dir=""
+    if [[ "${sf_state}" == "COMMITTED" ]]; then
+        # In COMMITTED state, acquire FD 201 on active TARGET_DIR/lab/.lab.lock (never solely through BACKUP_DIR).
+        # If TARGET_DIR lacks lab/.lab.lock in an older committed tx while BACKUP_DIR has it, preserve it via os.link first.
+        if [[ -d "${TARGET_DIR}/lab" && ! -L "${TARGET_DIR}" && ! -L "${TARGET_DIR}/lab" ]]; then
+            local t_lock="${TARGET_DIR}/lab/.lab.lock"
+            local b_lock=""
+            if [[ -n "${sf_bak}" && ! -L "${sf_bak}" && -d "${sf_bak}" && "$(dirname "${sf_bak}")" == "${TARGET_PARENT}" && "$(basename "${sf_bak}")" == .ps028_backup_* ]]; then
+                b_lock="${sf_bak}/lab/.lab.lock"
+            fi
+            if [[ -L "${t_lock}" ]]; then
+                echo "[ERROR] Active target legacy lock is a symlink: ${t_lock}. Refusing COMMITTED recovery." >&2
+                exit 1
+            fi
+            if [[ -e "${t_lock}" ]]; then
+                existing_inst_dir="${TARGET_DIR}"
+            elif [[ -n "${b_lock}" && -e "${b_lock}" ]]; then
+                python3 -B -c '
+import errno, os, pwd, stat, sys
+from pathlib import Path
+src_p, dst_p = Path(sys.argv[1]), Path(sys.argv[2])
+audit_root = (sys.argv[3] == "1")
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+if os.path.islink(str(src_p)) or os.path.islink(str(dst_p.parent)):
+    sys.stderr.write("[ERROR] COMMITTED legacy lock handoff refused: symlink path.\n")
+    sys.exit(1)
+try:
+    st_s = os.lstat(str(src_p))
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] COMMITTED legacy lock handoff cannot stat {src_p}: {exc}\n")
+    sys.exit(1)
+if stat.S_ISLNK(st_s.st_mode) or not stat.S_ISREG(st_s.st_mode):
+    sys.stderr.write(f"[ERROR] Backup legacy lock is not a regular file: {src_p}\n")
+    sys.exit(1)
+if (st_s.st_mode & 0o022) or (st_s.st_mode & 0o7000) or (st_s.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Backup legacy lock unsafe mode: {oct(st_s.st_mode & 0o7777)}\n")
+    sys.exit(1)
+if audit_root:
+    allowed = {(0, 0)}
+    try:
+        sv = pwd.getpwnam("ps028-sv")
+        allowed.add((sv.pw_uid, sv.pw_gid))
+    except Exception:
+        pass
+    if (st_s.st_uid, st_s.st_gid) not in allowed:
+        sys.stderr.write(f"[ERROR] Backup legacy lock unexpected ownership UID={st_s.st_uid}, GID={st_s.st_gid}\n")
+        sys.exit(1)
+st_d = os.lstat(str(dst_p.parent))
+if not stat.S_ISDIR(st_d.st_mode) or st_s.st_dev != st_d.st_dev:
+    sys.stderr.write("[ERROR] COMMITTED legacy lock handoff cross-device or invalid target dir.\n")
+    sys.exit(1)
+if os.path.lexists(str(dst_p)):
+    sys.stderr.write(f"[ERROR] Unexpected file at {dst_p} during COMMITTED lock handoff.\n")
+    sys.exit(1)
+os.link(str(src_p), str(dst_p))
+st_post = os.lstat(str(dst_p))
+if stat.S_ISLNK(st_post.st_mode) or not stat.S_ISREG(st_post.st_mode) or (st_post.st_dev, st_post.st_ino) != (st_s.st_dev, st_s.st_ino):
+    sys.stderr.write("[ERROR] COMMITTED legacy lock handoff inode verification failed.\n")
+    sys.exit(1)
+dfd = os.open(str(dst_p.parent), os.O_RDONLY | nofollow)
+try:
+    os.fsync(dfd)
+except OSError as exc:
+    if exc.errno != errno.EINVAL:
+        raise
+finally:
+    os.close(dfd)
+' "${b_lock}" "${t_lock}" "${AUDIT_ROOT_FLAG}"
+                existing_inst_dir="${TARGET_DIR}"
+            fi
+        fi
+    elif [[ -e "${TARGET_DIR}" ]]; then
+        if [[ -L "${TARGET_DIR}" || ! -d "${TARGET_DIR}" ]]; then
+            # Let existing target audit handle or fail closed on non-directory
+            return 0
+        fi
+        existing_inst_dir="${TARGET_DIR}"
+    elif [[ -n "${sf_bak}" && ! -L "${sf_bak}" && -d "${sf_bak}" ]]; then
+        if [[ "$(dirname "${sf_bak}")" == "${TARGET_PARENT}" && "$(basename "${sf_bak}")" == .ps028_backup_* ]]; then
+            existing_inst_dir="${sf_bak}"
+        fi
+    fi
+
+    if [[ -z "${existing_inst_dir}" ]]; then
+        return 0
+    fi
+
+    local legacy_lab_dir="${existing_inst_dir}/lab"
+    if [[ -L "${legacy_lab_dir}" ]]; then
+        echo "[ERROR] Legacy directory is a symlink: ${legacy_lab_dir}. Refusing deployment." >&2
+        exit 1
+    fi
+    if [[ ! -e "${legacy_lab_dir}" ]]; then
+        return 0
+    fi
+    if [[ ! -d "${legacy_lab_dir}" ]]; then
+        echo "[ERROR] Legacy path is not a directory: ${legacy_lab_dir}. Refusing deployment." >&2
+        exit 1
+    fi
+
+    # Validate installation root & lab/ directory security and prepare missing lab/.lab.lock safely
+    local legacy_lock_p="${legacy_lab_dir}/.lab.lock"
+    python3 -B -c '
+import errno, os, pwd, stat, sys
+inst_dir = sys.argv[1]
+lab_dir = sys.argv[2]
+lp = sys.argv[3]
+audit_root = (sys.argv[4] == "1")
+is_test = (sys.argv[5] == "1")
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+for label, dp in (("target_dir", inst_dir), ("Legacy directory", lab_dir)):
+    try:
+        st_d = os.lstat(dp)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Cannot stat {label} {dp}: {exc}\n")
+        sys.exit(1)
+    if stat.S_ISLNK(st_d.st_mode) or not stat.S_ISDIR(st_d.st_mode):
+        sys.stderr.write(f"[ERROR] {label} is not a regular directory: {dp}\n")
+        sys.exit(1)
+    if st_d.st_mode & 0o022:
+        if label == "target_dir":
+            sys.stderr.write(f"[ERROR] target_dir cannot be group- or world-writable ({oct(st_d.st_mode & 0o777)}): {dp}\n")
+        else:
+            sys.stderr.write(f"[ERROR] Legacy directory {dp} is group- or world-writable ({oct(st_d.st_mode & 0o777)})\n")
+        sys.exit(1)
+    if st_d.st_mode & 0o7000 or (st_d.st_mode & 0o777) not in (0o755, 0o750):
+        sys.stderr.write(f"[ERROR] {label} {dp} unsafe mode ({oct(st_d.st_mode & 0o7777)}). Allowed: 0755 or 0750\n")
+        sys.exit(1)
+    if audit_root and (st_d.st_uid != 0 or st_d.st_gid != 0):
+        sys.stderr.write(f"[ERROR] {label} {dp} unexpected ownership UID={st_d.st_uid}, GID={st_d.st_gid}\n")
+        sys.exit(1)
+
+if not os.path.lexists(lp):
+    try:
+        fd = os.open(lp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow, 0o644)
+        try:
+            os.fchmod(fd, 0o644)
+            if not is_test and os.geteuid() == 0:
+                os.fchown(fd, 0, 0)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        dfd = os.open(lab_dir, os.O_RDONLY | nofollow)
+        try:
+            os.fsync(dfd)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+        finally:
+            os.close(dfd)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Failed preparing legacy lock {lp} before recovery: {exc}\n")
+        sys.exit(1)
+' "${existing_inst_dir}" "${legacy_lab_dir}" "${legacy_lock_p}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+
+    if [[ -L "${legacy_lock_p}" || ! -f "${legacy_lock_p}" ]]; then
+        echo "[ERROR] Legacy runtime artifact is a symlink or non-regular file: lab/.lab.lock" >&2
+        exit 1
+    fi
+
+    exec 201<"${legacy_lock_p}"
+    python3 -B -c '
+import os, pwd, stat, sys
+lock_p = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+st201 = os.fstat(201)
+if not stat.S_ISREG(st201.st_mode):
+    sys.stderr.write("[ERROR] Legacy runtime artifact lab/.lab.lock is not a regular file.\n")
+    sys.exit(1)
+try:
+    fd_nf = os.open(lock_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    st_nf = os.fstat(fd_nf)
+    os.close(fd_nf)
+    if (st201.st_dev, st201.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write("[ERROR] Legacy lock inode mismatch (symlink race detected).\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Legacy lock O_NOFOLLOW verification failed: {exc}\n")
+    sys.exit(1)
+if st201.st_mode & 0o022:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock is group- or world-writable: {oct(st201.st_mode & 0o777)}\n")
+    sys.exit(1)
+if st201.st_mode & 0o7000:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock has special bits set: {oct(st201.st_mode)}\n")
+    sys.exit(1)
+if (st201.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock unsafe mode: {oct(st201.st_mode & 0o777)}\n")
+    sys.exit(1)
+chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+    u = st201.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+    g = st201.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+    allowed = {(0, 0)}
+    try:
+        sv_pw = pwd.getpwnam("ps028-sv")
+        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+    except Exception:
+        pass
+    if (u, g) not in allowed:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock unexpected ownership UID={u}, GID={g}\n")
+        sys.exit(1)
+' "${legacy_lock_p}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+
+    if ! flock -n 201; then
+        echo "[ERROR] Legacy lab lock lab/.lab.lock is actively held by a running process. Refusing deployment." >&2
+        exit 1
+    fi
+    LEGACY_LOCK_HELD=1
+    echo "[INFO] Acquired exclusive hold on legacy lab lock (FD 201) prior to recovery/deployment."
+}
+
+acquire_external_lock_before_recovery() {
+    if [[ "${DRY_RUN}" -ne 0 || "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
+        return 0
+    fi
+    local ext_lock_p=""
+    if [[ "${HAVE_RUNTIME_DIRS}" -eq 1 && -n "${RUNTIME_DIRS[0]:-}" ]]; then
+        ext_lock_p="${RUNTIME_DIRS[0]}/lab.lock"
+    elif [[ -f "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
+        ext_lock_p="$(grep '^CREATED_LOCK_FILE=' "${STATE_FILE}" | cut -d= -f2 || true)"
+    fi
+    if [[ -z "${ext_lock_p}" ]]; then
+        return 0
+    fi
+
+    local has_state="0"
+    local sf_lock_file="" sf_lock_dev="" sf_lock_ino=""
+    if [[ -e "${STATE_FILE}" ]]; then
+        if [[ -L "${STATE_FILE}" || ! -f "${STATE_FILE}" ]]; then
+            echo "[ERROR] Transaction state file is invalid or a symlink: ${STATE_FILE}. Refusing external lock acquisition." >&2
+            exit 1
+        fi
+        has_state="1"
+        sf_lock_file="$(grep '^CREATED_LOCK_FILE=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_lock_dev="$(grep '^CREATED_LOCK_DEV=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_lock_ino="$(grep '^CREATED_LOCK_INO=' "${STATE_FILE}" | cut -d= -f2 || true)"
+    fi
+
+    if [[ ! -e "${ext_lock_p}" && ! -L "${ext_lock_p}" ]]; then
+        # If no prior transaction journal exists, absent lock will be prepared before target exposure.
+        if [[ "${has_state}" -eq 0 ]]; then
+            return 0
+        fi
+        # Pending recovery: if runtime dir already exists safely, create the stable coordination inode BEFORE recovery mutations.
+        local lock_parent
+        lock_parent="$(dirname "${ext_lock_p}")"
+        if [[ ! -e "${lock_parent}" ]]; then
+            return 0
+        fi
+        python3 -B -c '
+import errno, os, stat, sys
+lp = sys.argv[1]
+lp_dir = sys.argv[2]
+audit_root = (sys.argv[3] == "1")
+is_test = (sys.argv[4] == "1")
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+try:
+    st_d = os.lstat(lp_dir)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Cannot stat runtime directory {lp_dir}: {exc}\n")
+    sys.exit(1)
+if stat.S_ISLNK(st_d.st_mode) or not stat.S_ISDIR(st_d.st_mode):
+    sys.stderr.write(f"[ERROR] Runtime path is not a regular directory: {lp_dir}\n")
+    sys.exit(1)
+if st_d.st_mode & 0o022 or st_d.st_mode & 0o7000 or (st_d.st_mode & 0o777) not in (0o755, 0o750):
+    sys.stderr.write(f"[ERROR] Runtime directory {lp_dir} has unsafe mode {oct(st_d.st_mode & 0o777)}\n")
+    sys.exit(1)
+if audit_root and (st_d.st_uid != 0 or st_d.st_gid != 0):
+    sys.stderr.write(f"[ERROR] Runtime directory {lp_dir} unexpected ownership uid={st_d.st_uid}, gid={st_d.st_gid}\n")
+    sys.exit(1)
+try:
+    fd = os.open(lp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow, 0o644)
+    try:
+        os.fchmod(fd, 0o644)
+        if not is_test and os.geteuid() == 0:
+            os.fchown(fd, 0, 0)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    dfd = os.open(lp_dir, os.O_RDONLY | nofollow)
+    try:
+        os.fsync(dfd)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+    finally:
+        os.close(dfd)
+except FileExistsError:
+    pass
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Failed creating external lab lock before recovery ({lp}): {exc}\n")
+    sys.exit(1)
+' "${ext_lock_p}" "${lock_parent}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+    fi
+
+    if [[ -L "${ext_lock_p}" || ! -f "${ext_lock_p}" ]]; then
+        echo "[ERROR] External lab lock is a symlink or non-regular file: ${ext_lock_p}" >&2
+        exit 1
+    fi
+
+    exec 202<"${ext_lock_p}"
+    python3 -B -c '
+import os, stat, sys
+lp = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+sf_file = sys.argv[4]
+sf_dev = sys.argv[5]
+sf_ino = sys.argv[6]
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+st202 = os.fstat(202)
+if not stat.S_ISREG(st202.st_mode):
+    sys.stderr.write(f"[ERROR] External lab lock is not a regular file: {lp}\n")
+    sys.exit(1)
+if st202.st_mode & 0o022:
+    sys.stderr.write(f"[ERROR] External lab lock has group/world-writable permissions ({oct(st202.st_mode & 0o777)}): {lp}\n")
+    sys.exit(1)
+if st202.st_mode & 0o7000:
+    sys.stderr.write(f"[ERROR] External lab lock has special bits set ({oct(st202.st_mode)}): {lp}\n")
+    sys.exit(1)
+if (st202.st_mode & 0o777) != 0o644:
+    sys.stderr.write(f"[ERROR] External lab lock unsafe mode {oct(st202.st_mode & 0o777)} at {lp} (allowed: ['\''0o644'\''])\n")
+    sys.exit(1)
+if audit_root and (st202.st_uid != 0 or st202.st_gid != 0):
+    sys.stderr.write(f"[ERROR] External lab lock unexpected ownership (uid={st202.st_uid}, gid={st202.st_gid}, expected root:root): {lp}\n")
+    sys.exit(1)
+if is_test and not audit_root:
+    chk_uid = os.environ.get("PS028_TEST_LOCK_FILE_UID")
+    chk_gid = os.environ.get("PS028_TEST_LOCK_FILE_GID")
+    if chk_uid or chk_gid:
+        u = int(chk_uid) if chk_uid else st202.st_uid
+        g = int(chk_gid) if chk_gid else st202.st_gid
+        if u != 0 or g != 0:
+            sys.stderr.write(f"[ERROR] External lab lock unexpected ownership (uid={u}, gid={g}, expected root:root): {lp}\n")
+            sys.exit(1)
+fd_nf = os.open(lp, os.O_RDONLY | nofollow)
+try:
+    st_nf = os.fstat(fd_nf)
+    if (st202.st_dev, st202.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write(f"[ERROR] External lock inode mismatch (race detected): {lp}\n")
+        sys.exit(1)
+finally:
+    os.close(fd_nf)
+if sf_file and os.path.abspath(sf_file) == os.path.abspath(lp) and sf_dev.isdigit() and sf_ino.isdigit():
+    if (st202.st_dev, st202.st_ino) != (int(sf_dev), int(sf_ino)):
+        sys.stderr.write(f"[ERROR] External lock inode mismatch vs prior transaction journal: {lp}\n")
+        sys.exit(1)
+' "${ext_lock_p}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}" "${sf_lock_file}" "${sf_lock_dev}" "${sf_lock_ino}"
+
+    if ! flock -n 202; then
+        echo "[ERROR] External lab lock ${ext_lock_p} is actively held by a running process. Refusing deployment." >&2
+        exit 1
+    fi
+    EXTERNAL_LOCK_HELD=1
+    echo "[INFO] Acquired exclusive hold on external lab lock (FD 202) prior to recovery/deployment."
+}
+
+# Strict lock acquisition order across recovery & deployment: FD 200 -> FD 201 -> FD 202
+acquire_legacy_lock_before_recovery
+acquire_external_lock_before_recovery
 
 # ------------------------------------------------------------------------------
 # Incomplete Prior Transaction Detection & Recovery (Sections C & D)
@@ -512,8 +920,8 @@ recover_prior_transaction() {
         fi
         echo "[WARN] Incomplete prior transaction detected in ${STATE_FILE}. Initiating state-dependent recovery..." >&2
 
-        python3 -c '
-import sys, os, stat, json, hashlib, subprocess, shutil, importlib.util, marshal
+        python3 -B -c '
+import sys, os, stat, json, hashlib, subprocess, shutil, importlib.util, marshal, fcntl
 from pathlib import Path
 
 state_file = Path(sys.argv[1])
@@ -530,7 +938,9 @@ if state_file.is_symlink() or not state_file.is_file():
 known_keys = {
     "STATE", "INSTALL_TYPE", "SUDOERS_EXISTED", "TARGET_DIR", "BACKUP_DIR",
     "TARGET_SUDOERS", "BACKUP_SUDOERS", "STAGING_DIR", "STAGING_SUDOERS",
-    "CREATED_RUNTIME_DIRS", "ORIGINAL_SUDOERS_SHA256", "NEW_SUDOERS_SHA256", "TIMESTAMP"
+    "CREATED_RUNTIME_DIRS", "CREATED_TEMP_FILES", "CREATED_LOCK_FILE",
+    "CREATED_LOCK_DEV", "CREATED_LOCK_INO",
+    "ORIGINAL_SUDOERS_SHA256", "NEW_SUDOERS_SHA256", "TIMESTAMP"
 }
 journal = {}
 with open(state_file, "r", encoding="utf-8") as f:
@@ -573,6 +983,10 @@ j_sudoers_bak = Path(journal["BACKUP_SUDOERS"]) if journal.get("BACKUP_SUDOERS")
 j_staging = Path(journal["STAGING_DIR"]) if journal.get("STAGING_DIR") else None
 j_staging_sudoers = Path(journal["STAGING_SUDOERS"]) if journal.get("STAGING_SUDOERS") else None
 created_rdirs = journal.get("CREATED_RUNTIME_DIRS", "").split()
+created_temp_files = journal.get("CREATED_TEMP_FILES", "").split()
+created_lock_file = Path(journal["CREATED_LOCK_FILE"]) if journal.get("CREATED_LOCK_FILE") else None
+created_lock_dev = journal.get("CREATED_LOCK_DEV", "").strip()
+created_lock_ino = journal.get("CREATED_LOCK_INO", "").strip()
 
 if j_target.resolve() != target_dir.resolve():
     sys.stderr.write(f"[ERROR] Journal TARGET_DIR mismatch: {j_target} vs {target_dir}\n")
@@ -776,9 +1190,63 @@ def verify_manifest(dir_path):
                 except Exception as exc:
                     return False, f"Bytecode cache file {rel_file} invalid code object: {exc}"
                 continue
+            if rel_file == "lab/.lab.lock":
+                if not is_test:
+                    allowed_lock_owners = {(0, 0)}
+                    try:
+                        import pwd as _pwd
+                        _sv = _pwd.getpwnam("ps028-sv")
+                        allowed_lock_owners.add((_sv.pw_uid, _sv.pw_gid))
+                    except Exception:
+                        pass
+                    if (st_f.st_uid, st_f.st_gid) not in allowed_lock_owners:
+                        return False, f"Legacy lock {rel_file} unexpected ownership UID={st_f.st_uid}, GID={st_f.st_gid}"
+                if (st_f.st_mode & 0o022) or (st_f.st_mode & 0o7000) or (st_f.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+                    return False, f"Legacy lock {rel_file} unsafe mode: {oct(st_f.st_mode & 0o7777)}"
+                continue
             if rel_file != "deployment_manifest.json" and rel_file not in expected_files:
                 return False, f"Unmanifested extra file on disk: {rel_file}"
     return True, "OK"
+
+def _safe_unlink_tracked_file(entry_str, check_flock=False, exp_dev_str="", exp_ino_str=""):
+    parts = entry_str.split("|")
+    p = Path(parts[0])
+    if len(parts) == 3:
+        exp_dev_str = parts[1]
+        exp_ino_str = parts[2]
+    if ".." in p.parts or not str(p).startswith("/"):
+        return
+    if os.path.islink(str(p)):
+        return
+    try:
+        st_p = os.lstat(str(p))
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    if not stat.S_ISREG(st_p.st_mode):
+        return
+    if exp_dev_str and exp_ino_str:
+        if (st_p.st_dev, st_p.st_ino) != (int(exp_dev_str), int(exp_ino_str)):
+            sys.stderr.write(f"[WARN] Tracked file {p} inode mismatch ({st_p.st_dev}:{st_p.st_ino} vs {exp_dev_str}:{exp_ino_str}); refusing to unlink.\n")
+            return
+    if check_flock:
+        try:
+            fd_c = os.open(str(p), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fcntl.flock(fd_c, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd_c, fcntl.LOCK_UN)
+            except (BlockingIOError, OSError):
+                sys.stderr.write(f"[WARN] Tracked lock file {p} is currently held; refusing to unlink during recovery.\n")
+                return
+            finally:
+                os.close(fd_c)
+        except OSError:
+            return
+    try:
+        p.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 if state == "COMMITTED":
     if not target_dir.is_dir() or target_dir.is_symlink():
@@ -809,6 +1277,51 @@ if state == "COMMITTED":
             sys.exit(1)
 
     if j_backup and j_backup.is_dir() and not j_backup.is_symlink():
+        bak_lock = j_backup / "lab" / ".lab.lock"
+        tgt_lock = target_dir / "lab" / ".lab.lock"
+        if os.path.lexists(str(bak_lock)):
+            if os.path.islink(str(bak_lock)):
+                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is a symlink: {bak_lock}\n")
+                sys.exit(1)
+            st_bak_l = os.lstat(str(bak_lock))
+            if not stat.S_ISREG(st_bak_l.st_mode):
+                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is not regular: {bak_lock}\n")
+                sys.exit(1)
+            if (st_bak_l.st_mode & 0o022) or (st_bak_l.st_mode & 0o7000) or (st_bak_l.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unsafe mode: {oct(st_bak_l.st_mode & 0o7777)}\n")
+                sys.exit(1)
+            if not is_test:
+                import pwd as _pwd
+                allowed_owners = {(0, 0)}
+                try:
+                    _sv = _pwd.getpwnam("ps028-sv")
+                    allowed_owners.add((_sv.pw_uid, _sv.pw_gid))
+                except Exception:
+                    pass
+                if (st_bak_l.st_uid, st_bak_l.st_gid) not in allowed_owners:
+                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unexpected owner UID={st_bak_l.st_uid}, GID={st_bak_l.st_gid}\n")
+                    sys.exit(1)
+            if os.path.lexists(str(tgt_lock)):
+                if os.path.islink(str(tgt_lock)):
+                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: active legacy lock is a symlink: {tgt_lock}\n")
+                    sys.exit(1)
+                st_tgt_l = os.lstat(str(tgt_lock))
+                if not stat.S_ISREG(st_tgt_l.st_mode) or (st_tgt_l.st_dev, st_tgt_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
+                    sys.stderr.write(
+                        f"[ERROR] COMMITTED recovery failed: active legacy lock {tgt_lock} inode "
+                        f"({st_tgt_l.st_dev}:{st_tgt_l.st_ino}) != backup lock {bak_lock} ({st_bak_l.st_dev}:{st_bak_l.st_ino})\n"
+                    )
+                    sys.exit(1)
+            else:
+                st_tgt_dir = os.lstat(str(tgt_lock.parent))
+                if not stat.S_ISDIR(st_tgt_dir.st_mode) or st_bak_l.st_dev != st_tgt_dir.st_dev:
+                    sys.stderr.write("[ERROR] COMMITTED recovery failed: cannot hard-link legacy lock across devices.\n")
+                    sys.exit(1)
+                os.link(str(bak_lock), str(tgt_lock))
+                st_post_l = os.lstat(str(tgt_lock))
+                if (st_post_l.st_dev, st_post_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
+                    sys.stderr.write("[ERROR] COMMITTED recovery failed: legacy lock hard-link inode mismatch.\n")
+                    sys.exit(1)
         shutil.rmtree(j_backup, ignore_errors=True)
     if j_sudoers_bak and j_sudoers_bak.is_file() and not j_sudoers_bak.is_symlink():
         j_sudoers_bak.unlink()
@@ -816,6 +1329,8 @@ if state == "COMMITTED":
         shutil.rmtree(j_staging, ignore_errors=True)
     if j_staging_sudoers and j_staging_sudoers.is_file() and not j_staging_sudoers.is_symlink():
         j_staging_sudoers.unlink()
+    for tf_str in created_temp_files:
+        _safe_unlink_tracked_file(tf_str)
     state_file.unlink()
     print("[OK] COMMITTED transaction verified and finalized.")
     sys.exit(0)
@@ -908,6 +1423,13 @@ if j_staging and j_staging.is_dir() and not j_staging.is_symlink():
 if j_staging_sudoers and j_staging_sudoers.is_file() and not j_staging_sudoers.is_symlink():
     j_staging_sudoers.unlink()
 
+for tf_str in created_temp_files:
+    _safe_unlink_tracked_file(tf_str)
+
+# Preserve external lab.lock across recovery as a stable coordination inode (FD 202 remains held)
+if created_lock_file is not None and os.path.lexists(str(created_lock_file)):
+    print(f"[INFO] Preserving external lab lock coordination inode across recovery: {created_lock_file}")
+
 for rdir_str in created_rdirs:
     rp = Path(rdir_str)
     if rp.is_dir() and not rp.is_symlink():
@@ -915,6 +1437,15 @@ for rdir_str in created_rdirs:
             rp.rmdir()
         except OSError:
             pass
+
+if is_test and os.environ.get("PS028_TEST_PAUSE_AT") == "DURING_RECOVERY_MUTATION":
+    rdy_f = os.environ.get("PS028_TEST_PAUSE_READY_FILE")
+    rel_f = os.environ.get("PS028_TEST_PAUSE_RELEASE_FILE")
+    if rdy_f and rel_f:
+        import time as _time
+        Path(rdy_f).write_text("paused\n", encoding="utf-8")
+        while not os.path.exists(rel_f):
+            _time.sleep(0.05)
 
 if install_type == "upgrade" and (not target_dir.is_dir() or target_dir.is_symlink()):
     sys.stderr.write("[ERROR] Recovery failed: restored target directory is missing. Manual recovery required.\n")
@@ -953,6 +1484,13 @@ sys.exit(0)
 }
 
 recover_prior_transaction
+
+# If crash recovery removed a partial fresh installation directory, release its transient FD 201
+if [[ "${LEGACY_LOCK_HELD:-0}" -eq 1 && ! -e "${TARGET_DIR}" ]]; then
+    flock -u 201 2>/dev/null || true
+    exec 201>&- 2>/dev/null || true
+    LEGACY_LOCK_HELD=0
+fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[INFO] Running in --dry-run mode (no files will be written to host)."
@@ -1344,15 +1882,68 @@ if [[ -e "${TARGET_DIR}" ]]; then
 
     echo "[INFO] Existing target installation detected at ${TARGET_DIR}. Auditing existing installation integrity before upgrade..."
 
-    AUDIT_ROOT_FLAG="1"
-    if [[ "${IS_TEST_FIXTURE}" -eq 1 ]]; then
-        AUDIT_ROOT_FLAG="0"
-    elif [[ "$(id -u)" -ne 0 ]]; then
-        AUDIT_ROOT_FLAG="0"
+    # Acquire exclusive flock on legacy lab/.lab.lock if not already held from pre-recovery
+    # (lock order: FD 200 -> FD 201 -> FD 202).
+    LEGACY_LOCK_PATH="${TARGET_DIR}/lab/.lab.lock"
+    if [[ "${DRY_RUN}" -eq 0 && "${LEGACY_LOCK_HELD:-0}" -eq 0 && -e "${LEGACY_LOCK_PATH}" ]]; then
+        if [[ -L "${LEGACY_LOCK_PATH}" || ! -f "${LEGACY_LOCK_PATH}" ]]; then
+            echo "[ERROR] Legacy runtime artifact is a symlink or non-regular file: lab/.lab.lock" >&2
+            exit 1
+        fi
+        exec 201<"${LEGACY_LOCK_PATH}"
+        python3 -B -c '
+import os, sys, stat, fcntl, pwd
+lock_p = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+st201 = os.fstat(201)
+if not stat.S_ISREG(st201.st_mode):
+    sys.stderr.write("[ERROR] Legacy runtime artifact lab/.lab.lock is not a regular file.\n")
+    sys.exit(1)
+try:
+    fd_nf = os.open(lock_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    st_nf = os.fstat(fd_nf)
+    os.close(fd_nf)
+    if (st201.st_dev, st201.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write("[ERROR] Legacy lock inode mismatch (symlink race detected).\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Legacy lock O_NOFOLLOW verification failed: {exc}\n")
+    sys.exit(1)
+if st201.st_mode & 0o022:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock is group- or world-writable: {oct(st201.st_mode & 0o777)}\n")
+    sys.exit(1)
+if st201.st_mode & 0o7000:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock has special bits set: {oct(st201.st_mode)}\n")
+    sys.exit(1)
+if (st201.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock unsafe mode: {oct(st201.st_mode & 0o777)}\n")
+    sys.exit(1)
+chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+    u = st201.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+    g = st201.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+    allowed = {(0, 0)}
+    try:
+        sv_pw = pwd.getpwnam("ps028-sv")
+        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+    except Exception:
+        pass
+    if (u, g) not in allowed:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.lab.lock unexpected ownership UID={u}, GID={g}\n")
+        sys.exit(1)
+' "${LEGACY_LOCK_PATH}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+        if ! flock -n 201; then
+            echo "[ERROR] Legacy lab lock lab/.lab.lock is actively held by a running process. Refusing deployment." >&2
+            exit 1
+        fi
+        LEGACY_LOCK_HELD=1
+        echo "[INFO] Acquired exclusive hold on legacy lab lock (FD 201) for replacement transaction."
     fi
 
-    python3 -c '
-import sys, json, hashlib, os, subprocess, importlib.util, marshal, stat
+    python3 -B -c '
+import sys, json, hashlib, os, subprocess, importlib.util, marshal, stat, fcntl, pwd
 from pathlib import Path
 
 target_dir = Path(sys.argv[1])
@@ -1360,6 +1951,231 @@ audit_root = (sys.argv[2] == "1")
 migrate_unmanifested = (sys.argv[3] == "1")
 repo_root = Path(sys.argv[4])
 legacy_baseline_commit = sys.argv[5].strip() if len(sys.argv) > 5 else ""
+legacy_lock_held = (sys.argv[6] == "1") if len(sys.argv) > 6 else False
+is_test = (sys.argv[7] == "1") if len(sys.argv) > 7 else False
+
+proc_root = Path(os.environ["PS028_TEST_PROC_DIR"]) if (is_test and os.environ.get("PS028_TEST_PROC_DIR")) else Path("/proc")
+netns_root = Path(os.environ["PS028_TEST_NETNS_DIR"]) if (is_test and os.environ.get("PS028_TEST_NETNS_DIR")) else None
+
+def _std_is_alive_proc(pid):
+    p_dir = proc_root / str(pid)
+    if str(proc_root) != "/proc":
+        return p_dir.is_dir()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    stat_f = p_dir / "stat"
+    if stat_f.is_file():
+        try:
+            content = stat_f.read_text(encoding="utf-8", errors="replace").strip()
+            rparen = content.rfind(")")
+            if rparen != -1 and len(content) > rparen + 2:
+                if content[rparen + 2] == "Z":
+                    return False
+        except OSError:
+            pass
+    return True
+
+def _std_get_proc_starttime(pid):
+    stat_f = proc_root / str(pid) / "stat"
+    if not stat_f.is_file():
+        return None
+    try:
+        content = stat_f.read_text(encoding="utf-8", errors="replace").strip()
+        rparen = content.rfind(")")
+        if rparen == -1 or rparen + 2 >= len(content):
+            return None
+        rest = content[rparen + 2:].split()
+        if len(rest) > 19:
+            return int(rest[19])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+def _std_verify_process_cmdline_and_netns(pid, expected_cmd="nginx", expected_netns="ps028-sv"):
+    if not _std_is_alive_proc(pid):
+        return False, f"Process {pid} is not alive"
+    cmd_file = proc_root / str(pid) / "cmdline"
+    try:
+        cmdline = cmd_file.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace")
+        if expected_cmd not in cmdline:
+            return False, f"Process cmdline mismatch (expected {expected_cmd!r}, got {cmdline.strip()!r})"
+    except OSError as exc:
+        return False, f"Failed to read {cmd_file}: {exc}"
+
+    if expected_netns and (str(proc_root) == "/proc" or netns_root is not None):
+        if netns_root is not None:
+            netns_p = netns_root / expected_netns
+        else:
+            netns_p = Path(f"/run/netns/{expected_netns}")
+            if not netns_p.exists():
+                netns_p = Path(f"/var/run/netns/{expected_netns}")
+        proc_ns = proc_root / str(pid) / "ns" / "net"
+        if not netns_p.exists():
+            return False, f"Expected network namespace {expected_netns!r} does not exist"
+        if not proc_ns.exists():
+            return False, f"Cannot inspect network namespace for PID {pid}"
+        try:
+            st_target = netns_p.stat()
+            st_proc = proc_ns.stat()
+            if (st_target.st_ino, st_target.st_dev) != (st_proc.st_ino, st_proc.st_dev):
+                return False, f"Process netns mismatch (expected {expected_netns!r})"
+        except OSError as exc:
+            return False, f"Failed to verify netns inode: {exc}"
+    return True, "OK"
+
+LEGACY_RUNTIME_ARTIFACTS = {
+    "lab/.lab.lock",
+    "lab/access.log",
+    "lab/error.log",
+    "lab/nginx.pid",
+}
+
+def _check_artifact_security(rel_path, f_path, st_stat, allowed_modes=(0o644, 0o640, 0o600), allow_sv=True):
+    if os.path.islink(str(f_path)) or stat.S_ISLNK(st_stat.st_mode):
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact is a symlink: {rel_path}\n")
+        sys.exit(1)
+    if not stat.S_ISREG(st_stat.st_mode):
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact is not a regular file: {rel_path}\n")
+        sys.exit(1)
+    if st_stat.st_mode & 0o022:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact is group- or world-writable: {rel_path} (mode {oct(st_stat.st_mode & 0o777)})\n")
+        sys.exit(1)
+    if st_stat.st_mode & 0o7000:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact has special bits set: {rel_path}\n")
+        sys.exit(1)
+    perm_mode = st_stat.st_mode & 0o777
+    if perm_mode not in allowed_modes:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact {rel_path} unsafe mode: {oct(perm_mode)}. Allowed: {[oct(m) for m in allowed_modes]}\n")
+        sys.exit(1)
+
+    chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+    chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+    if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+        u = st_stat.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+        g = st_stat.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+        allowed_pairs = {(0, 0)}
+        if allow_sv:
+            try:
+                sv_pw = pwd.getpwnam("ps028-sv")
+                allowed_pairs.add((sv_pw.pw_uid, sv_pw.pw_gid))
+            except Exception:
+                pass
+        if (u, g) not in allowed_pairs:
+            sys.stderr.write(
+                f"[ERROR] Legacy runtime artifact {rel_path} unexpected ownership UID={u}, GID={g} "
+                "(expected root:root or ps028-sv:ps028-sv)\n"
+            )
+            sys.exit(1)
+
+def verify_nginx_pid_file(f_path, label, st_stat):
+    _check_artifact_security(label, f_path, st_stat, allowed_modes=(0o644, 0o640, 0o600), allow_sv=True)
+    try:
+        fd_p = os.open(str(f_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            st_fd = os.fstat(fd_p)
+            if (st_fd.st_dev, st_fd.st_ino) != (st_stat.st_dev, st_stat.st_ino):
+                sys.stderr.write(f"[ERROR] PID file {label} inode changed during audit.\n")
+                sys.exit(1)
+            pid_raw = os.read(fd_p, 64).decode("utf-8", errors="strict").strip()
+        finally:
+            os.close(fd_p)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Cannot safely read PID file {label}: {exc}\n")
+        sys.exit(1)
+
+    if not pid_raw:
+        print(f"[INFO] Audited PID artifact: {label} (status: EMPTY / STALE)")
+        return
+    try:
+        legacy_pid = int(pid_raw)
+        if legacy_pid <= 0 or legacy_pid > 4194304:
+            raise ValueError("PID out of range")
+    except Exception as exc:
+        sys.stderr.write(f"[ERROR] PID file {label} contains malformed or unparseable PID '\''{pid_raw}'\'': {exc}. Manual operator review required.\n")
+        sys.exit(1)
+
+    if not _std_is_alive_proc(legacy_pid) and not (proc_root / str(legacy_pid)).exists():
+        print(f"[INFO] Audited PID artifact: {label} (status: STALE, PID {legacy_pid} inactive)")
+        return
+
+    st1 = _std_get_proc_starttime(legacy_pid)
+    is_valid, reason = _std_verify_process_cmdline_and_netns(legacy_pid, "nginx", "ps028-sv")
+    st2 = _std_get_proc_starttime(legacy_pid)
+
+    if st1 is not None and st2 is not None and st1 != st2:
+        sys.stderr.write(f"[ERROR] Process PID reuse detected for PID {legacy_pid} during audit of {label}. Manual operator review required.\n")
+        sys.exit(1)
+
+    if not _std_is_alive_proc(legacy_pid):
+        print(f"[INFO] Audited PID artifact: {label} (status: STALE, PID {legacy_pid} exited during audit)")
+        return
+
+    if is_valid:
+        sys.stderr.write(
+            f"[ERROR] Active Nginx process detected (PID {legacy_pid}) in ps028-sv from PID file {label}. "
+            "Stop Nginx service before deploying upgrade.\n"
+        )
+        sys.exit(1)
+    else:
+        sys.stderr.write(
+            f"[ERROR] PID file {label} references active PID {legacy_pid} whose Nginx/ps028-sv identity could not be verified ({reason}). "
+            "Ambiguous non-empty PID file requires operator review.\n"
+        )
+        sys.exit(1)
+
+def audit_legacy_artifact(rel_path, f_path, st_stat):
+    _check_artifact_security(rel_path, f_path, st_stat, allowed_modes=(0o644, 0o640, 0o600), allow_sv=True)
+
+    # 1. Lock file probe
+    if rel_path == "lab/.lab.lock":
+        if legacy_lock_held:
+            print(f"[INFO] Audited legacy runtime artifact: {rel_path} (lock probe: HELD BY DEPLOY TRANSACTION, mode: {oct(st_stat.st_mode & 0o777)})")
+            return
+        try:
+            probe_fd = os.open(str(f_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as exc:
+            sys.stderr.write(f"[ERROR] Cannot probe legacy lock file {rel_path}: {exc}\n")
+            sys.exit(1)
+
+        try:
+            fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            os.close(probe_fd)
+        except (BlockingIOError, OSError):
+            os.close(probe_fd)
+            sys.stderr.write(f"[ERROR] Legacy lab lock {rel_path} is actively held by a running process. Refusing deployment.\n")
+            sys.exit(1)
+        print(f"[INFO] Audited legacy runtime artifact: {rel_path} (lock probe: NOT HELD, mode: {oct(st_stat.st_mode & 0o777)})")
+        return
+
+    # 2. PID file check
+    if rel_path == "lab/nginx.pid":
+        verify_nginx_pid_file(f_path, rel_path, st_stat)
+        return
+
+    # 3. Log files
+    if rel_path in ("lab/access.log", "lab/error.log"):
+        log_sz = st_stat.st_size
+        if log_sz == 0:
+            print(f"[INFO] Audited legacy runtime artifact: {rel_path} (size: 0 bytes, empty)")
+        else:
+            fd_l = os.open(str(f_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                log_bytes = b""
+                while True:
+                    chunk = os.read(fd_l, 65536)
+                    if not chunk:
+                        break
+                    log_bytes += chunk
+                log_sha = hashlib.sha256(log_bytes).hexdigest()
+            finally:
+                os.close(fd_l)
+            print(f"[INFO] Audited legacy runtime artifact: {rel_path} (size: {log_sz} bytes, SHA-256: {log_sha[:12]}...)")
+        return
 
 def norm_mode(m):
     if isinstance(m, int):
@@ -1589,6 +2405,9 @@ if manifest_file.exists():
             if fn == "deployment_manifest.json":
                 continue
             if rel not in registered_files:
+                if rel in LEGACY_RUNTIME_ARTIFACTS:
+                    audit_legacy_artifact(rel, fp, st_f)
+                    continue
                 sys.stderr.write(f"[ERROR] Unmanifested file detected in existing installation: {rel}\n")
                 sys.exit(1)
 
@@ -1706,6 +2525,9 @@ else:
                 continue # do not treat .pyc as tracked source module
 
             if rel not in KNOWN_HISTORICAL_FILES:
+                if rel in LEGACY_RUNTIME_ARTIFACTS:
+                    audit_legacy_artifact(rel, fp, st)
+                    continue
                 sys.stderr.write(f"[ERROR] Legacy installation contains unknown extra file: {rel}\n")
                 sys.exit(1)
 
@@ -1792,7 +2614,7 @@ else:
 
     matched_commit = matching_commits[0]
     print(f"[OK] Legacy unmanifested installation verified against authentic Git commit {matched_commit}.")
-' "${TARGET_DIR}" "${AUDIT_ROOT_FLAG}" "${MIGRATE_UNMANIFESTED}" "${REPO_ROOT}" "${LEGACY_BASELINE_COMMIT}"
+' "${TARGET_DIR}" "${AUDIT_ROOT_FLAG}" "${MIGRATE_UNMANIFESTED}" "${REPO_ROOT}" "${LEGACY_BASELINE_COMMIT}" "${LEGACY_LOCK_HELD}" "${IS_TEST_FIXTURE}"
 
     if [[ -f "${TARGET_SUDOERS}" ]]; then
         if [[ -L "${TARGET_SUDOERS}" ]]; then
@@ -1807,6 +2629,410 @@ else:
 
     echo "[OK] Existing target installation passed comprehensive integrity audit."
     IS_UPGRADE=1
+fi
+
+# ------------------------------------------------------------------------------
+# Runtime & Predictive Migration Audit (Runs in Both Dry-Run & Live Modes)
+# ------------------------------------------------------------------------------
+MIGRATION_PLAN_B64=""
+
+if [[ "${HAVE_RUNTIME_DIRS}" -eq 1 ]]; then
+    RUNTIME_AUDIT_OUT="$(python3 -B -c '
+import sys, os, stat, hashlib, pwd, fcntl, json, base64
+from pathlib import Path
+
+target_dir = Path(sys.argv[1])
+is_test = (sys.argv[2] == "1")
+audit_root = (sys.argv[3] == "1")
+is_upgrade = (sys.argv[4] == "1")
+dry_run = (sys.argv[5] == "1")
+rdirs = [Path(p) for p in sys.argv[6:]]
+
+proc_root = Path(os.environ["PS028_TEST_PROC_DIR"]) if (is_test and os.environ.get("PS028_TEST_PROC_DIR")) else Path("/proc")
+netns_root = Path(os.environ["PS028_TEST_NETNS_DIR"]) if (is_test and os.environ.get("PS028_TEST_NETNS_DIR")) else None
+nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+def _std_is_alive_proc(pid):
+    p_dir = proc_root / str(pid)
+    if str(proc_root) != "/proc":
+        return p_dir.is_dir()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    stat_f = p_dir / "stat"
+    if stat_f.is_file():
+        try:
+            content = stat_f.read_text(encoding="utf-8", errors="replace").strip()
+            rparen = content.rfind(")")
+            if rparen != -1 and len(content) > rparen + 2:
+                if content[rparen + 2] == "Z":
+                    return False
+        except OSError:
+            pass
+    return True
+
+def _std_get_proc_starttime(pid):
+    stat_f = proc_root / str(pid) / "stat"
+    if not stat_f.is_file():
+        return None
+    try:
+        content = stat_f.read_text(encoding="utf-8", errors="replace").strip()
+        rparen = content.rfind(")")
+        if rparen == -1 or rparen + 2 >= len(content):
+            return None
+        rest = content[rparen + 2:].split()
+        if len(rest) > 19:
+            return int(rest[19])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+def _std_verify_process_cmdline_and_netns(pid, expected_cmd="nginx", expected_netns="ps028-sv"):
+    if not _std_is_alive_proc(pid):
+        return False, f"Process {pid} is not alive"
+    cmd_file = proc_root / str(pid) / "cmdline"
+    try:
+        cmdline = cmd_file.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace")
+        if expected_cmd not in cmdline:
+            return False, f"Process cmdline mismatch (expected {expected_cmd!r}, got {cmdline.strip()!r})"
+    except OSError as exc:
+        return False, f"Failed to read {cmd_file}: {exc}"
+
+    if expected_netns and (str(proc_root) == "/proc" or netns_root is not None):
+        if netns_root is not None:
+            netns_p = netns_root / expected_netns
+        else:
+            netns_p = Path(f"/run/netns/{expected_netns}")
+            if not netns_p.exists():
+                netns_p = Path(f"/var/run/netns/{expected_netns}")
+        proc_ns = proc_root / str(pid) / "ns" / "net"
+        if not netns_p.exists():
+            return False, f"Expected network namespace {expected_netns!r} does not exist"
+        if not proc_ns.exists():
+            return False, f"Cannot inspect network namespace for PID {pid}"
+        try:
+            st_target = netns_p.stat()
+            st_proc = proc_ns.stat()
+            if (st_target.st_ino, st_target.st_dev) != (st_proc.st_ino, st_proc.st_dev):
+                return False, f"Process netns mismatch (expected {expected_netns!r})"
+        except OSError as exc:
+            return False, f"Failed to verify netns inode: {exc}"
+    return True, "OK"
+
+def check_dir_lstat(dpath, label):
+    try:
+        st = os.lstat(str(dpath))
+    except FileNotFoundError:
+        print(f"[INFO] Runtime directory {label} ({dpath}): ABSENT (planned: CREATE mode 0755 root:root)")
+        return None
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Failed to stat runtime directory {dpath}: {exc}\n")
+        sys.exit(1)
+
+    if stat.S_ISLNK(st.st_mode) or os.path.islink(str(dpath)) or not stat.S_ISDIR(st.st_mode):
+        sys.stderr.write(f"[ERROR] Pre-existing runtime path {dpath} is not a directory or is a symlink. Manual administrator action required.\n")
+        sys.exit(1)
+    if st.st_mode & 0o022:
+        sys.stderr.write(f"[ERROR] Pre-existing runtime directory {dpath} has unsafe permissions ({oct(st.st_mode & 0o777)}). Manual administrator action required.\n")
+        sys.exit(1)
+    if st.st_mode & 0o7000:
+        sys.stderr.write(f"[ERROR] Pre-existing runtime directory {dpath} has special bits ({oct(st.st_mode)}).\n")
+        sys.exit(1)
+    if (st.st_mode & 0o777) not in (0o755, 0o750):
+        sys.stderr.write(f"[ERROR] Pre-existing runtime directory {dpath} mode unsafe ({oct(st.st_mode & 0o777)}). Expected 0755 or 0750. Manual administrator action required.\n")
+        sys.exit(1)
+    if audit_root and (st.st_uid != 0 or st.st_gid != 0):
+        sys.stderr.write(f"[ERROR] Pre-existing runtime directory {dpath} has incorrect ownership (UID={st.st_uid}, GID={st.st_gid}). Expected root:root. Manual administrator action required.\n")
+        sys.exit(1)
+    print(f"[INFO] Runtime directory {label} ({dpath}): EXISTS (type=dir, uid={st.st_uid}, gid={st.st_gid}, mode={oct(st.st_mode & 0o777)})")
+    return st
+
+def check_reg_file_lstat_and_hash(fpath, label, allowed_modes, require_root_only=True, allow_stat_sim=False):
+    if is_test and allow_stat_sim and os.environ.get("PS028_TEST_FAIL_LOG_STAT") == "1":
+        sys.stderr.write(f"[ERROR] Stat failure while inspecting {label} ({fpath}): EIO simulated\n")
+        sys.exit(1)
+    try:
+        st = os.lstat(str(fpath))
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Stat failure while inspecting {label} ({fpath}): {exc}\n")
+        sys.exit(1)
+
+    if stat.S_ISLNK(st.st_mode) or os.path.islink(str(fpath)):
+        sys.stderr.write(f"[ERROR] {label} is a symlink: {fpath}. Aborting.\n")
+        sys.exit(1)
+    if not stat.S_ISREG(st.st_mode):
+        sys.stderr.write(f"[ERROR] {label} is not a regular file: {fpath}. Aborting.\n")
+        sys.exit(1)
+    if st.st_mode & 0o022:
+        sys.stderr.write(f"[ERROR] {label} has group/world-writable permissions ({oct(st.st_mode & 0o777)}): {fpath}\n")
+        sys.exit(1)
+    if st.st_mode & 0o7000:
+        sys.stderr.write(f"[ERROR] {label} has special bits set ({oct(st.st_mode)}): {fpath}\n")
+        sys.exit(1)
+    perm = st.st_mode & 0o777
+    if perm not in allowed_modes:
+        sys.stderr.write(f"[ERROR] {label} unsafe mode {oct(perm)} at {fpath} (allowed: {[oct(m) for m in allowed_modes]})\n")
+        sys.exit(1)
+
+    allowed_pairs = {(0, 0)}
+    if not require_root_only:
+        try:
+            sv_pw = pwd.getpwnam("ps028-sv")
+            allowed_pairs.add((sv_pw.pw_uid, sv_pw.pw_gid))
+        except Exception:
+            pass
+
+    if is_test and not audit_root:
+        chk_uid = os.environ.get("PS028_TEST_DEST_UID") if not require_root_only else os.environ.get("PS028_TEST_LOCK_FILE_UID")
+        chk_gid = os.environ.get("PS028_TEST_DEST_GID") if not require_root_only else os.environ.get("PS028_TEST_LOCK_FILE_GID")
+        if not require_root_only and os.environ.get("PS028_TEST_DEST_UID"):
+            u = int(os.environ["PS028_TEST_DEST_UID"])
+            g = int(os.environ.get("PS028_TEST_DEST_GID", str(st.st_gid)))
+            if (u, g) not in allowed_pairs:
+                sys.stderr.write(f"[ERROR] {label} unexpected ownership (uid={u}, gid={g}): {fpath}\n")
+                sys.exit(1)
+        if require_root_only and (chk_uid or chk_gid):
+            u = int(chk_uid or st.st_uid)
+            g = int(chk_gid or st.st_gid)
+            if (u, g) not in allowed_pairs:
+                sys.stderr.write(f"[ERROR] {label} unexpected ownership (uid={u}, gid={g}, expected root:root): {fpath}\n")
+                sys.exit(1)
+    if audit_root and (st.st_uid, st.st_gid) not in allowed_pairs:
+        exp_desc = "root:root" if require_root_only else "root:root or ps028-sv:ps028-sv"
+        sys.stderr.write(f"[ERROR] {label} unexpected ownership (uid={st.st_uid}, gid={st.st_gid}, expected {exp_desc}): {fpath}\n")
+        sys.exit(1)
+
+    try:
+        fd = os.open(str(fpath), os.O_RDONLY | nofollow_flag)
+        try:
+            st_fd = os.fstat(fd)
+            if (st_fd.st_dev, st_fd.st_ino) != (st.st_dev, st.st_ino):
+                sys.stderr.write(f"[ERROR] {label} inode/device changed during audit: {fpath}\n")
+                sys.exit(1)
+            h = hashlib.sha256()
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+            sha = h.hexdigest()
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Failed O_NOFOLLOW verification on {label} ({fpath}): {exc}\n")
+        sys.exit(1)
+    return st, sha
+
+# 1. Validate runtime directories
+for idx, rdir in enumerate(rdirs):
+    check_dir_lstat(rdir, f"runtime_dir[{idx}]")
+
+run_dir = rdirs[0]
+log_dir = rdirs[1]
+
+# 2. Audit authoritative production Nginx PID (/run/ps028/nginx.pid or test equivalent)
+auth_pid_path = run_dir / "nginx.pid"
+st_auth_pid, _ = check_reg_file_lstat_and_hash(auth_pid_path, "authoritative runtime PID", (0o644, 0o640, 0o600), require_root_only=True)
+if st_auth_pid is not None:
+    try:
+        fd_ap = os.open(str(auth_pid_path), os.O_RDONLY | nofollow_flag)
+        try:
+            pid_raw = os.read(fd_ap, 64).decode("utf-8", errors="strict").strip()
+        finally:
+            os.close(fd_ap)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Cannot read authoritative PID file {auth_pid_path}: {exc}\n")
+        sys.exit(1)
+    if not pid_raw:
+        print(f"[INFO] Audited authoritative runtime PID {auth_pid_path}: EMPTY / STALE")
+    else:
+        try:
+            apid = int(pid_raw)
+            if apid <= 0 or apid > 4194304:
+                raise ValueError("PID out of range")
+        except Exception as exc:
+            sys.stderr.write(f"[ERROR] Authoritative PID file {auth_pid_path} contains malformed or unparseable PID '\''{pid_raw}'\'': {exc}. Manual operator review required.\n")
+            sys.exit(1)
+        if not _std_is_alive_proc(apid) and not (proc_root / str(apid)).exists():
+            print(f"[INFO] Audited authoritative runtime PID {auth_pid_path}: STALE (PID {apid} inactive)")
+        else:
+            st1 = _std_get_proc_starttime(apid)
+            is_valid, reason = _std_verify_process_cmdline_and_netns(apid, "nginx", "ps028-sv")
+            st2 = _std_get_proc_starttime(apid)
+            if st1 is not None and st2 is not None and st1 != st2:
+                sys.stderr.write(f"[ERROR] Process PID reuse detected for authoritative PID {apid} in {auth_pid_path}. Manual operator review required.\n")
+                sys.exit(1)
+            if not _std_is_alive_proc(apid):
+                print(f"[INFO] Audited authoritative runtime PID {auth_pid_path}: STALE (PID {apid} exited during audit)")
+            elif is_valid:
+                sys.stderr.write(f"[ERROR] Active Nginx process detected (PID {apid}) in ps028-sv from {auth_pid_path}. Stop Nginx service before deploying upgrade.\n")
+                sys.exit(1)
+            else:
+                sys.stderr.write(f"[ERROR] Authoritative PID file {auth_pid_path} references active PID {apid} whose Nginx/ps028-sv identity could not be verified ({reason}). Ambiguous non-empty PID file requires operator review.\n")
+                sys.exit(1)
+
+# 3. Validate pre-existing external lab lock file (must strictly be regular, 0644, root:root, not symlink)
+ext_lock_path = run_dir / "lab.lock"
+st_lock, _ = check_reg_file_lstat_and_hash(ext_lock_path, "external lab lock", (0o644,), require_root_only=True)
+if st_lock is None:
+    print(f"[INFO] External lab lock {ext_lock_path}: ABSENT (will be created and exclusively held prior to installation exposure)")
+else:
+    if dry_run:
+        try:
+            fd_p = os.open(str(ext_lock_path), os.O_RDONLY | nofollow_flag)
+        except OSError as exc:
+            sys.stderr.write(f"[ERROR] Cannot probe external lab lock {ext_lock_path}: {exc}\n")
+            sys.exit(1)
+        try:
+            fcntl.flock(fd_p, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd_p, fcntl.LOCK_UN)
+        except (BlockingIOError, OSError):
+            sys.stderr.write(f"[ERROR] External lab lock {ext_lock_path} is actively held by a running process. Refusing deployment.\n")
+            sys.exit(1)
+        finally:
+            os.close(fd_p)
+    print(f"[INFO] External lab lock {ext_lock_path}: VALID (regular, mode={oct(st_lock.st_mode & 0o777)}, uid={st_lock.st_uid}, gid={st_lock.st_gid})")
+
+# 4. Predictive Legacy Log Migration Audit & Initial Source/Destination State Capture
+migration_plan = {"sources": {}, "destinations": {}}
+if is_upgrade:
+    for src_name, dest_name in (("access.log", "access.log"), ("error.log", "nginx_error.log")):
+        src_path = target_dir / "lab" / src_name
+        dest_path = log_dir / dest_name
+        st_src, src_sha = check_reg_file_lstat_and_hash(
+            src_path, f"legacy source log lab/{src_name}", (0o644, 0o640, 0o600), require_root_only=False, allow_stat_sim=True
+        )
+        if st_src is None:
+            migration_plan["sources"][src_name] = {"exists": False}
+            continue
+        migration_plan["sources"][src_name] = {
+            "exists": True,
+            "type": "reg",
+            "dev": st_src.st_dev,
+            "ino": st_src.st_ino,
+            "size": st_src.st_size,
+            "uid": st_src.st_uid,
+            "gid": st_src.st_gid,
+            "mode": st_src.st_mode & 0o7777,
+            "sha256": src_sha,
+        }
+        if st_src.st_size == 0:
+            print(f"[DRY-RUN-PLAN] Legacy log lab/{src_name}: type=regular, uid={st_src.st_uid}, gid={st_src.st_gid}, mode={oct(st_src.st_mode & 0o777)}, size=0, action=SKIP_EMPTY_SOURCE")
+            continue
+
+        # Validate destination even when empty and record initial state for race prevention (Item 6)
+        st_dest, dest_sha = check_reg_file_lstat_and_hash(
+            dest_path, f"destination log {dest_path}", (0o644, 0o640, 0o600), require_root_only=False
+        )
+        if st_dest is None:
+            migration_plan["destinations"][dest_name] = {"exists": False}
+            action = "MIGRATE_NEW"
+            arch_note = "archival_required=False"
+            dest_desc = "exists=False"
+        else:
+            migration_plan["destinations"][dest_name] = {
+                "exists": True,
+                "type": "reg",
+                "dev": st_dest.st_dev,
+                "ino": st_dest.st_ino,
+                "size": st_dest.st_size,
+                "uid": st_dest.st_uid,
+                "gid": st_dest.st_gid,
+                "mode": st_dest.st_mode & 0o7777,
+                "sha256": dest_sha,
+            }
+            if dest_sha == src_sha:
+                action = "NOOP_IDEMPOTENT_MATCH"
+                arch_note = "archival_required=False"
+                dest_desc = f"exists=True, type=regular, mode={oct(st_dest.st_mode & 0o777)}, size={st_dest.st_size}, sha256={dest_sha[:12]}..."
+            elif st_dest.st_size == 0:
+                action = "MIGRATE_OVER_EMPTY_DEST"
+                arch_note = "archival_required=False"
+                dest_desc = f"exists=True, type=regular, mode={oct(st_dest.st_mode & 0o777)}, size=0, sha256={dest_sha[:12]}..."
+            else:
+                # Genuine read-only inspection of all 64 permitted deterministic archive candidates (Item 4)
+                chosen_cand = None
+                symlink_slots = []
+                if not (is_test and os.environ.get("PS028_TEST_FAIL_ARCHIVE_COLLISION") == "1"):
+                    for seq in range(1, 65):
+                        cand = log_dir / f"{dest_name}.legacy_archive_{seq:04d}"
+                        if os.path.islink(str(cand)):
+                            symlink_slots.append(cand.name)
+                            continue
+                        try:
+                            os.lstat(str(cand))
+                            continue
+                        except FileNotFoundError:
+                            chosen_cand = cand
+                            break
+                        except OSError:
+                            continue
+                if chosen_cand is None:
+                    sys.stderr.write(
+                        f"[ERROR] Archive-name collision: no safe unique archive candidate available for {dest_path} "
+                        f"(all 64 permitted slots occupied or unsafe; symlinks_seen={symlink_slots}). Aborting.\n"
+                    )
+                    sys.exit(1)
+                action = "ARCHIVE_AND_MIGRATE"
+                arch_note = f"archival_required=True, unique_archive_available=True, archive_candidate={chosen_cand.name} (live run will atomically revalidate)"
+                dest_desc = f"exists=True, type=regular, mode={oct(st_dest.st_mode & 0o777)}, size={st_dest.st_size}, sha256={dest_sha[:12]}..."
+
+        print(
+            f"[DRY-RUN-PLAN] Legacy log lab/{src_name} -> {dest_path}: "
+            f"src(type=regular, uid={st_src.st_uid}, gid={st_src.st_gid}, mode={oct(st_src.st_mode & 0o777)}, size={st_src.st_size}, sha256={src_sha[:12]}...), "
+            f"dest({dest_desc}), {arch_note}, action={action}"
+        )
+
+if not dry_run:
+    b64_plan = base64.b64encode(json.dumps(migration_plan).encode("utf-8")).decode("ascii")
+    print(f"PS028_MIGRATION_PLAN_B64:{b64_plan}")
+' "${TARGET_DIR}" "${IS_TEST_FIXTURE}" "${AUDIT_ROOT_FLAG}" "${IS_UPGRADE}" "${DRY_RUN}" "${RUNTIME_DIRS[@]}")"
+
+    while IFS= read -r _audit_line; do
+        if [[ "${_audit_line}" == PS028_MIGRATION_PLAN_B64:* ]]; then
+            MIGRATION_PLAN_B64="${_audit_line#PS028_MIGRATION_PLAN_B64:}"
+        else
+            echo "${_audit_line}"
+        fi
+    done <<< "${RUNTIME_AUDIT_OUT}"
+    check_test_kill_boundary "AFTER_MIGRATION_PLAN_CAPTURE"
+
+    # Acquire exclusive flock on existing external lab.lock on FD 202 if not already held from pre-recovery
+    EXISTING_EXT_LOCK="${RUNTIME_DIRS[0]}/lab.lock"
+    if [[ "${DRY_RUN}" -eq 0 && "${EXTERNAL_LOCK_HELD:-0}" -eq 0 && -e "${EXISTING_EXT_LOCK}" ]]; then
+        if [[ -L "${EXISTING_EXT_LOCK}" || ! -f "${EXISTING_EXT_LOCK}" ]]; then
+            echo "[ERROR] External lab lock is a symlink or non-regular file: ${EXISTING_EXT_LOCK}" >&2
+            exit 1
+        fi
+        exec 202<"${EXISTING_EXT_LOCK}"
+        python3 -B -c '
+import os, sys, stat
+lp = sys.argv[1]
+st202 = os.fstat(202)
+if not stat.S_ISREG(st202.st_mode) or (st202.st_mode & 0o7777) != 0o644:
+    sys.stderr.write(f"[ERROR] External lock descriptor 202 invalid mode/type: {lp}\n")
+    sys.exit(1)
+fd_nf = os.open(lp, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+try:
+    st_nf = os.fstat(fd_nf)
+    if (st202.st_dev, st202.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write(f"[ERROR] External lock inode mismatch (race detected): {lp}\n")
+        sys.exit(1)
+finally:
+    os.close(fd_nf)
+' "${EXISTING_EXT_LOCK}"
+        if ! flock -n 202; then
+            echo "[ERROR] External lab lock ${EXISTING_EXT_LOCK} is actively held by a running process. Refusing deployment." >&2
+            exit 1
+        fi
+        EXTERNAL_LOCK_HELD=1
+        echo "[INFO] Acquired exclusive hold on existing external lab lock (FD 202) for replacement transaction."
+    fi
 fi
 
 # ------------------------------------------------------------------------------
@@ -1868,6 +3094,10 @@ BACKUP_SUDOERS=""
 ACTIVATION_STARTED=0
 TX_STATE="IDLE"
 CREATED_RUNTIME_DIRS=""
+CREATED_TEMP_FILES=""
+CREATED_LOCK_FILE=""
+CREATED_LOCK_DEV=""
+CREATED_LOCK_INO=""
 ORIGINAL_SUDOERS_SHA256=""
 NEW_SUDOERS_SHA256=""
 
@@ -1940,6 +3170,10 @@ BACKUP_SUDOERS=${BACKUP_SUDOERS:-}
 STAGING_DIR=${STAGING_DIR:-}
 STAGING_SUDOERS=${STAGING_SUDOERS:-}
 CREATED_RUNTIME_DIRS=${CREATED_RUNTIME_DIRS:-}
+CREATED_TEMP_FILES=${CREATED_TEMP_FILES:-}
+CREATED_LOCK_FILE=${CREATED_LOCK_FILE:-}
+CREATED_LOCK_DEV=${CREATED_LOCK_DEV:-}
+CREATED_LOCK_INO=${CREATED_LOCK_INO:-}
 ORIGINAL_SUDOERS_SHA256=${ORIGINAL_SUDOERS_SHA256:-}
 NEW_SUDOERS_SHA256=${NEW_SUDOERS_SHA256:-}
 TIMESTAMP=$(date +%s)
@@ -2058,6 +3292,51 @@ cleanup_and_rollback() {
         rm -f "${STAGING_SUDOERS}"
     fi
 
+    local tracked_temps="${CREATED_TEMP_FILES:-}"
+    if [[ -n "${STATE_FILE:-}" && -f "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
+        local sf_temps
+        sf_temps="$(grep '^CREATED_TEMP_FILES=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        if [[ -n "${sf_temps}" ]]; then
+            tracked_temps="${tracked_temps:+${tracked_temps} }${sf_temps}"
+        fi
+    fi
+    if [[ -n "${tracked_temps}" ]]; then
+        python3 -B -c '
+import os, stat, sys
+nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+seen = set()
+for item in sys.argv[1].split():
+    if not item or item in seen:
+        continue
+    seen.add(item)
+    parts = item.rsplit("|", 2)
+    if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+        tpath, exp_dev, exp_ino = parts[0], int(parts[1]), int(parts[2])
+    else:
+        tpath, exp_dev, exp_ino = item, None, None
+    try:
+        st = os.lstat(tpath)
+    except OSError:
+        continue
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        continue
+    if exp_dev is not None and (st.st_dev, st.st_ino) != (exp_dev, exp_ino):
+        continue
+    try:
+        os.unlink(tpath)
+    except OSError:
+        pass
+' "${tracked_temps}" 2>/dev/null || true
+    fi
+
+    # Release FD 202 (external lock) only after TARGET_DIR/TARGET_SUDOERS restoration;
+    # preserve the external coordination inode so concurrent helpers never observe a gap.
+    if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 202 2>/dev/null || true
+        exec 202>&- 2>/dev/null || true
+        EXTERNAL_LOCK_HELD=0
+    fi
+
     if [[ -n "${CREATED_RUNTIME_DIRS:-}" ]]; then
         for rdir in ${CREATED_RUNTIME_DIRS}; do
             if [[ -d "${rdir}" && ! -L "${rdir}" ]]; then
@@ -2069,6 +3348,11 @@ cleanup_and_rollback() {
     rm -f "${STATE_FILE:-}"
     sync "${TARGET_PARENT}" 2>/dev/null || true
 
+    if [[ "${LEGACY_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 201 2>/dev/null || true
+        exec 201>&- 2>/dev/null || true
+        LEGACY_LOCK_HELD=0
+    fi
     flock -u 200 2>/dev/null || true
     exec 200>&- 2>/dev/null || true
 
@@ -2082,6 +3366,16 @@ on_exit_cleanup() {
             exit_code=1
         fi
         cleanup_and_rollback "EXIT" "${exit_code}"
+    fi
+    if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 202 2>/dev/null || true
+        exec 202>&- 2>/dev/null || true
+        EXTERNAL_LOCK_HELD=0
+    fi
+    if [[ "${LEGACY_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 201 2>/dev/null || true
+        exec 201>&- 2>/dev/null || true
+        LEGACY_LOCK_HELD=0
     fi
     flock -u 200 2>/dev/null || true
     exec 200>&- 2>/dev/null || true
@@ -2128,14 +3422,8 @@ if [[ "${SUDOERS_EXISTED}" == "1" ]]; then
     check_test_kill_boundary "AFTER_SUDOERS_BACKUP"
 fi
 
-# Audit and inventory runtime directories (Section H)
-if [[ "${IS_TEST_FIXTURE}" -eq 0 || -n "${PS028_TEST_RUNTIME_DIRS:-}" ]]; then
-    if [[ "${IS_TEST_FIXTURE}" -eq 1 && -n "${PS028_TEST_RUNTIME_DIRS:-}" ]]; then
-        read -r -a RUNTIME_DIRS <<< "${PS028_TEST_RUNTIME_DIRS}"
-    else
-        RUNTIME_DIRS=("/run/ps028" "/var/log/ps028" "/var/lib/ps028")
-    fi
-
+# Audit, create, and verify runtime directories and migrate legacy logs (Section H & E)
+if [[ "${HAVE_RUNTIME_DIRS}" -eq 1 ]]; then
     for rdir in "${RUNTIME_DIRS[@]}"; do
         if [[ -e "${rdir}" ]]; then
             if [[ ! -d "${rdir}" || -L "${rdir}" ]]; then
@@ -2165,11 +3453,474 @@ if [[ "${IS_TEST_FIXTURE}" -eq 0 || -n "${PS028_TEST_RUNTIME_DIRS:-}" ]]; then
             if [[ "${IS_TEST_FIXTURE}" -eq 0 && "$(id -u)" -eq 0 ]]; then
                 chown root:root "${rdir}"
             fi
+            if ! sync "${rdir}"; then
+                echo "[ERROR] Checked directory synchronization failed on ${rdir}" >&2
+                exit 1
+            fi
             CREATED_RUNTIME_DIRS="${CREATED_RUNTIME_DIRS:+${CREATED_RUNTIME_DIRS} }${rdir}"
             set_tx_state "${TX_STATE}"
             check_test_kill_boundary "AFTER_RUNTIME_MKDIR_$(basename "${rdir}")"
         fi
     done
+
+    # Durable atomic legacy runtime log migration (Item 4A-L, Items 5 & 6)
+    if [[ "${IS_UPGRADE}" -eq 1 ]]; then
+        python3 -B -c '
+import sys, os, stat, hashlib, time, secrets, errno, json, base64, pwd
+from pathlib import Path
+
+target_dir = Path(sys.argv[1])
+dest_dir = Path(sys.argv[2])
+state_file = Path(sys.argv[3])
+audit_root = (sys.argv[4] == "1")
+is_test = (sys.argv[5] == "1")
+plan_b64 = sys.argv[6] if len(sys.argv) > 6 else ""
+migration_plan = json.loads(base64.b64decode(plan_b64).decode("utf-8")) if plan_b64 else {}
+initial_src_states = migration_plan.get("sources", {})
+initial_dest_states = migration_plan.get("destinations", {})
+
+nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+def sync_dir_strict(dpath: Path):
+    if is_test and os.environ.get("PS028_TEST_FAIL_LOG_DIR_SYNC") == "1":
+        raise OSError(f"Simulated directory fsync failure on {dpath}")
+    try:
+        dfd = os.open(str(dpath), os.O_RDONLY | nofollow_flag)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+
+def update_state_created_temps(tracked_specs):
+    if not state_file.is_file() or state_file.is_symlink():
+        return
+    lines = state_file.read_text(encoding="utf-8").splitlines()
+    val = " ".join(str(p) for p in tracked_specs)
+    new_lines = []
+    replaced = False
+    for line in lines:
+        if line.startswith("CREATED_TEMP_FILES="):
+            new_lines.append(f"CREATED_TEMP_FILES={val}")
+            replaced = True
+        else:
+            new_lines.append(line)
+    if not replaced:
+        new_lines.append(f"CREATED_TEMP_FILES={val}")
+    tmp_s = state_file.with_name(f".{state_file.name}.tmp_py_{os.getpid()}")
+    payload = ("\n".join(new_lines) + "\n").encode("utf-8")
+    mv_payload = memoryview(payload)
+    fd_s = os.open(str(tmp_s), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o600)
+    write_ok = False
+    try:
+        written_s = 0
+        while written_s < len(mv_payload):
+            n_s = os.write(fd_s, mv_payload[written_s:])
+            if n_s <= 0:
+                raise OSError(errno.EIO, f"Short/zero write updating transaction journal {tmp_s}")
+            written_s += n_s
+        os.fsync(fd_s)
+        write_ok = True
+    finally:
+        os.close(fd_s)
+        if not write_ok:
+            try:
+                if os.path.lexists(str(tmp_s)):
+                    os.unlink(str(tmp_s))
+            except OSError:
+                pass
+    os.replace(str(tmp_s), str(state_file))
+    sync_dir_strict(state_file.parent)
+
+def inspect_log_strict(fpath: Path, label: str):
+    try:
+        st = os.lstat(str(fpath))
+    except FileNotFoundError:
+        return None, None, None
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Stat failure on {label} ({fpath}): {exc}\n")
+        sys.exit(1)
+
+    if stat.S_ISLNK(st.st_mode) or os.path.islink(str(fpath)):
+        sys.stderr.write(f"[ERROR] {label} is a symlink: {fpath}\n")
+        sys.exit(1)
+    if not stat.S_ISREG(st.st_mode):
+        sys.stderr.write(f"[ERROR] {label} is not a regular file: {fpath}\n")
+        sys.exit(1)
+    if st.st_mode & 0o022:
+        sys.stderr.write(f"[ERROR] {label} is group- or world-writable ({oct(st.st_mode & 0o777)}): {fpath}\n")
+        sys.exit(1)
+    if st.st_mode & 0o7000:
+        sys.stderr.write(f"[ERROR] {label} has unsafe special bits ({oct(st.st_mode)}): {fpath}\n")
+        sys.exit(1)
+    if (st.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+        sys.stderr.write(f"[ERROR] {label} unsafe mode {oct(st.st_mode & 0o777)}: {fpath}\n")
+        sys.exit(1)
+    if audit_root:
+        allowed_owners = {(0, 0)}
+        try:
+            sv_pw = pwd.getpwnam("ps028-sv")
+            allowed_owners.add((sv_pw.pw_uid, sv_pw.pw_gid))
+        except Exception:
+            pass
+        if (st.st_uid, st.st_gid) not in allowed_owners:
+            sys.stderr.write(f"[ERROR] {label} unexpected ownership uid={st.st_uid}, gid={st.st_gid} (expected root:root or ps028-sv:ps028-sv): {fpath}\n")
+            sys.exit(1)
+
+    fd = os.open(str(fpath), os.O_RDONLY | nofollow_flag)
+    try:
+        st_fd = os.fstat(fd)
+        if (st_fd.st_dev, st_fd.st_ino) != (st.st_dev, st.st_ino):
+            sys.stderr.write(f"[ERROR] {label} inode changed during read: {fpath}\n")
+            sys.exit(1)
+        buf = bytearray()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        data = bytes(buf)
+        return st, data, hashlib.sha256(data).hexdigest()
+    finally:
+        os.close(fd)
+
+def verify_dest_matches_initial(dest_path: Path, expected_state: dict, phase: str):
+    if expected_state is None:
+        sys.stderr.write(f"[ERROR] Missing initial destination snapshot for {dest_path} during {phase}.\n")
+        sys.exit(1)
+    if not expected_state.get("exists", False):
+        try:
+            os.lstat(str(dest_path))
+        except FileNotFoundError:
+            return None, None, None
+        except OSError as exc:
+            sys.stderr.write(f"[ERROR] Stat failure verifying destination {dest_path} during {phase}: {exc}\n")
+            sys.exit(1)
+        sys.stderr.write(
+            f"[ERROR] Destination log {dest_path} unexpectedly appeared during {phase} (was absent at planning)! "
+            f"Aborting safely without modifying destination.\n"
+        )
+        sys.exit(1)
+
+    st_cur, cur_bytes, cur_sha = inspect_log_strict(dest_path, f"destination log {dest_path}")
+    if st_cur is None:
+        sys.stderr.write(
+            f"[ERROR] Destination log {dest_path} disappeared during {phase} (race detected)! Aborting safely.\n"
+        )
+        sys.exit(1)
+    if (
+        st_cur.st_dev != expected_state["dev"]
+        or st_cur.st_ino != expected_state["ino"]
+        or st_cur.st_size != expected_state["size"]
+        or st_cur.st_uid != expected_state["uid"]
+        or st_cur.st_gid != expected_state["gid"]
+        or (st_cur.st_mode & 0o7777) != expected_state["mode"]
+        or cur_sha != expected_state["sha256"]
+    ):
+        sys.stderr.write(
+            f"[ERROR] Destination log {dest_path} changed during {phase} (metadata or content mismatch)! "
+            f"Aborting safely without overwriting destination.\n"
+        )
+        sys.exit(1)
+    return st_cur, cur_bytes, cur_sha
+
+# Validate dest_dir first
+try:
+    st_dd = os.lstat(str(dest_dir))
+    if stat.S_ISLNK(st_dd.st_mode) or not stat.S_ISDIR(st_dd.st_mode):
+        sys.stderr.write(f"[ERROR] Destination directory invalid: {dest_dir}\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Cannot stat destination directory {dest_dir}: {exc}\n")
+    sys.exit(1)
+
+def verify_source_matches_initial(src_path: Path, expected_src: dict, src_name: str):
+    if expected_src is None:
+        sys.stderr.write(f"[ERROR] Missing initial source snapshot for {src_path} during migration! Aborting safely.\n")
+        sys.exit(1)
+    st_cur, cur_bytes, cur_sha = inspect_log_strict(src_path, f"legacy source log lab/{src_name}")
+    if not expected_src.get("exists", False):
+        if st_cur is not None:
+            sys.stderr.write(
+                f"[ERROR] Legacy source log {src_path} unexpectedly appeared after preflight planning! Aborting safely.\n"
+            )
+            sys.exit(1)
+        return None, None, None
+
+    exp_sz = expected_src["size"]
+    exp_sha_short = expected_src["sha256"][:12]
+    if st_cur is None:
+        sys.stderr.write(
+            f"[ERROR] Legacy source log {src_path} disappeared between preflight planning and migration "
+            f"(expected size={exp_sz})! Aborting safely.\n"
+        )
+        sys.exit(1)
+    if (
+        st_cur.st_dev != expected_src["dev"]
+        or st_cur.st_ino != expected_src["ino"]
+        or st_cur.st_size != exp_sz
+        or st_cur.st_uid != expected_src["uid"]
+        or st_cur.st_gid != expected_src["gid"]
+        or (st_cur.st_mode & 0o7777) != expected_src["mode"]
+        or cur_sha != expected_src["sha256"]
+    ):
+        sys.stderr.write(
+            f"[ERROR] Legacy source log {src_path} truncated or changed between preflight planning and migration "
+            f"(expected size={exp_sz}, sha256={exp_sha_short}..., "
+            f"actual size={st_cur.st_size}, sha256={cur_sha[:12]}...)! Aborting safely.\n"
+        )
+        sys.exit(1)
+    return st_cur, cur_bytes, cur_sha
+
+for src_name, dest_name in (("access.log", "access.log"), ("error.log", "nginx_error.log")):
+    src_path = target_dir / "lab" / src_name
+    dest_path = dest_dir / dest_name
+
+    if is_test and os.environ.get("PS028_TEST_FAIL_LOG_STAT") == "1":
+        sys.stderr.write(f"[ERROR] Stat failure on legacy log {src_path}: EIO simulated\n")
+        sys.exit(1)
+
+    expected_src_state = initial_src_states.get(src_name) if initial_src_states else None
+    st_src, src_bytes, src_sha = verify_source_matches_initial(src_path, expected_src_state, src_name)
+    if st_src is None or len(src_bytes) == 0:
+        continue
+
+    if dest_name not in initial_dest_states:
+        sys.stderr.write(
+            f"[ERROR] Legacy source log {src_path} lacks destination plan snapshot! Aborting safely.\n"
+        )
+        sys.exit(1)
+    expected_dest_state = initial_dest_states[dest_name]
+
+    print(f"[INFO] Migrating non-empty legacy log {src_path} ({len(src_bytes)} bytes) to {dest_path}...")
+
+    if is_test and os.environ.get("PS028_TEST_SIMULATE_DEST_CHANGE_PRE_ARCHIVE") == "1":
+        if dest_path.exists():
+            dest_path.write_bytes(dest_path.read_bytes() + b"RACE_MOD_PRE_ARCHIVE\n")
+        else:
+            dest_path.write_bytes(b"UNEXPECTED_DEST_PRE_ARCHIVE\n")
+
+    st_dest, dest_bytes, dest_sha = verify_dest_matches_initial(dest_path, expected_dest_state, "pre-archival")
+    if st_dest is not None and dest_sha == src_sha:
+        print(f"[INFO] Log destination {dest_path} already contains identical data (idempotent).")
+        continue
+
+    # Crash-safe archive staging (Item 5) with atomic O_CREAT|O_EXCL temp file & no-clobber os.link publication
+    if st_dest is not None and len(dest_bytes) > 0:
+        tmp_arch = dest_dir / f".{dest_name}.ps028_arch_stg_{os.getpid()}_{secrets.token_hex(6)}.tmp"
+        try:
+            arch_fd = os.open(str(tmp_arch), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o644)
+        except OSError as exc:
+            sys.stderr.write(f"[ERROR] Failed exclusive creation of archive staging file {tmp_arch}: {exc}\n")
+            sys.exit(1)
+
+        st_ta = os.fstat(arch_fd)
+        arch_spec = f"{tmp_arch}|{st_ta.st_dev}|{st_ta.st_ino}"
+        update_state_created_temps([arch_spec])
+
+        if is_test and os.environ.get("PS028_TEST_KILL_AT") == "DURING_ARCHIVE_CREATE":
+            os.close(arch_fd)
+            sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at DURING_ARCHIVE_CREATE (tmp={tmp_arch})\n")
+            os.kill(os.getppid(), 9)
+            os.kill(os.getpid(), 9)
+
+        print(f"[INFO] Staging archive of existing destination log to {tmp_arch} before publication...")
+        try:
+            if is_test and os.environ.get("PS028_TEST_FAIL_ARCHIVE_COPY") == "1":
+                raise OSError("Simulated archive copy write error")
+            mv_data = memoryview(dest_bytes)
+            if is_test and os.environ.get("PS028_TEST_KILL_AT") == "DURING_ARCHIVE_COPY":
+                partial_len = max(1, len(dest_bytes) // 2)
+                w_part = 0
+                while w_part < partial_len:
+                    w_part += os.write(arch_fd, mv_data[w_part:partial_len])
+                os.fsync(arch_fd)
+                os.close(arch_fd)
+                sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at DURING_ARCHIVE_COPY (tmp={tmp_arch})\n")
+                os.kill(os.getppid(), 9)
+                os.kill(os.getpid(), 9)
+
+            written = 0
+            while written < len(dest_bytes):
+                written += os.write(arch_fd, mv_data[written:])
+            os.fchmod(arch_fd, 0o644)
+            if not is_test and os.geteuid() == 0:
+                os.fchown(arch_fd, 0, 0)
+            os.fsync(arch_fd)
+        except OSError as exc:
+            os.close(arch_fd)
+            if tmp_arch.exists() and not tmp_arch.is_symlink():
+                tmp_arch.unlink(missing_ok=True)
+            update_state_created_temps([])
+            sys.stderr.write(f"[ERROR] Failed copying archive {tmp_arch}: {exc}\n")
+            sys.exit(1)
+        os.close(arch_fd)
+
+        # Verify staged archive byte-for-byte + SHA-256 before publication
+        fd_av = os.open(str(tmp_arch), os.O_RDONLY | nofollow_flag)
+        try:
+            st_av = os.fstat(fd_av)
+            if (st_av.st_dev, st_av.st_ino) != (st_ta.st_dev, st_ta.st_ino):
+                sys.stderr.write(f"[ERROR] Archive staging inode changed during verification: {tmp_arch}\n")
+                sys.exit(1)
+            av_buf = bytearray()
+            while True:
+                c = os.read(fd_av, 65536)
+                if not c:
+                    break
+                av_buf.extend(c)
+            av_bytes = bytes(av_buf)
+        finally:
+            os.close(fd_av)
+        if is_test and os.environ.get("PS028_TEST_CORRUPT_ARCHIVE_SHA") == "1":
+            av_bytes = b"CORRUPTED_ARCHIVE_BYTES"
+        if av_bytes != dest_bytes or hashlib.sha256(av_bytes).hexdigest() != dest_sha:
+            sys.stderr.write(f"[ERROR] Archive byte-for-byte / SHA-256 verification failed for {tmp_arch}\n")
+            sys.exit(1)
+
+        if is_test and os.environ.get("PS028_TEST_KILL_AT") == "DURING_ARCHIVE_VERIFY":
+            sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at DURING_ARCHIVE_VERIFY (tmp={tmp_arch})\n")
+            os.kill(os.getppid(), 9)
+            os.kill(os.getpid(), 9)
+
+        sync_dir_strict(dest_dir)
+
+        if is_test and os.environ.get("PS028_TEST_KILL_AT") == "DURING_ARCHIVE_PUBLISH":
+            sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at DURING_ARCHIVE_PUBLISH (tmp={tmp_arch})\n")
+            os.kill(os.getppid(), 9)
+            os.kill(os.getpid(), 9)
+
+        # Publish atomically no-clobber into the 64 bounded deterministic slots
+        arch_path = None
+        if not (is_test and os.environ.get("PS028_TEST_FAIL_ARCHIVE_COLLISION") == "1"):
+            for seq in range(1, 65):
+                cand = dest_dir / f"{dest_name}.legacy_archive_{seq:04d}"
+                if os.path.islink(str(cand)):
+                    continue
+                try:
+                    os.link(str(tmp_arch), str(cand))
+                    arch_path = cand
+                    break
+                except FileExistsError:
+                    continue
+        if arch_path is None:
+            sys.stderr.write(
+                f"[ERROR] Archive-name collision: unable to allocate unique no-clobber archive path across 64 slots for {dest_path}\n"
+            )
+            sys.exit(1)
+
+        try:
+            os.unlink(str(tmp_arch))
+        except FileNotFoundError:
+            pass
+        update_state_created_temps([])
+        sync_dir_strict(dest_dir)
+        print(f"[OK] Verified no-clobber archive: {arch_path}")
+
+        if is_test and os.environ.get("PS028_TEST_KILL_AT") == "AFTER_ARCHIVE_PUBLISH":
+            sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at AFTER_ARCHIVE_PUBLISH (arch={arch_path})\n")
+            os.kill(os.getppid(), 9)
+            os.kill(os.getpid(), 9)
+
+    # Test hook simulating source file changing concurrently before copy
+    if is_test and os.environ.get("PS028_TEST_SIMULATE_SRC_LOG_CHANGE") == "1":
+        src_path.write_bytes(src_bytes + b"MODIFIED_CONCURRENTLY\n")
+
+    # Immediately re-validate source log before copying (Item 4B)
+    st_src_recheck, src_bytes_recheck, src_sha_recheck = inspect_log_strict(src_path, f"legacy source log lab/{src_name}")
+    if (
+        st_src_recheck is None
+        or (st_src_recheck.st_dev, st_src_recheck.st_ino) != (st_src.st_dev, st_src.st_ino)
+        or src_sha_recheck != src_sha
+        or src_bytes_recheck != src_bytes
+    ):
+        sys.stderr.write(f"[ERROR] Source log {src_path} changed during migration! Aborting safely without overwriting destination.\n")
+        sys.exit(1)
+
+    # Create unique temporary file exclusively and track exact path|dev|ino (Item 4C, 4K)
+    tmp_path = dest_dir / f".{dest_name}.ps028_mig_{os.getpid()}_{secrets.token_hex(6)}.tmp"
+    try:
+        tmp_fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o644)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Failed exclusive creation of temporary log copy {tmp_path}: {exc}\n")
+        sys.exit(1)
+    st_tmp = os.fstat(tmp_fd)
+    update_state_created_temps([f"{tmp_path}|{st_tmp.st_dev}|{st_tmp.st_ino}"])
+
+    try:
+        if is_test and os.environ.get("PS028_TEST_FAIL_TMP_COPY") == "1":
+            raise OSError("Simulated temporary copy write failure")
+        mv_src = memoryview(src_bytes)
+        w = 0
+        while w < len(src_bytes):
+            w += os.write(tmp_fd, mv_src[w:])
+        os.fchmod(tmp_fd, 0o644)
+        if not is_test and os.geteuid() == 0:
+            os.fchown(tmp_fd, 0, 0)
+        os.fsync(tmp_fd)
+    except OSError as exc:
+        os.close(tmp_fd)
+        sys.stderr.write(f"[ERROR] Temporary log copy write failed for {tmp_path}: {exc}\n")
+        sys.exit(1)
+    os.close(tmp_fd)
+
+    # Verify temporary copy SHA-256 against source SHA-256 (Item 4D)
+    fd_tv = os.open(str(tmp_path), os.O_RDONLY | nofollow_flag)
+    try:
+        tv_buf = bytearray()
+        while True:
+            c = os.read(fd_tv, 65536)
+            if not c:
+                break
+            tv_buf.extend(c)
+        tv_bytes = bytes(tv_buf)
+    finally:
+        os.close(fd_tv)
+    tmp_sha = hashlib.sha256(tv_bytes).hexdigest()
+    if tmp_sha != src_sha or tv_bytes != src_bytes:
+        sys.stderr.write(f"[ERROR] Temporary copy SHA-256 mismatch for {tmp_path} (expected {src_sha}, got {tmp_sha})\n")
+        sys.exit(1)
+
+    # Interrupt / SIGKILL boundary inside migration before atomic replacement
+    if is_test and os.environ.get("PS028_TEST_KILL_AT") == "DURING_LOG_MIGRATION":
+        sys.stderr.write(f"[TEST_SIGKILL] Delivering SIGKILL at DURING_LOG_MIGRATION (tmp={tmp_path})\n")
+        os.kill(os.getppid(), 9)
+        os.kill(os.getpid(), 9)
+    if is_test and os.environ.get("PS028_TEST_INTERRUPT_DURING_MIGRATION") == "1":
+        sys.stderr.write(f"[ERROR] Simulated interrupted migration before atomic replace (tmp={tmp_path})\n")
+        sys.exit(1)
+
+    # Test hook simulating destination modification right before final replacement
+    if is_test and os.environ.get("PS028_TEST_SIMULATE_DEST_CHANGE_PRE_REPLACE") == "1":
+        if dest_path.exists():
+            dest_path.write_bytes(dest_path.read_bytes() + b"RACE_MOD_PRE_REPLACE\n")
+        else:
+            dest_path.write_bytes(b"UNEXPECTED_DEST_PRE_REPLACE\n")
+
+    # Final destination pre-replacement snapshot check & replacement (Item 6)
+    verify_dest_matches_initial(dest_path, expected_dest_state, "pre-replacement")
+    if not expected_dest_state.get("exists", False):
+        try:
+            os.link(str(tmp_path), str(dest_path))
+        except FileExistsError:
+            sys.stderr.write(
+                f"[ERROR] Destination log {dest_path} unexpectedly appeared at atomic no-clobber replacement! Aborting safely.\n"
+            )
+            sys.exit(1)
+        try:
+            os.unlink(str(tmp_path))
+        except FileNotFoundError:
+            pass
+    else:
+        os.replace(str(tmp_path), str(dest_path))
+
+    update_state_created_temps([])
+    sync_dir_strict(dest_dir)
+    print(f"[OK] Successfully migrated and verified log: {dest_path} (SHA-256: {tmp_sha})")
+' "${TARGET_DIR}" "${RUNTIME_DIRS[1]}" "${STATE_FILE}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}" "${MIGRATION_PLAN_B64:-}"
+    fi
 fi
 
 # 1. Create root-owned staging directory on the same filesystem
@@ -2339,6 +4090,174 @@ set_tx_state "STAGING_COMPLETED"
 check_test_kill_boundary "AFTER_STAGING_COMPLETED"
 
 # ------------------------------------------------------------------------------
+# Pre-Activation External Lab Lock Creation & Exclusive Hold (FD 202)
+# ------------------------------------------------------------------------------
+PROD_LOCK_ARG=""
+if [[ "${HAVE_RUNTIME_DIRS}" -eq 1 && -n "${RUNTIME_DIRS[0]:-}" && -d "${RUNTIME_DIRS[0]}" ]]; then
+    PROD_LOCK_FILE="${RUNTIME_DIRS[0]}/lab.lock"
+    PROD_LOCK_ARG="${PROD_LOCK_FILE}"
+    if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 0 ]]; then
+        if [[ -L "${PROD_LOCK_FILE}" ]]; then
+            echo "[ERROR] External lab lock is a symlink: ${PROD_LOCK_FILE}" >&2
+            exit 1
+        fi
+        if [[ ! -e "${PROD_LOCK_FILE}" ]]; then
+            lock_dev_ino="$(python3 -B -c '
+import os, sys, errno
+from pathlib import Path
+
+lock_p = Path(sys.argv[1])
+is_test = (sys.argv[2] == "1")
+nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+fd = os.open(str(lock_p), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o644)
+try:
+    os.fchmod(fd, 0o644)
+    if not is_test and os.geteuid() == 0:
+        os.fchown(fd, 0, 0)
+    os.fsync(fd)
+    st = os.fstat(fd)
+    print(f"{st.st_dev} {st.st_ino}")
+finally:
+    os.close(fd)
+
+dfd = os.open(str(lock_p.parent), os.O_RDONLY | nofollow_flag)
+try:
+    os.fsync(dfd)
+except OSError as exc:
+    if exc.errno != errno.EINVAL:
+        raise
+finally:
+    os.close(dfd)
+' "${PROD_LOCK_FILE}" "${IS_TEST_FIXTURE}")" || {
+                echo "[ERROR] Failed pre-activation external lab lock preparation at ${PROD_LOCK_FILE}. Rolling back..." >&2
+                cleanup_and_rollback "LOCK_PREP_FAILED"
+            }
+            CREATED_LOCK_FILE="${PROD_LOCK_FILE}"
+            read -r CREATED_LOCK_DEV CREATED_LOCK_INO <<< "${lock_dev_ino}"
+            set_tx_state "${TX_STATE}"
+        fi
+
+        exec 202<"${PROD_LOCK_FILE}"
+        python3 -B -c '
+import os, sys, stat
+lp = sys.argv[1]
+exp_dev = sys.argv[2]
+exp_ino = sys.argv[3]
+st202 = os.fstat(202)
+if not stat.S_ISREG(st202.st_mode) or (st202.st_mode & 0o7777) != 0o644:
+    sys.stderr.write(f"[ERROR] External lock descriptor 202 invalid mode/type: {lp}\n")
+    sys.exit(1)
+if exp_dev.isdigit() and exp_ino.isdigit():
+    if (st202.st_dev, st202.st_ino) != (int(exp_dev), int(exp_ino)):
+        sys.stderr.write(f"[ERROR] External lock inode mismatch vs created lock: {lp}\n")
+        sys.exit(1)
+fd_nf = os.open(lp, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+try:
+    st_nf = os.fstat(fd_nf)
+    if (st202.st_dev, st202.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write(f"[ERROR] External lock inode mismatch (race detected): {lp}\n")
+        sys.exit(1)
+finally:
+    os.close(fd_nf)
+' "${PROD_LOCK_FILE}" "${CREATED_LOCK_DEV:-}" "${CREATED_LOCK_INO:-}"
+        if ! flock -n 202; then
+            echo "[ERROR] External lab lock ${PROD_LOCK_FILE} became held before activation. Rolling back..." >&2
+            cleanup_and_rollback "LOCK_PREP_FAILED"
+        fi
+        EXTERNAL_LOCK_HELD=1
+        echo "[INFO] Acquired exclusive hold on external lab lock (FD 202) before exposing activated installation."
+        check_test_kill_boundary "AFTER_EXTERNAL_LOCK_ACQUIRED"
+    fi
+fi
+
+# ------------------------------------------------------------------------------
+# Same-Inode Legacy Lock Handoff into Staging (Before TARGET_DIR -> BACKUP_DIR)
+# ------------------------------------------------------------------------------
+if [[ "${IS_UPGRADE}" -eq 1 && -e "${TARGET_DIR}/lab/.lab.lock" ]]; then
+    python3 -B -c '
+import errno, os, pwd, stat, sys
+from pathlib import Path
+
+src_lock = Path(sys.argv[1]) / "lab" / ".lab.lock"
+dst_lab = Path(sys.argv[2]) / "lab"
+dst_lock = dst_lab / ".lab.lock"
+audit_root = (sys.argv[3] == "1")
+legacy_held = (sys.argv[4] == "1")
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+if os.path.islink(str(src_lock)):
+    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is symlink ({src_lock})\n")
+    sys.exit(1)
+try:
+    st_src = os.lstat(str(src_lock))
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Legacy lock handoff stat failed on {src_lock}: {exc}\n")
+    sys.exit(1)
+if stat.S_ISLNK(st_src.st_mode) or not stat.S_ISREG(st_src.st_mode):
+    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is not regular file ({src_lock})\n")
+    sys.exit(1)
+if (st_src.st_mode & 0o022) or (st_src.st_mode & 0o7000) or (st_src.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unsafe mode {oct(st_src.st_mode & 0o7777)} on {src_lock}\n")
+    sys.exit(1)
+if audit_root:
+    allowed = {(0, 0)}
+    try:
+        sv_pw = pwd.getpwnam("ps028-sv")
+        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+    except Exception:
+        pass
+    if (st_src.st_uid, st_src.st_gid) not in allowed:
+        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unexpected owner UID={st_src.st_uid}, GID={st_src.st_gid}\n")
+        sys.exit(1)
+if legacy_held:
+    st201 = os.fstat(201)
+    if (st201.st_dev, st201.st_ino) != (st_src.st_dev, st_src.st_ino):
+        sys.stderr.write("[ERROR] Legacy lock handoff refused: source lock inode differs from FD 201.\n")
+        sys.exit(1)
+
+if os.path.lexists(str(dst_lock)):
+    sys.stderr.write(f"[ERROR] Unexpected pre-existing file at staging legacy lock path: {dst_lock}\n")
+    sys.exit(1)
+st_dst_lab = os.lstat(str(dst_lab))
+if stat.S_ISLNK(st_dst_lab.st_mode) or not stat.S_ISDIR(st_dst_lab.st_mode):
+    sys.stderr.write(f"[ERROR] Staging lab directory invalid for legacy lock handoff: {dst_lab}\n")
+    sys.exit(1)
+if st_src.st_dev != st_dst_lab.st_dev:
+    sys.stderr.write("[ERROR] Legacy lock handoff requires TARGET_DIR and STAGING_DIR on same filesystem.\n")
+    sys.exit(1)
+
+os.link(str(src_lock), str(dst_lock))
+
+st_src_post = os.lstat(str(src_lock))
+st_dst_post = os.lstat(str(dst_lock))
+if (
+    stat.S_ISLNK(st_dst_post.st_mode)
+    or not stat.S_ISREG(st_dst_post.st_mode)
+    or stat.S_ISLNK(st_src_post.st_mode)
+    or not stat.S_ISREG(st_src_post.st_mode)
+    or (st_dst_post.st_dev, st_dst_post.st_ino) != (st_src.st_dev, st_src.st_ino)
+    or (st_src_post.st_dev, st_src_post.st_ino) != (st_src.st_dev, st_src.st_ino)
+    or (st_dst_post.st_mode & 0o7777) != (st_src.st_mode & 0o7777)
+    or st_dst_post.st_uid != st_src.st_uid
+    or st_dst_post.st_gid != st_src.st_gid
+):
+    sys.stderr.write("[ERROR] Legacy lock handoff post-link validation failed.\n")
+    sys.exit(1)
+
+dfd = os.open(str(dst_lab), os.O_RDONLY | nofollow)
+try:
+    os.fsync(dfd)
+except OSError as exc:
+    if exc.errno != errno.EINVAL:
+        raise
+finally:
+    os.close(dfd)
+print(f"[INFO] Preserved legacy lab lock inode ({st_dst_post.st_dev}:{st_dst_post.st_ino}) into staging via no-clobber link.")
+' "${TARGET_DIR}" "${STAGING_DIR}" "${AUDIT_ROOT_FLAG}" "${LEGACY_LOCK_HELD}"
+fi
+
+# ------------------------------------------------------------------------------
 # Transactional Activation (Explicit state transitions)
 # ------------------------------------------------------------------------------
 ACTIVATION_STARTED=1
@@ -2457,7 +4376,7 @@ elif [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 POST_VERIFY_SUCCESS=1
-if ! python3 -c '
+if ! python3 -B -c '
 import sys, json, hashlib, os, subprocess, importlib.util, marshal, stat
 from pathlib import Path
 
@@ -2465,6 +4384,9 @@ target_dir = Path(sys.argv[1])
 verify_root = (sys.argv[2] == "1")
 target_sudoers = Path(sys.argv[3])
 exp_sud_sha = sys.argv[4].strip()
+prod_lock_str = sys.argv[5].strip() if len(sys.argv) > 5 else ""
+is_test = (sys.argv[6] == "1") if len(sys.argv) > 6 else False
+legacy_held = (sys.argv[7] == "1") if len(sys.argv) > 7 else False
 
 def norm_mode(m):
     if isinstance(m, int):
@@ -2543,7 +4465,60 @@ if exp_sud_sha:
 vis = subprocess.run(["visudo", "-cf", str(target_sudoers)], capture_output=True)
 if vis.returncode != 0:
     sys.exit(1)
-' "${TARGET_DIR}" "${VERIFY_ROOT_FLAG}" "${TARGET_SUDOERS}" "${NEW_SUDOERS_SHA256}"; then
+
+# Strict pre-COMMITTED verification of external lab lock file (Item 9)
+if prod_lock_str:
+    lp = Path(prod_lock_str)
+    try:
+        st_l = os.lstat(str(lp))
+    except OSError:
+        sys.stderr.write(f"[ERROR] External lab lock missing in post-verification: {lp}\n")
+        sys.exit(1)
+    if stat.S_ISLNK(st_l.st_mode) or os.path.islink(str(lp)) or not stat.S_ISREG(st_l.st_mode):
+        sys.stderr.write(f"[ERROR] External lab lock is not a regular non-symlink file: {lp}\n")
+        sys.exit(1)
+    if (st_l.st_mode & 0o7777) != 0o644:
+        sys.stderr.write(f"[ERROR] External lab lock unsafe mode {oct(st_l.st_mode & 0o7777)} (expected strictly 0o644): {lp}\n")
+        sys.exit(1)
+    chk_uid = os.environ.get("PS028_TEST_LOCK_FILE_UID") if (is_test and not verify_root) else None
+    chk_gid = os.environ.get("PS028_TEST_LOCK_FILE_GID") if (is_test and not verify_root) else None
+    if verify_root and (st_l.st_uid != 0 or st_l.st_gid != 0):
+        sys.stderr.write(f"[ERROR] External lab lock not owned by root:root: {lp}\n")
+        sys.exit(1)
+    if chk_uid and int(chk_uid) != 0:
+        sys.stderr.write(f"[ERROR] External lab lock wrong UID {chk_uid}: {lp}\n")
+        sys.exit(1)
+    if chk_gid and int(chk_gid) != 0:
+        sys.stderr.write(f"[ERROR] External lab lock wrong GID {chk_gid}: {lp}\n")
+        sys.exit(1)
+    fd_l = os.open(str(lp), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st_fd = os.fstat(fd_l)
+        if (st_fd.st_dev, st_fd.st_ino) != (st_l.st_dev, st_l.st_ino):
+            sys.stderr.write(f"[ERROR] External lab lock inode identity mismatch: {lp}\n")
+            sys.exit(1)
+        if lp.resolve() != (lp.parent.resolve() / lp.name):
+            sys.stderr.write(f"[ERROR] External lab lock path identity mismatch: {lp}\n")
+            sys.exit(1)
+    finally:
+        os.close(fd_l)
+
+# Verify preserved legacy lock inode inside activated target if present
+tgt_legacy_lock = target_dir / "lab" / ".lab.lock"
+if os.path.lexists(str(tgt_legacy_lock)):
+    if os.path.islink(str(tgt_legacy_lock)):
+        sys.stderr.write(f"[ERROR] Legacy lock in activated target is a symlink: {tgt_legacy_lock}\n")
+        sys.exit(1)
+    st_tl = os.lstat(str(tgt_legacy_lock))
+    if not stat.S_ISREG(st_tl.st_mode) or (st_tl.st_mode & 0o022) or (st_tl.st_mode & 0o7000) or (st_tl.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+        sys.stderr.write(f"[ERROR] Legacy lock in activated target has unsafe type/mode: {tgt_legacy_lock}\n")
+        sys.exit(1)
+    if legacy_held:
+        st201_v = os.fstat(201)
+        if (st_tl.st_dev, st_tl.st_ino) != (st201_v.st_dev, st201_v.st_ino):
+            sys.stderr.write(f"[ERROR] Legacy lock in activated target inode mismatch vs FD 201: {tgt_legacy_lock}\n")
+            sys.exit(1)
+' "${TARGET_DIR}" "${VERIFY_ROOT_FLAG}" "${TARGET_SUDOERS}" "${NEW_SUDOERS_SHA256}" "${PROD_LOCK_ARG}" "${IS_TEST_FIXTURE}" "${LEGACY_LOCK_HELD}"; then
     POST_VERIFY_SUCCESS=0
 fi
 
@@ -2593,6 +4568,20 @@ if [[ -n "${STAGING_SUDOERS}" && -f "${STAGING_SUDOERS}" ]]; then
 fi
 
 rm -f "${STATE_FILE}"
+
+# Release exclusive external and legacy lab lock holds ONLY after successful COMMITTED completion and cleanup
+if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
+    flock -u 202 2>/dev/null || true
+    exec 202>&- 2>/dev/null || true
+    EXTERNAL_LOCK_HELD=0
+fi
+if [[ "${LEGACY_LOCK_HELD:-0}" -eq 1 ]]; then
+    flock -u 201 2>/dev/null || true
+    exec 201>&- 2>/dev/null || true
+    LEGACY_LOCK_HELD=0
+fi
+flock -u 200 2>/dev/null || true
+exec 200>&- 2>/dev/null || true
 
 trap - HUP INT TERM ERR
 

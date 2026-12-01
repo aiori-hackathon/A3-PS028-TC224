@@ -4244,7 +4244,15 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
         self.lab_dir = self.temp_dir / "lab"
         self.lab_dir.mkdir(parents=True, exist_ok=True)
         self.conf = self.lab_dir / "nginx.conf"
-        self.conf.write_text("events {}\n", encoding="utf-8")
+        self.conf.write_text(
+            "error_log lab/error.log info;\n"
+            "events {}\n"
+            "http {\n"
+            "    log_format ps028_measurement '$msec $remote_addr $server_addr \"$request\" $status';\n"
+            "    access_log lab/access.log ps028_measurement;\n"
+            "}\n",
+            encoding="utf-8"
+        )
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -4357,16 +4365,28 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
             self.assertEqual(syntax_cmd[syntax_g_idx], start_cmd[start_g_idx])
             self.assertIn(f"pid {self.lab_dir / 'nginx.pid'}", syntax_cmd[syntax_g_idx])
             self.assertIn("user test_worker;", syntax_cmd[syntax_g_idx])
+            self.assertNotIn("error_log", syntax_cmd[syntax_g_idx])
 
     def test_start_nginx_production_mode_uses_authoritative_run_ps028_pid(self):
-        """In production mode, start_nginx_privileged constructs g_directives pointing strictly to /run/ps028/nginx.pid."""
+        """In production mode, start_nginx_privileged constructs g_directives pointing strictly to /run/ps028/nginx.pid without duplicate error_log."""
         fake_entry = MagicMock(pw_name="ps028-sv", pw_uid=998, pw_gid=998, pw_shell="/usr/sbin/nologin")
         fake_grp = MagicMock(gr_name="ps028-sv", gr_gid=998)
+        mock_runtime_conf = self.temp_dir / "mock_runtime_nginx.conf"
+        mock_runtime_conf.write_text("events {}\n", encoding="utf-8")
         with patch("pwd.getpwnam", return_value=fake_entry), \
              patch("grp.getgrgid", return_value=fake_grp), \
              patch("os.getgrouplist", return_value=[998]), \
-             patch("pathlib.Path.is_dir", return_value=True), \
-             patch("pathlib.Path.mkdir"), \
+             patch.object(priv_helper, "_validate_directory_security"), \
+             patch.object(
+                 priv_helper,
+                 "_validate_and_prepare_nginx_logs",
+                 return_value=(Path("/var/log/ps028/access.log"), Path("/var/log/ps028/nginx_error.log"))
+             ), \
+             patch.object(
+                 priv_helper,
+                 "generate_runtime_nginx_conf",
+                 return_value=mock_runtime_conf
+             ) as mock_gen, \
              patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="ps028-sv\n")
             with patch("time.time", side_effect=[0.0, 0.1, 5.0]):
@@ -4377,6 +4397,13 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
                         lock_file=self.lock_file,
                         is_test_fixture=False
                     )
+            mock_gen.assert_called_once_with(
+                base_conf_path=self.conf.resolve(),
+                target_conf_path=Path("/run/ps028/nginx.conf"),
+                access_log_path=Path("/var/log/ps028/access.log"),
+                error_log_path=Path("/var/log/ps028/nginx_error.log"),
+                require_root=True
+            )
             nginx_calls = [
                 call_args[0][0] for call_args in mock_run.call_args_list
                 if isinstance(call_args[0][0], list) and "nginx" in call_args[0][0]
@@ -4385,8 +4412,8 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
             syntax_cmd = next(c for c in nginx_calls if "-t" in c)
             g_val = syntax_cmd[syntax_cmd.index("-g") + 1]
             self.assertIn("pid /run/ps028/nginx.pid;", g_val)
-            self.assertIn("error_log /var/log/ps028/nginx_error.log info;", g_val)
             self.assertIn("user ps028-sv;", g_val)
+            self.assertNotIn("error_log", g_val)
 
     def test_start_nginx_catches_duplicate_pid_syntax_failure(self):
         """start_nginx_privileged fails closed if nginx -t syntax verification fails (e.g. duplicate pid)."""
@@ -4406,6 +4433,270 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
                 )
             self.assertIn("Nginx configuration syntax test failed", str(cm.exception))
             self.assertIn('"pid" directive is duplicate', str(cm.exception))
+
+    def test_generate_runtime_nginx_conf_fails_closed_on_all_errors(self):
+        """
+        Production runtime Nginx config generation must fail closed (never falling back to base_conf_path) on:
+        - Missing runtime directory
+        - Permission denied during generation
+        - Symlink destination
+        - Temporary file creation failure
+        - Atomic rename failure
+        - Unsupported/ambiguous base configurations
+        """
+        acc = self.temp_dir / "access.log"
+        err = self.temp_dir / "nginx_error.log"
+
+        # 1. Missing runtime directory
+        missing_dir = self.temp_dir / "missing_runtime_dir" / "nginx.conf"
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper.generate_runtime_nginx_conf(self.conf, missing_dir, acc, err)
+        self.assertIn("does not exist", str(cm.exception))
+
+        # 2. Symlink destination
+        real_dst = self.temp_dir / "real_dst.conf"
+        real_dst.touch()
+        sym_dst = self.temp_dir / "sym_nginx.conf"
+        sym_dst.symlink_to(real_dst)
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper.generate_runtime_nginx_conf(self.conf, sym_dst, acc, err)
+        self.assertIn("symlink", str(cm.exception).lower())
+
+        # 3. Permission denied / temporary file creation failure
+        valid_dst = self.temp_dir / "runtime.conf"
+        with patch("os.open", side_effect=PermissionError("EACCES simulated")):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+                priv_helper.generate_runtime_nginx_conf(self.conf, valid_dst, acc, err)
+            self.assertIn("EACCES simulated", str(cm.exception))
+        self.assertFalse(valid_dst.exists())
+
+        # 4. Atomic rename failure (and verifies temp file cleaned up)
+        with patch("os.replace", side_effect=OSError("EXDEV/EPERM rename failed")):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+                priv_helper.generate_runtime_nginx_conf(self.conf, valid_dst, acc, err)
+            self.assertIn("rename failed", str(cm.exception))
+        leftover_tmps = list(self.temp_dir.glob(".runtime.conf.tmp_*"))
+        self.assertEqual(leftover_tmps, [])
+
+        # 5. Unsupported / ambiguous base configurations rejected
+        ambig_conf = self.lab_dir / "ambig_nginx.conf"
+        ambig_conf.write_text("events {}\n", encoding="utf-8")
+        with self.assertRaises(priv_helper.PrivilegedHelperError):
+            priv_helper.generate_runtime_nginx_conf(ambig_conf, valid_dst, acc, err)
+
+        dup_err_conf = self.lab_dir / "dup_err.conf"
+        dup_err_conf.write_text(
+            "error_log lab/error.log info;\nerror_log lab/error2.log info;\nevents {}\n"
+            "http { log_format ps028_measurement '$msec';\naccess_log lab/access.log ps028_measurement;\n}\n",
+            encoding="utf-8"
+        )
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper.generate_runtime_nginx_conf(dup_err_conf, valid_dst, acc, err)
+        self.assertIn("expected exactly 1 active 'error_log'", str(cm.exception))
+
+    def test_start_nginx_production_aborts_before_launch_if_runtime_conf_fails(self):
+        """Production start_nginx_privileged must NOT invoke nginx -t or nginx start if generate_runtime_nginx_conf fails."""
+        fake_entry = MagicMock(pw_name="ps028-sv", pw_uid=998, pw_gid=998, pw_shell="/usr/sbin/nologin")
+        fake_grp = MagicMock(gr_name="ps028-sv", gr_gid=998)
+        with patch("pwd.getpwnam", return_value=fake_entry), \
+             patch("grp.getgrgid", return_value=fake_grp), \
+             patch("os.getgrouplist", return_value=[998]), \
+             patch.object(priv_helper, "_validate_directory_security"), \
+             patch.object(
+                 priv_helper,
+                 "_validate_and_prepare_nginx_logs",
+                 return_value=(Path("/var/log/ps028/access.log"), Path("/var/log/ps028/nginx_error.log"))
+             ), \
+             patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="ps028-sv\n")
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.start_nginx_privileged(
+                    repo_root=self.temp_dir,
+                    config_file=self.conf,
+                    lock_file=self.lock_file,
+                    is_test_fixture=False
+                )
+            nginx_calls = [
+                c for c in mock_run.call_args_list
+                if isinstance(c[0][0], list) and "nginx" in c[0][0]
+            ]
+            self.assertEqual(nginx_calls, [], "Nginx must never be executed if runtime config generation fails")
+
+    def test_validate_and_prepare_nginx_logs_lstat_security(self):
+        """Existing Nginx log files must pass lstat checks: reject symlinks, FIFOs, unsafe modes, non-root ownership, and creation failures."""
+        log_dir = self.temp_dir / "logs"
+        log_dir.mkdir(mode=0o755)
+
+        # 1. Symlink access.log rejected
+        target_f = self.temp_dir / "elsewhere.log"
+        target_f.touch()
+        (log_dir / "access.log").symlink_to(target_f)
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper._validate_and_prepare_nginx_logs(log_dir, is_test_fixture=True)
+        self.assertIn("symlink", str(cm.exception).lower())
+        (log_dir / "access.log").unlink()
+
+        # 2. FIFO (non-regular) nginx_error.log rejected
+        os.mkfifo(str(log_dir / "nginx_error.log"))
+        (log_dir / "access.log").write_text("", encoding="utf-8")
+        (log_dir / "access.log").chmod(0o644)
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper._validate_and_prepare_nginx_logs(log_dir, is_test_fixture=True)
+        self.assertIn("not a regular file", str(cm.exception).lower())
+        (log_dir / "nginx_error.log").unlink()
+
+        # 3. World-writable log rejected
+        (log_dir / "nginx_error.log").write_text("", encoding="utf-8")
+        (log_dir / "nginx_error.log").chmod(0o666)
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper._validate_and_prepare_nginx_logs(log_dir, is_test_fixture=True)
+        self.assertIn("group- or world-writable", str(cm.exception).lower())
+        (log_dir / "nginx_error.log").unlink()
+
+        # 4. Production non-root ownership rejected
+        (log_dir / "nginx_error.log").write_text("", encoding="utf-8")
+        (log_dir / "nginx_error.log").chmod(0o644)
+        # Running as non-root UID 1000 while require_root=True (is_test_fixture=False) rejects non-root dir/file
+        with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+            priv_helper._validate_and_prepare_nginx_logs(log_dir, is_test_fixture=False)
+        self.assertIn("unexpected ownership", str(cm.exception).lower())
+
+        # 5. Creation failure is never swallowed
+        (log_dir / "access.log").unlink()
+        with patch("os.open", side_effect=PermissionError("cannot create log")):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+                priv_helper._validate_and_prepare_nginx_logs(log_dir, is_test_fixture=True)
+            self.assertIn("cannot create log", str(cm.exception).lower())
+
+    def test_start_nginx_retains_runtime_conf_when_launched_process_ambiguous(self):
+        """
+        If launch ran and PID file contains an ambiguous/unverified alive process,
+        start_nginx_privileged must NOT signal that process and must retain runtime_conf for operator review.
+        """
+        unrelated_proc = subprocess.Popen(["sleep", "10"])
+        runtime_conf = self.lab_dir / "nginx_runtime.conf"
+        pid_file = self.lab_dir / "nginx.pid"
+        try:
+            def _fake_subprocess(cmd, **kwargs):
+                if isinstance(cmd, list) and "nginx" in cmd and "-t" not in cmd:
+                    # Simulate nginx launching, but PID file ends up pointing to unrelated alive process
+                    pid_file.write_text(f"{unrelated_proc.pid}\n", encoding="utf-8")
+                    return MagicMock(returncode=0, stdout="", stderr="")
+                return MagicMock(returncode=0, stdout="ps028-sv\n", stderr="")
+
+            with patch("subprocess.run", side_effect=_fake_subprocess):
+                with patch("time.time", side_effect=[0.0, 0.1, 5.0]):
+                    with self.assertRaises(priv_helper.PrivilegedHelperError) as cm:
+                        priv_helper.start_nginx_privileged(
+                            repo_root=self.temp_dir,
+                            config_file=self.conf,
+                            worker_user="test_worker",
+                            lock_file=self.lock_file,
+                            is_test_fixture=True
+                        )
+            self.assertIn("retaining runtime configuration", str(cm.exception).lower())
+            self.assertTrue(runtime_conf.is_file(), "runtime_conf must be retained when process identity is ambiguous")
+            self.assertIsNone(unrelated_proc.poll(), "Unrelated process must NEVER be signaled")
+        finally:
+            unrelated_proc.kill()
+            unrelated_proc.wait(timeout=2.0)
+
+    def test_stop_nginx_lifecycle_with_real_nginx_and_missing_or_malformed_pid(self):
+        """
+        Real process-lifecycle integration test for stop_nginx_privileged():
+        - Unrelated alive PID in nginx.pid fails closed without signaling or deleting runtime_conf.
+        - Missing or malformed PID file still inspects active processes:
+          * Refuses and retains runtime_conf when active process identity/netns is ambiguous.
+          * Safely stops verified isolated Nginx instance and cleans runtime_conf only after exit.
+        """
+        import socket
+        www_dir = self.lab_dir / "www"
+        www_dir.mkdir(parents=True)
+        (www_dir / "index.html").write_text("OK\n", encoding="utf-8")
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        base_conf = self.lab_dir / "nginx.conf"
+        base_conf.write_text(
+            "error_log lab/error.log info;\n"
+            "worker_processes 1;\n"
+            "events { worker_connections 32; }\n"
+            "http {\n"
+            "    log_format ps028_measurement '$msec $remote_addr $server_addr \"$request\" $status';\n"
+            "    access_log lab/access.log ps028_measurement;\n"
+            "    server {\n"
+            f"        listen 127.0.0.1:{port};\n"
+            "        root lab/www;\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8"
+        )
+        runtime_conf = self.lab_dir / "nginx_runtime.conf"
+        ext_dir = self.temp_dir / "ext_logs"
+        ext_dir.mkdir()
+        priv_helper.generate_runtime_nginx_conf(
+            base_conf, runtime_conf, ext_dir / "access.log", ext_dir / "nginx_error.log"
+        )
+        real_pid_file = self.temp_dir / "actual_nginx.pid"
+        nginx_bin = shutil.which("nginx") or "/usr/sbin/nginx"
+        proc = subprocess.Popen(
+            [nginx_bin, "-p", f"{self.temp_dir}/", "-c", str(runtime_conf), "-g", f"pid {real_pid_file}; daemon off;"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+        try:
+            deadline = time.time() + 3.0
+            while not real_pid_file.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(real_pid_file.is_file())
+
+            # 1. Missing PID file when active Nginx references runtime_conf under ambiguous prod netns check:
+            # _find_nginx_processes_by_netns flags proc.pid as ambiguous -> must retain runtime_conf & NOT signal!
+            lab_pid = self.lab_dir / "nginx.pid"
+            lab_pid.unlink(missing_ok=True)
+            v_prod, a_prod = priv_helper._find_nginx_processes_by_netns(
+                runtime_conf, priv_helper.SERVER_NETNS, proc_dir=None, is_test_fixture=False
+            )
+            self.assertEqual(v_prod, [])
+            self.assertIn(proc.pid, a_prod)
+
+            # 2. Malformed PID file under is_test_fixture=True -> must find and stop real Nginx, then clean runtime_conf
+            lab_pid.write_text("CORRUPT_NON_INT\n", encoding="utf-8")
+            res = priv_helper.stop_nginx_privileged(
+                repo_root=self.temp_dir,
+                config_file=base_conf,
+                lock_file=self.lock_file,
+                is_test_fixture=True
+            )
+            self.assertTrue(res["stopped"])
+            proc.wait(timeout=3.0)
+            self.assertIsNotNone(proc.returncode, "Verified real Nginx process must have exited cleanly")
+            self.assertFalse(lab_pid.exists())
+            self.assertFalse(runtime_conf.exists())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+        # 3. Unrelated alive PID retains runtime_conf and never signals unrelated process
+        runtime_conf.write_text("# retained config\n", encoding="utf-8")
+        unrelated = subprocess.Popen(["sleep", "10"])
+        try:
+            (self.lab_dir / "nginx.pid").write_text(f"{unrelated.pid}\n", encoding="utf-8")
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.stop_nginx_privileged(
+                    repo_root=self.temp_dir,
+                    config_file=base_conf,
+                    lock_file=self.lock_file,
+                    is_test_fixture=True
+                )
+            self.assertTrue(runtime_conf.is_file(), "runtime_conf must be retained when PID belongs to unrelated process")
+            self.assertIsNone(unrelated.poll(), "Unrelated process must never be signaled")
+        finally:
+            unrelated.kill()
+            unrelated.wait(timeout=2.0)
 
 
 class TestBrowserExecutableHardening(unittest.TestCase):
