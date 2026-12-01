@@ -52,13 +52,19 @@ Tests cover:
 46. Recovery is strictly idempotent across repeated invocations.
 """
 
+import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -1627,8 +1633,16 @@ TIMESTAMP=1700000000
         res = self._run_deploy(extra_args=["--migrate-unmanifested"], custom_env=env_fail_sudo)
         self.assertNotEqual(res.returncode, 0)
         self.assertFalse(manifest_file.exists(), "Manifest was written to target before sudoers validation!")
-        files_after_sudo_fail = {str(p.relative_to(self.target_dir)): p.read_bytes() for p in self.target_dir.rglob("*") if p.is_file()}
+        # lab/.lab.lock may be initialized once as the stable coordination inode and is never unlinked
+        files_after_sudo_fail = {
+            str(p.relative_to(self.target_dir)): p.read_bytes()
+            for p in self.target_dir.rglob("*")
+            if p.is_file() and str(p.relative_to(self.target_dir)) != "lab/.lab.lock"
+        }
         self.assertEqual(files_before, files_after_sudo_fail, "Target modified on sudoers failure before activation!")
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        self.assertTrue(legacy_lock.is_file())
+        self.assertEqual(legacy_lock.stat().st_mode & 0o777, 0o644)
 
         # 2. Failure during staging: legacy installation remains untouched
         env_fail_stg = self.env.copy()
@@ -1930,7 +1944,12 @@ TIMESTAMP=1794900000
         self.assertNotEqual(res_fail.returncode, 0)
 
         snap_after = snapshot_legacy(self.target_dir)
-        self.assertEqual(snap_before, snap_after, "Legacy installation must be byte-for-byte restored")
+        snap_after_content = {k: v for k, v in snap_after.items() if k != "lab/.lab.lock"}
+        snap_before_content = {k: v for k, v in snap_before.items() if k != "lab/.lab.lock"}
+        self.assertEqual(snap_before_content, snap_after_content, "Legacy installation must be byte-for-byte restored")
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        self.assertTrue(legacy_lock.is_file(), "Legacy coordination lock inode must remain preserved across rollback")
+        self.assertEqual(legacy_lock.stat().st_mode & 0o777, 0o644)
         self.assertFalse((self.target_dir / "deployment_manifest.json").exists(), "Restored legacy tree must not have a manifest")
 
     def test_65_backward_compatible_journal_schema_validation(self):
@@ -2330,17 +2349,17 @@ TIMESTAMP=1794900000
         self.assertIn("Pre-existing runtime directory", res2.stderr)
         rdir_run.chmod(0o755)
 
-        # 3. Rollback removes only newly created empty directories without touching pre-existing
-        shutil.rmtree(rdir_run)
+        # 3. Rollback removes only newly created empty directories without touching pre-existing (or rdir_run holding lab.lock)
+        shutil.rmtree(rdir_lib)
         env_fail = env_rt.copy()
         env_fail["PS028_TEST_FAIL_POST_VERIFY"] = "1"
         res3 = self._run_deploy(custom_env=env_fail)
         self.assertNotEqual(res3.returncode, 0)
-        # rdir_run was newly created in this failed run, so rollback cleaned it up
-        self.assertFalse(rdir_run.exists())
-        # rdir_log and rdir_lib were pre-existing, so rollback preserved them
+        # rdir_lib was newly created and empty in this failed run, so rollback cleaned it up
+        self.assertFalse(rdir_lib.exists())
+        # rdir_run and rdir_log were pre-existing, so rollback preserved them
+        self.assertTrue(rdir_run.exists())
         self.assertTrue(rdir_log.exists())
-        self.assertTrue(rdir_lib.exists())
 
     def test_72_partner_legacy_inventory_adoption_and_rollback(self):
         """72. Partner legacy compatibility (Indrani's inventory with __pycache__ and subset modules)."""
@@ -2847,6 +2866,2128 @@ TIMESTAMP=1794900000
 
     # Alias to support direct invocation by alternative name from Section 6
     test_56_fixture_mode_rejects_insecure_ancestor_directory = test_84_fixture_mode_rejects_insecure_ancestor_directory
+
+    def test_85_manifested_installation_with_legitimate_pycache_dry_run_passes(self):
+        """85. Manifested installation with legitimate runtime bytecode passes dry-run without modifications."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        pycache_dir = self.target_dir / "lab" / "__pycache__"
+        pycache_dir.mkdir(mode=0o755)
+        source_file = self.target_dir / "lab" / "identity.py"
+        c_path = Path(importlib.util.cache_from_source(str(source_file)))
+        py_compile.compile(str(source_file), cfile=str(c_path))
+        c_path.chmod(0o644)
+
+        # Snapshot state before dry-run
+        snapshot_before = {}
+        for p in self.target_dir.rglob("*"):
+            if p.is_file():
+                snapshot_before[str(p.relative_to(self.target_dir))] = (p.read_bytes(), p.stat().st_mode)
+
+        res2 = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertEqual(res2.returncode, 0, f"Dry-run failed:\n{res2.stderr}")
+        self.assertIn("All deployment prerequisites, provenance, source files, service identity, and sudoers syntax verified", res2.stdout)
+
+        # Verify dry-run created, modified, or deleted no files
+        snapshot_after = {}
+        for p in self.target_dir.rglob("*"):
+            if p.is_file():
+                snapshot_after[str(p.relative_to(self.target_dir))] = (p.read_bytes(), p.stat().st_mode)
+        self.assertEqual(snapshot_before, snapshot_after)
+
+    def test_86_jarvis_like_cache_inventory_manifested_installation(self):
+        """86. Manifested installation with full JARVIS-like cache inventory passes audit."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        pycache_dir = self.target_dir / "lab" / "__pycache__"
+        pycache_dir.mkdir(mode=0o755)
+
+        jarvis_modules = [
+            "__init__.py",
+            "identity.py",
+            "concurrency.py",
+            "impair.py",
+            "run_trial.py",
+            "analyze.py",
+            "teardown.py",
+        ]
+        for mod in jarvis_modules:
+            src = self.target_dir / "lab" / mod
+            c_path = Path(importlib.util.cache_from_source(str(src)))
+            py_compile.compile(str(src), cfile=str(c_path))
+            c_path.chmod(0o644)
+
+        res2 = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertEqual(res2.returncode, 0, f"JARVIS-like dry-run failed:\n{res2.stderr}")
+
+    def test_87_reject_unsafe_bytecode_entries_in_pycache(self):
+        """87. Reject unsafe bytecode entries (symlink, unpermitted name, non-pyc, nested dir, unsafe modes, corrupted)."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        pycache_dir = self.target_dir / "lab" / "__pycache__"
+        pycache_dir.mkdir(mode=0o755)
+        source_file = self.target_dir / "lab" / "identity.py"
+        c_path = Path(importlib.util.cache_from_source(str(source_file)))
+        py_compile.compile(str(source_file), cfile=str(c_path))
+        c_path.chmod(0o644)
+
+        # 1. Symlink inside __pycache__
+        symlink_target = self.temp_dir / "fake_target.pyc"
+        symlink_target.write_bytes(b"fake")
+        symlink_pyc = pycache_dir / Path(importlib.util.cache_from_source(str(self.target_dir / "lab" / "concurrency.py"))).name
+        symlink_pyc.symlink_to(symlink_target)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Symlink detected", res.stderr)
+        finally:
+            symlink_pyc.unlink()
+
+        # 2. Unexpected .pyc filename / unknown module
+        unknown_pyc = pycache_dir / f"unknown_module.{sys.implementation.cache_tag}.pyc"
+        unknown_pyc.write_bytes(c_path.read_bytes())
+        unknown_pyc.chmod(0o644)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Unexpected or unpermitted file in bytecode cache", res.stderr)
+        finally:
+            unknown_pyc.unlink()
+
+        # 3. Non-.pyc file in __pycache__
+        txt_file = pycache_dir / "notes.txt"
+        txt_file.write_text("not bytecode\n")
+        txt_file.chmod(0o644)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Unexpected or unpermitted file in bytecode cache", res.stderr)
+        finally:
+            txt_file.unlink()
+
+        # 4. Nested directory inside __pycache__
+        nested_dir = pycache_dir / "nested"
+        nested_dir.mkdir(mode=0o755)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Nested directory inside bytecode cache is forbidden", res.stderr)
+        finally:
+            nested_dir.rmdir()
+
+        # 5. Group- or world-writable cache file
+        c_path.chmod(0o666)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("group- or world-writable", res.stderr)
+        finally:
+            c_path.chmod(0o644)
+
+        # 6. Unsafe directory permissions on __pycache__
+        pycache_dir.chmod(0o777)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("group- or world-writable", res.stderr)
+        finally:
+            pycache_dir.chmod(0o755)
+
+        # 7. Corrupted / invalid bytecode header
+        valid_bytes = c_path.read_bytes()
+        c_path.write_bytes(b"corrupted_header_less_than_16_bytes")
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("invalid magic number or corrupted header", res.stderr)
+        finally:
+            c_path.write_bytes(valid_bytes)
+
+    def test_88_preserve_fail_closed_behavior_for_unpermitted_dirs_and_files(self):
+        """88. Preserve fail-closed behavior for unexpected directories and files outside __pycache__."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        # 1. Unexpected directory outside permitted cache directory
+        extra_dir = self.target_dir / "lab" / "unexpected_dir"
+        extra_dir.mkdir(mode=0o755)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Unexpected directory in existing installation", res.stderr)
+        finally:
+            extra_dir.rmdir()
+
+        # 2. Unmanifested file outside permitted cache directory
+        extra_file = self.target_dir / "lab" / "extra_unmanifested.py"
+        extra_file.write_text("# rogue\n")
+        extra_file.chmod(0o644)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Unmanifested file detected in existing installation", res.stderr)
+        finally:
+            extra_file.unlink()
+
+        # 3. Canonical 14-file manifest inventory remains exact (no pyc added to manifest)
+        manifest_text = (self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8")
+        manifest_data = json.loads(manifest_text)
+        self.assertEqual(manifest_data["file_count"], 14)
+        manifest_paths = [f["path"] for f in manifest_data["files"]]
+        self.assertEqual(len(manifest_paths), 14)
+        self.assertFalse(any("__pycache__" in p for p in manifest_paths))
+
+    def test_89_transaction_and_rollback_caches_not_copied_into_new_stage(self):
+        """89. Transactional upgrade does not inherit old caches into new stage; rollback preserves old cache."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        pycache_dir = self.target_dir / "lab" / "__pycache__"
+        pycache_dir.mkdir(mode=0o755)
+        src = self.target_dir / "lab" / "identity.py"
+        c_path = Path(importlib.util.cache_from_source(str(src)))
+        py_compile.compile(str(src), cfile=str(c_path))
+        c_path.chmod(0o644)
+        cache_content_before = c_path.read_bytes()
+
+        # Update mock repo with a new commit for upgrade
+        (self.mock_repo / "lab" / "identity.py").write_text("# updated identity module\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Update identity module"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_commit_sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True
+        ).strip()
+
+        # 1. Rollback case: simulate failure during post-verification
+        fail_env = self.env.copy()
+        fail_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        res_fail = self._run_deploy(extra_args=["--release-sha", new_commit_sha], custom_env=fail_env)
+        self.assertNotEqual(res_fail.returncode, 0)
+
+        # Rollback must restore original installation and its __pycache__ intact
+        self.assertTrue(pycache_dir.is_dir())
+        self.assertTrue(c_path.is_file())
+        self.assertEqual(c_path.read_bytes(), cache_content_before)
+
+        # 2. Successful upgrade: caches are not copied to new stage
+        res_up = self._run_deploy(extra_args=["--release-sha", new_commit_sha])
+        self.assertEqual(res_up.returncode, 0, f"Upgrade failed:\n{res_up.stderr}")
+
+        # Active installation is built fresh from Git blob extraction; does not contain old __pycache__
+        self.assertFalse((self.target_dir / "lab" / "__pycache__").exists())
+        # Manifest has exactly 14 files
+        mf = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf["release_sha"], new_commit_sha)
+        self.assertEqual(mf["file_count"], 14)
+
+    def test_90_legacy_runtime_artifacts_dry_run_passes_without_writes(self):
+        """90. Manifested installation with the 4 legacy runtime artifacts passes dry-run with zero writes."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        # Place the 4 known legacy runtime artifacts in installed lab/
+        lab_dir = self.target_dir / "lab"
+        (lab_dir / ".lab.lock").write_text("", encoding="utf-8")
+        (lab_dir / ".lab.lock").chmod(0o644)
+        (lab_dir / "nginx.pid").write_text("", encoding="utf-8")
+        (lab_dir / "nginx.pid").chmod(0o644)
+        (lab_dir / "access.log").write_text("", encoding="utf-8")
+        (lab_dir / "access.log").chmod(0o644)
+        (lab_dir / "error.log").write_text("", encoding="utf-8")
+        (lab_dir / "error.log").chmod(0o644)
+
+        # Take full metadata + content snapshot before dry-run
+        def _full_snapshot(root_p: Path):
+            snap = {}
+            for p in sorted([root_p] + list(root_p.rglob("*"))):
+                st = os.lstat(str(p))
+                is_reg = stat.S_ISREG(st.st_mode)
+                digest = hashlib.sha256(p.read_bytes()).hexdigest() if is_reg else None
+                snap[str(p)] = (
+                    st.st_mode, st.st_uid, st.st_gid, st.st_size,
+                    st.st_dev, st.st_ino, st.st_mtime_ns, digest
+                )
+            return snap
+
+        snapshot_before = _full_snapshot(self.target_dir)
+
+        # Execute dry-run
+        res_dry = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertEqual(res_dry.returncode, 0, f"Dry-run failed:\n{res_dry.stderr}")
+        self.assertIn("Audited legacy runtime artifact: lab/.lab.lock", res_dry.stdout)
+        self.assertIn("Audited PID artifact: lab/nginx.pid", res_dry.stdout)
+        self.assertIn("Audited legacy runtime artifact: lab/access.log", res_dry.stdout)
+        self.assertIn("Audited legacy runtime artifact: lab/error.log", res_dry.stdout)
+        self.assertIn("[SUCCESS] Dry-run specification check complete.", res_dry.stdout)
+
+        # Verify zero filesystem metadata or content changes occurred
+        snapshot_after = _full_snapshot(self.target_dir)
+        self.assertEqual(snapshot_before, snapshot_after)
+
+    def test_91_active_legacy_lock_aborts_deployment(self):
+        """91. If legacy lab/.lab.lock is actively held by a process, deployment aborts fail-closed."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        lock_path = self.target_dir / "lab" / ".lab.lock"
+        lock_path.write_text("", encoding="utf-8")
+        lock_path.chmod(0o644)
+
+        # Hold exclusive non-blocking flock in child worker
+        fd = os.open(str(lock_path), os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Legacy lab lock lab/.lab.lock is actively held", res.stderr)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def test_92_malformed_legacy_pid_aborts_deployment(self):
+        """92. Malformed non-empty legacy PID file aborts deployment for operator review."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        pid_path = self.target_dir / "lab" / "nginx.pid"
+        pid_path.write_text("NOT_A_VALID_INTEGER_PID\n", encoding="utf-8")
+        pid_path.chmod(0o644)
+
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("contains malformed or unparseable PID", res.stderr)
+
+    def test_93_non_empty_legacy_logs_migrated_and_verified_transactionally(self):
+        """93. Non-empty legacy logs are migrated byte-for-byte with SHA-256 validation; target contains only 14 canonical files."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        access_log_path = self.target_dir / "lab" / "access.log"
+        error_log_path = self.target_dir / "lab" / "error.log"
+
+        access_data = b"1700000000.123 10.0.1.1 10.0.2.10 \"GET / HTTP/1.1\" 200\n"
+        error_data = b"2026/11/30 18:00:00 [info] 1234#1234: test error message\n"
+
+        access_log_path.write_bytes(access_data)
+        access_log_path.chmod(0o644)
+        error_log_path.write_bytes(error_data)
+        error_log_path.chmod(0o644)
+
+        # Prepare new commit in mock repo for upgrade
+        (self.mock_repo / "lab" / "identity.py").write_text("# new release identity\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "New release"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        # Run live transactional upgrade with custom runtime directories
+        custom_runtime = self.temp_dir / "test_runtime"
+        custom_logs = self.temp_dir / "test_logs"
+        custom_lib = self.temp_dir / "test_lib"
+        runtime_env = self.env.copy()
+        runtime_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        res_up = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=runtime_env)
+        self.assertEqual(res_up.returncode, 0, f"Upgrade failed:\n{res_up.stderr}")
+        self.assertIn("Migrating non-empty legacy log", res_up.stdout)
+
+        # 1. Verify migrated log files exist in custom_logs
+        migrated_access = custom_logs / "access.log"
+        migrated_error = custom_logs / "nginx_error.log"
+        self.assertTrue(migrated_access.is_file())
+        self.assertTrue(migrated_error.is_file())
+        self.assertEqual(migrated_access.read_bytes(), access_data)
+        self.assertEqual(migrated_error.read_bytes(), error_data)
+        self.assertEqual(hashlib.sha256(migrated_access.read_bytes()).hexdigest(), hashlib.sha256(access_data).hexdigest())
+
+        # 2. Verify external lab lock was initialized with 0644
+        prod_lock = custom_runtime / "lab.lock"
+        self.assertTrue(prod_lock.is_file())
+        self.assertEqual(prod_lock.stat().st_mode & 0o777, 0o644)
+
+        # 3. Verify newly activated TARGET_DIR contains strictly canonical 14 manifested files + preserved lab/.lab.lock coordination inode
+        installed_files = sorted([str(p.relative_to(self.target_dir)) for p in self.target_dir.rglob("*") if p.is_file()])
+        self.assertNotIn("lab/access.log", installed_files)
+        self.assertNotIn("lab/error.log", installed_files)
+        self.assertIn("lab/.lab.lock", installed_files)
+        self.assertNotIn("lab/nginx.pid", installed_files)
+
+        mf = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf["file_count"], 14)
+        self.assertEqual(len(mf["files"]), 14)
+        self.assertNotIn("lab/.lab.lock", [item["path"] for item in mf["files"]])
+
+    def test_94_legacy_log_destination_collision_preserves_both(self):
+        """94. Destination collision preserves pre-existing destination log in archive, never silently overwriting."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        access_log_path = self.target_dir / "lab" / "access.log"
+        legacy_data = b"LEGACY_DATA_12345\n"
+        access_log_path.write_bytes(legacy_data)
+        access_log_path.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "test_runtime_94"
+        custom_logs = self.temp_dir / "test_logs_94"
+        custom_lib = self.temp_dir / "test_lib_94"
+        custom_logs.mkdir(parents=True, mode=0o755)
+
+        preexisting_dest = custom_logs / "access.log"
+        existing_dest_data = b"EXISTING_DIFFERENT_DESTINATION_DATA\n"
+        preexisting_dest.write_bytes(existing_dest_data)
+        preexisting_dest.chmod(0o644)
+
+        # Prepare commit for upgrade
+        (self.mock_repo / "lab" / "identity.py").write_text("# new release 94\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "New release 94"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        runtime_env = self.env.copy()
+        runtime_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        res_up = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=runtime_env)
+        self.assertEqual(res_up.returncode, 0, f"Upgrade failed:\n{res_up.stderr}")
+
+        # Destination has new migrated data
+        self.assertEqual(preexisting_dest.read_bytes(), legacy_data)
+
+        # Pre-existing data was archived
+        archives = list(custom_logs.glob("access.log.legacy_archive_*"))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(archives[0].read_bytes(), existing_dest_data)
+
+    def test_95_arbitrary_unmanifested_file_strictly_rejected(self):
+        """95. Arbitrary unmanifested files outside legacy allowlist are strictly rejected."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        rogue_file = self.target_dir / "lab" / "rogue_unmanifested.txt"
+        rogue_file.write_text("ROGUE_DATA", encoding="utf-8")
+        rogue_file.chmod(0o644)
+
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Unmanifested file detected in existing installation: lab/rogue_unmanifested.txt", res.stderr)
+
+    def test_96_legacy_pid_active_unrelated_process_aborts_fail_closed(self):
+        """96. Legacy PID referencing active unrelated process aborts fail-closed for operator review."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        # Set PID to current python process (alive, but NOT Nginx in ps028-sv)
+        pid_path = self.target_dir / "lab" / "nginx.pid"
+        pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        pid_path.chmod(0o644)
+
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Ambiguous non-empty PID file requires operator review", res.stderr)
+
+    def test_97_legacy_pid_inactive_stale_passes_audit(self):
+        """97. Legacy PID referencing inactive PID passes audit as STALE without failure."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        # Find an inactive high PID
+        stale_pid = 4194000
+        while True:
+            try:
+                os.kill(stale_pid, 0)
+                stale_pid -= 1
+            except ProcessLookupError:
+                break
+
+        pid_path = self.target_dir / "lab" / "nginx.pid"
+        pid_path.write_text(f"{stale_pid}\n", encoding="utf-8")
+        pid_path.chmod(0o644)
+
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"status: STALE, PID {stale_pid} inactive", res.stdout)
+
+    def test_98_legacy_log_migration_failure_before_committed_restores_original_logs(self):
+        """98. Failure before COMMITTED triggers rollback restoring previous installation with original logs intact."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        access_log_path = self.target_dir / "lab" / "access.log"
+        error_log_path = self.target_dir / "lab" / "error.log"
+
+        access_data = b"ACCESS_DATA_BEFORE_FAILURE\n"
+        error_data = b"ERROR_DATA_BEFORE_FAILURE\n"
+        access_log_path.write_bytes(access_data)
+        access_log_path.chmod(0o644)
+        error_log_path.write_bytes(error_data)
+        error_log_path.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "test_runtime_98"
+        custom_logs = self.temp_dir / "test_logs_98"
+        custom_lib = self.temp_dir / "test_lib_98"
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 98\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 98"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        runtime_env = self.env.copy()
+        runtime_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        # Trigger simulated failure before COMMITTED (e.g. post-verify check)
+        runtime_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+
+        res_fail = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=runtime_env)
+        self.assertNotEqual(res_fail.returncode, 0)
+
+        # Verify rollback restored TARGET_DIR with the original logs intact
+        self.assertTrue(access_log_path.is_file())
+        self.assertTrue(error_log_path.is_file())
+        self.assertEqual(access_log_path.read_bytes(), access_data)
+        self.assertEqual(error_log_path.read_bytes(), error_data)
+
+    def test_99_live_upgrade_holds_legacy_lock_throughout_replacement_transaction(self):
+        """99. Multiprocessing test: live upgrade holds legacy lab/.lab.lock exclusively across replacement transaction."""
+        import multiprocessing
+        import lab.concurrency as concurrency
+
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        legacy_lock.write_text("", encoding="utf-8")
+        legacy_lock.chmod(0o644)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 99\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 99"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        pause_ready = self.temp_dir / "pause.ready"
+        pause_release = self.temp_dir / "pause.release"
+        custom_runtime = self.temp_dir / "rt_99"
+        custom_logs = self.temp_dir / "logs_99"
+        custom_lib = self.temp_dir / "lib_99"
+
+        up_env = self.env.copy()
+        up_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        up_env["PS028_TEST_PAUSE_AT"] = "AFTER_BACKUP_PREPARATION"
+        up_env["PS028_TEST_PAUSE_READY_FILE"] = str(pause_ready)
+        up_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(pause_release)
+
+        proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", new_sha],
+            env=up_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        try:
+            deadline = time.time() + 10.0
+            while not pause_ready.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(pause_ready.exists(), f"Deploy did not reach pause boundary; poll={proc.poll()}")
+
+            # Concurrent helper process must fail to acquire the old lock during active replacement
+            q = multiprocessing.Queue()
+            def try_lock_worker(lp_str, queue):
+                try:
+                    with concurrency.acquire_lab_lock(timeout=0.3, lock_path=Path(lp_str)):
+                        queue.put("ACQUIRED_UNEXPECTEDLY")
+                except concurrency.LabLockError as exc:
+                    queue.put(f"BLOCKED:{exc}")
+
+            worker = multiprocessing.Process(target=try_lock_worker, args=(str(legacy_lock), q))
+            worker.start()
+            worker.join(timeout=3.0)
+            result = q.get_nowait()
+            self.assertTrue(result.startswith("BLOCKED:"), f"Expected lock contention during replacement, got: {result}")
+        finally:
+            pause_release.touch()
+            stdout_data, stderr_data = proc.communicate(timeout=15.0)
+
+        self.assertEqual(proc.returncode, 0, f"Live upgrade failed:\n{stderr_data}\n{stdout_data}")
+        self.assertIn("Acquired exclusive hold on legacy lab lock (FD 201)", stdout_data)
+
+    def test_100_legacy_log_migration_failure_modes_and_preservation(self):
+        """
+        100. Verify durable log migration fails closed and preserves source logs, destinations, and archives on:
+        - Stat failure
+        - Source log changing during migration
+        - Archive-name collision
+        - Archive-copy failure
+        - Archive checksum mismatch
+        - Temporary-copy failure (and never deletes unrelated temp files)
+        - Directory synchronization failure
+        """
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        src_access = self.target_dir / "lab" / "access.log"
+        src_data = b"CANONICAL_LEGACY_ACCESS_100\n"
+        src_access.write_bytes(src_data)
+        src_access.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "rt_100"
+        custom_logs = self.temp_dir / "logs_100"
+        custom_lib = self.temp_dir / "lib_100"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_access = custom_logs / "access.log"
+        dest_data = b"PREEXISTING_DEST_ACCESS_100\n"
+        dest_access.write_bytes(dest_data)
+        dest_access.chmod(0o644)
+
+        # Unrelated temp file that must NEVER be deleted by indiscriminate wildcard cleanup
+        unrelated_tmp = custom_logs / "unrelated.tmp_copy_999"
+        unrelated_tmp.write_bytes(b"KEEP_ME\n")
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 100\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 100"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        base_env = self.env.copy()
+        base_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        failure_cases = [
+            ("PS028_TEST_FAIL_LOG_STAT", "Stat failure"),
+            ("PS028_TEST_FAIL_ARCHIVE_COLLISION", "collision"),
+            ("PS028_TEST_FAIL_ARCHIVE_COPY", "Failed copying archive"),
+            ("PS028_TEST_CORRUPT_ARCHIVE_SHA", "Archive byte-for-byte / SHA-256 verification failed"),
+            ("PS028_TEST_FAIL_TMP_COPY", "Temporary log copy write failed"),
+            ("PS028_TEST_FAIL_LOG_DIR_SYNC", "Simulated directory fsync failure"),
+        ]
+
+        for env_flag, expected_err in failure_cases:
+            # Reset logs/archives cleanly per subcase
+            for arch in custom_logs.glob("access.log.legacy_archive_*"):
+                arch.unlink()
+            dest_access.write_bytes(dest_data)
+            src_access.write_bytes(src_data)
+
+            test_env = base_env.copy()
+            test_env[env_flag] = "1"
+            res = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=test_env)
+            self.assertNotEqual(res.returncode, 0, f"Expected failure for {env_flag}")
+            self.assertIn(expected_err, res.stderr, f"Missing expected error for {env_flag}: {res.stderr}")
+            # Destination data, source log, and unrelated temp file remain completely intact
+            self.assertEqual(dest_access.read_bytes(), dest_data)
+            self.assertEqual(src_access.read_bytes(), src_data)
+            self.assertTrue(unrelated_tmp.is_file())
+            self.assertEqual(unrelated_tmp.read_bytes(), b"KEEP_ME\n")
+
+        # Test source changing concurrently right before copy
+        src_access.write_bytes(src_data)
+        dest_access.write_bytes(dest_data)
+        chg_env = base_env.copy()
+        chg_env["PS028_TEST_SIMULATE_SRC_LOG_CHANGE"] = "1"
+        res_chg = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=chg_env)
+        self.assertNotEqual(res_chg.returncode, 0)
+        self.assertIn("changed during migration", res_chg.stderr)
+        self.assertEqual(dest_access.read_bytes(), dest_data)
+
+    def test_101_interrupted_log_migration_sigkill_and_idempotent_recovery(self):
+        """101. Genuine SIGKILL during log migration cleans tracked temp file on recovery and migrates idempotently on retry."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        src_access = self.target_dir / "lab" / "access.log"
+        src_data = b"SIGKILL_SRC_ACCESS_DATA\n"
+        src_access.write_bytes(src_data)
+        src_access.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "rt_101"
+        custom_logs = self.temp_dir / "logs_101"
+        custom_lib = self.temp_dir / "lib_101"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_access = custom_logs / "access.log"
+        dest_old = b"OLD_DEST_BEFORE_SIGKILL\n"
+        dest_access.write_bytes(dest_old)
+        dest_access.chmod(0o644)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 101\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 101"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        kill_env["PS028_TEST_KILL_AT"] = "DURING_LOG_MIGRATION"
+
+        res_kill = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+
+        # Verify archive preserved, dest_access untouched, source intact, temp file exists and is tracked in journal
+        archives = list(custom_logs.glob("access.log.legacy_archive_*"))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(archives[0].read_bytes(), dest_old)
+        self.assertEqual(dest_access.read_bytes(), dest_old)
+        self.assertEqual(src_access.read_bytes(), src_data)
+        tmp_mig_files = list(custom_logs.glob(".access.log.ps028_mig_*"))
+        self.assertEqual(len(tmp_mig_files), 1)
+
+        # Retry cleanly -> recovers journal, unlinks tracked temp file, preserves archive, completes migration
+        retry_env = self.env.copy()
+        retry_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        res_retry = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=retry_env)
+        self.assertEqual(res_retry.returncode, 0, f"Recovery retry failed:\n{res_retry.stderr}")
+        self.assertEqual(dest_access.read_bytes(), src_data)
+        self.assertEqual(list(custom_logs.glob(".access.log.ps028_mig_*")), [])
+        # Both archives preserved (old dest preserved!)
+        self.assertGreaterEqual(len(list(custom_logs.glob("access.log.legacy_archive_*"))), 1)
+
+    def test_102_predictive_dry_run_and_unsafe_destination_rejection(self):
+        """102. Predictive dry-run establishes complete plan with zero mutations and rejects unsafe destinations."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        src_access = self.target_dir / "lab" / "access.log"
+        src_error = self.target_dir / "lab" / "error.log"
+        acc_bytes = b"DRY_RUN_ACCESS_LINE\n"
+        err_bytes = b"DRY_RUN_ERROR_LINE\n"
+        src_access.write_bytes(acc_bytes)
+        src_access.chmod(0o644)
+        src_error.write_bytes(err_bytes)
+        src_error.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "rt_102"
+        custom_logs = self.temp_dir / "logs_102"
+        custom_lib = self.temp_dir / "lib_102"
+        custom_logs.mkdir(parents=True, mode=0o755)
+
+        # Identical access.log -> NOOP_IDEMPOTENT_MATCH; differing error.log -> ARCHIVE_AND_MIGRATE
+        dest_acc = custom_logs / "access.log"
+        dest_err = custom_logs / "nginx_error.log"
+        dest_acc.write_bytes(acc_bytes)
+        dest_acc.chmod(0o644)
+        dest_err.write_bytes(b"OLDER_ERROR_BYTES\n")
+        dest_err.chmod(0o644)
+
+        def _snap_tree(root_p: Path):
+            snap = {}
+            for p in sorted([root_p] + list(root_p.rglob("*"))):
+                st = os.lstat(str(p))
+                snap[str(p)] = (
+                    st.st_mode, st.st_uid, st.st_gid, st.st_size,
+                    st.st_ino, st.st_mtime_ns,
+                    hashlib.sha256(p.read_bytes()).hexdigest() if stat.S_ISREG(st.st_mode) else None
+                )
+            return snap
+
+        snap_target_before = _snap_tree(self.target_dir)
+        snap_logs_before = _snap_tree(custom_logs)
+
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        res_dry = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+        self.assertIn("action=NOOP_IDEMPOTENT_MATCH", res_dry.stdout)
+        self.assertIn("action=ARCHIVE_AND_MIGRATE", res_dry.stdout)
+        self.assertIn("unique_archive_available=True", res_dry.stdout)
+
+        # Confirm zero directories/files/locks/archives created
+        self.assertFalse(custom_runtime.exists())
+        self.assertFalse(custom_lib.exists())
+        self.assertEqual(_snap_tree(self.target_dir), snap_target_before)
+        self.assertEqual(_snap_tree(custom_logs), snap_logs_before)
+
+        # Unsafe empty 0666 destination log must be rejected even when 0 bytes!
+        dest_acc.unlink()
+        dest_acc.write_bytes(b"")
+        dest_acc.chmod(0o666)
+        res_unsafe = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res_unsafe.returncode, 0)
+        self.assertIn("group/world-writable", res_unsafe.stderr)
+
+    def test_103_legacy_artifact_ownership_modes_and_special_files_rejected(self):
+        """103. Legacy artifact audit rejects group/world-writable, special modes, bad UID/GID, symlinks, and FIFOs."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+        lab_dir = self.target_dir / "lab"
+        artifact = lab_dir / "access.log"
+
+        # 1. Group-writable 0o664
+        artifact.write_bytes(b"x")
+        artifact.chmod(0o664)
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("group- or world-writable", res.stderr)
+
+        # 2. World-writable 0o666
+        artifact.chmod(0o666)
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+
+        # 3. Executable 0o755 unsafe mode
+        artifact.chmod(0o755)
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("unsafe mode", res.stderr)
+
+        # 4. Unexpected UID/GID (operator uid/gid 1000)
+        artifact.chmod(0o644)
+        bad_own_env = self.env.copy()
+        bad_own_env["PS028_TEST_LEGACY_ARTIFACT_UID"] = "1000"
+        bad_own_env["PS028_TEST_LEGACY_ARTIFACT_GID"] = "1000"
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=bad_own_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("unexpected ownership", res.stderr)
+
+        # 5. Symlink
+        artifact.unlink()
+        (self.temp_dir / "target_log").touch()
+        artifact.symlink_to(self.temp_dir / "target_log")
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("symlink", res.stderr.lower())
+
+        # 6. FIFO (special non-regular file)
+        artifact.unlink()
+        os.mkfifo(str(artifact))
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("non-regular file", res.stderr.lower())
+
+    def test_104_authoritative_runtime_nginx_pid_audit(self):
+        """104. Deployment audit inspects authoritative runtime /run/ps028/nginx.pid safely and fails closed."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        custom_runtime = self.temp_dir / "rt_104"
+        custom_logs = self.temp_dir / "logs_104"
+        custom_lib = self.temp_dir / "lib_104"
+        custom_runtime.mkdir(parents=True, mode=0o755)
+
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        auth_pid = custom_runtime / "nginx.pid"
+
+        # 1. Malformed PID
+        auth_pid.write_text("CORRUPTED_PID\n", encoding="utf-8")
+        auth_pid.chmod(0o644)
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("malformed or unparseable PID", res.stderr)
+
+        # 2. Alive unrelated PID -> fails closed without signaling
+        auth_pid.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Ambiguous non-empty PID file requires operator review", res.stderr)
+
+        # 3. Symlink PID file rejected
+        auth_pid.unlink()
+        (self.temp_dir / "other_pid").touch()
+        auth_pid.symlink_to(self.temp_dir / "other_pid")
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("symlink", res.stderr.lower())
+
+        # 4. Stale/inactive PID passes audit without modifying file in dry-run
+        auth_pid.unlink()
+        stale_pid = 4194000
+        while True:
+            try:
+                os.kill(stale_pid, 0)
+                stale_pid -= 1
+            except ProcessLookupError:
+                break
+        auth_pid.write_text(f"{stale_pid}\n", encoding="utf-8")
+        auth_pid.chmod(0o644)
+        res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(auth_pid.is_file())
+
+    def test_105_pre_committed_external_lock_validation_and_rollback(self):
+        """105. External lab lock is prepared and validated pre-COMMITTED; unsafe existing lock aborts; rollback restores prior state."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0)
+
+        custom_runtime = self.temp_dir / "rt_105"
+        custom_logs = self.temp_dir / "logs_105"
+        custom_lib = self.temp_dir / "lib_105"
+        custom_runtime.mkdir(parents=True, mode=0o755)
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        ext_lock = custom_runtime / "lab.lock"
+
+        # 1. Pre-existing unsafe mode 0o666 must NOT be silently accepted
+        ext_lock.write_text("", encoding="utf-8")
+        ext_lock.chmod(0o666)
+        res_bad = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res_bad.returncode, 0)
+        self.assertIn("group/world-writable", res_bad.stderr.lower())
+
+        # 2. Valid pre-existing 0o644 lock is preserved across failed deployment rollback
+        ext_lock.chmod(0o644)
+        ext_lock.write_text("LOCK_MARKER", encoding="utf-8")
+        fail_env = rt_env.copy()
+        fail_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        res_fail = self._run_deploy(extra_args=["--release-sha", self.commit_sha], custom_env=fail_env)
+        self.assertNotEqual(res_fail.returncode, 0)
+        self.assertTrue(ext_lock.is_file())
+        self.assertEqual(ext_lock.read_text(encoding="utf-8"), "LOCK_MARKER")
+
+        # 3. Absent lock is prepared BEFORE COMMITTED (present at POST_COMMITTED_PRE_CLEANUP crash!)
+        ext_lock.unlink()
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 105\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 105"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        crash_post_env = rt_env.copy()
+        crash_post_env["PS028_TEST_CRASH_POST_COMMITTED"] = "1"
+        res_commit = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=crash_post_env)
+        self.assertEqual(res_commit.returncode, 0, res_commit.stderr)
+        self.assertTrue(ext_lock.is_file(), "External lock must already be initialized prior to COMMITTED")
+        self.assertEqual(ext_lock.stat().st_mode & 0o777, 0o644)
+
+        # Finalize cleanup via recovery run
+        res_fin = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=rt_env)
+        self.assertEqual(res_fin.returncode, 0, res_fin.stderr)
+
+    def test_106_stdlib_root_audit_avoids_user_owned_repo_import(self):
+        """106. Deployment audit uses stdlib-only verifier without importing user-owned lab.privileged_helper or setting PS028_TEST_SUITE."""
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("import lab.privileged_helper", script_text)
+        self.assertNotIn("from lab import privileged_helper", script_text)
+        self.assertNotIn("PS028_TEST_SUITE", script_text)
+
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        custom_runtime = self.temp_dir / "rt_106"
+        custom_logs = self.temp_dir / "logs_106"
+        custom_lib = self.temp_dir / "lib_106"
+        custom_runtime.mkdir(parents=True, mode=0o755)
+        mock_proc = self.temp_dir / "proc_106"
+        mock_netns = self.temp_dir / "netns_106"
+        mock_proc.mkdir(parents=True, mode=0o755)
+        mock_netns.mkdir(parents=True, mode=0o755)
+
+        # Simulate active PID whose cmdline matches nginx AND shares ps028-sv netns inode
+        pid = 42424
+        pid_dir = mock_proc / str(pid)
+        pid_ns = pid_dir / "ns"
+        pid_ns.mkdir(parents=True, mode=0o755)
+        (pid_dir / "cmdline").write_bytes(b"/usr/sbin/nginx\x00-c\x00/run/ps028/nginx.conf\x00")
+        (pid_dir / "stat").write_text(f"{pid} (nginx) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 0\n", encoding="utf-8")
+        ns_target = self.temp_dir / "ns_inode_106"
+        ns_target.write_text("", encoding="utf-8")
+        os.symlink(str(ns_target), str(mock_netns / "ps028-sv"))
+        os.symlink(str(ns_target), str(pid_ns / "net"))
+
+        pid_file = custom_runtime / "nginx.pid"
+        pid_file.write_text(f"{pid}\n", encoding="utf-8")
+        pid_file.chmod(0o644)
+
+        audit_env = self.env.copy()
+        audit_env.pop("PS028_TEST_SUITE", None)
+        audit_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        audit_env["PS028_TEST_PROC_DIR"] = str(mock_proc)
+        audit_env["PS028_TEST_NETNS_DIR"] = str(mock_netns)
+
+        # Active verified nginx in runtime PID file must abort cleanly via stdlib verifier without importing mock_repo
+        res_active = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=audit_env)
+        self.assertNotEqual(res_active.returncode, 0)
+        self.assertIn("Active Nginx process detected", res_active.stderr)
+        self.assertIn("PID 42424", res_active.stderr)
+
+        # Remove runtime PID and verify dry-run succeeds without PS028_TEST_SUITE when mock_repo is user-owned
+        pid_file.unlink()
+        res_ok = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=audit_env)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_107_external_lock_active_at_start_aborts_before_mutation(self):
+        """107. Active external lab.lock at deployment start aborts before any backup, staging, or target mutation."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        custom_runtime = self.temp_dir / "rt_107"
+        custom_logs = self.temp_dir / "logs_107"
+        custom_lib = self.temp_dir / "lib_107"
+        custom_runtime.mkdir(parents=True, mode=0o755)
+        ext_lock = custom_runtime / "lab.lock"
+        ext_lock.write_text("", encoding="utf-8")
+        ext_lock.chmod(0o644)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 107\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 107"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        manifest_before = (self.target_dir / "deployment_manifest.json").read_bytes()
+
+        fd = os.open(str(ext_lock), os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            rt_env = self.env.copy()
+            rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            res = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=rt_env)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("External lab lock", res.stderr)
+            self.assertIn("actively held", res.stderr)
+            self.assertEqual((self.target_dir / "deployment_manifest.json").read_bytes(), manifest_before)
+            self.assertEqual(list(self.target_dir.parent.glob(".ps028_staging_*")), [])
+            self.assertEqual(list(self.target_dir.parent.glob(".ps028_backup_*")), [])
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def test_108_concurrent_helper_blocked_on_external_lock_during_activation(self):
+        """108. FD 202 holds external lab.lock across exposure until COMMITTED cleanup, blocking new helpers cleanly."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        # Keep legacy lock present to verify 200 -> 201 -> 202 coexistence during activation
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        legacy_lock.write_text("", encoding="utf-8")
+        legacy_lock.chmod(0o644)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 108\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 108"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_108"
+        custom_logs = self.temp_dir / "logs_108"
+        custom_lib = self.temp_dir / "lib_108"
+        ready_file = self.temp_dir / "pause_108.ready"
+        release_file = self.temp_dir / "pause_108.release"
+
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        rt_env["PS028_TEST_PAUSE_AT"] = "AFTER_TARGET_ACTIVATION"
+        rt_env["PS028_TEST_PAUSE_READY_FILE"] = str(ready_file)
+        rt_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_file)
+
+        proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", new_sha],
+            env=rt_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready_file.exists():
+                if proc.poll() is not None:
+                    out, err = proc.communicate()
+                    self.fail(f"Deploy exited early ({proc.returncode}):\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for AFTER_TARGET_ACTIVATION pause")
+                time.sleep(0.05)
+
+            # New installation is now exposed at target_dir AND external lab.lock MUST already exist & be locked!
+            ext_lock = custom_runtime / "lab.lock"
+            self.assertTrue(ext_lock.is_file(), "lab.lock must be created before target exposure")
+            probe_fd = os.open(str(ext_lock), os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(probe_fd)
+        finally:
+            release_file.write_text("go\n", encoding="utf-8")
+
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Paused deploy failed:\n{out}\n{err}")
+
+        # After completion, FD 202 is released cleanly
+        post_fd = os.open(str(custom_runtime / "lab.lock"), os.O_RDONLY)
+        try:
+            fcntl.flock(post_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(post_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(post_fd)
+
+    def test_109_rollback_preserves_stable_coordination_lock_inode(self):
+        """109. Rollback preserves external lab.lock coordination inode for both tx-created and pre-existing locks."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 109\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 109"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_109"
+        custom_logs = self.temp_dir / "logs_109"
+        custom_lib = self.temp_dir / "lib_109"
+        ext_lock = custom_runtime / "lab.lock"
+
+        # Case A: Absent lock created pre-activation -> preserved as single stable coordination inode across rollback
+        fail_env = self.env.copy()
+        fail_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        fail_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        res_a = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=fail_env)
+        self.assertNotEqual(res_a.returncode, 0)
+        self.assertTrue(ext_lock.is_file(), "External lab.lock coordination inode must remain intact after rollback")
+        self.assertEqual(ext_lock.stat().st_mode & 0o777, 0o644)
+        ino_a = ext_lock.stat().st_ino
+        manifest_a = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest_a["release_sha"], self.commit_sha)
+
+        # Retry succeeds while keeping the exact same coordination inode
+        ok_env = self.env.copy()
+        ok_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        res_retry = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=ok_env)
+        self.assertEqual(res_retry.returncode, 0, res_retry.stderr)
+        self.assertEqual(ext_lock.stat().st_ino, ino_a)
+
+        # Case B: Pre-existing valid lock preserved across rollback (exact inode & content intact)
+        ext_lock.write_text("KEEP_INODE_LOCK\n", encoding="utf-8")
+        ext_lock.chmod(0o644)
+        orig_ino = ext_lock.stat().st_ino
+
+        res_b = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=fail_env)
+        self.assertNotEqual(res_b.returncode, 0)
+        self.assertTrue(ext_lock.is_file())
+        self.assertEqual(ext_lock.stat().st_ino, orig_ino)
+        self.assertEqual(ext_lock.read_text(encoding="utf-8"), "KEEP_INODE_LOCK\n")
+
+    def test_110_sigkill_recovery_while_external_lock_held(self):
+        """110. Crash recovery preserves killed-tx lab.lock inode while holding FD 202 through recovery & retry."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 110\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 110"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_110"
+        custom_logs = self.temp_dir / "logs_110"
+        custom_lib = self.temp_dir / "lib_110"
+        ext_lock = custom_runtime / "lab.lock"
+
+        for kill_boundary in ("AFTER_EXTERNAL_LOCK_ACQUIRED", "AFTER_TARGET_ACTIVATION"):
+            kill_env = self.env.copy()
+            kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            kill_env["PS028_TEST_KILL_AT"] = kill_boundary
+            res_k = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=kill_env)
+            self.assertNotEqual(res_k.returncode, 0)
+            self.assertTrue(ext_lock.is_file(), f"Lock should exist right after SIGKILL at {kill_boundary}")
+            killed_ino = ext_lock.stat().st_ino
+
+            retry_env = self.env.copy()
+            retry_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            res_r = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=retry_env)
+            self.assertEqual(res_r.returncode, 0, f"Retry after {kill_boundary} failed:\n{res_r.stderr}")
+            self.assertEqual(ext_lock.stat().st_ino, killed_ino, "Coordination inode must not be replaced during recovery")
+            manifest_r = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest_r["release_sha"], new_sha)
+            # Clean slate for next boundary test: remove external lock
+            ext_lock.unlink()
+            (self.mock_repo / "lab" / "identity.py").write_text(f"# release 110 {kill_boundary}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", f"Release 110 {kill_boundary}"], cwd=self.mock_repo, check=True, capture_output=True)
+            new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+    def test_111_repeated_upgrade_after_legacy_lock_removed(self):
+        """111. Repeated upgrade succeeds after legacy lab/.lab.lock is removed and external lab.lock is active."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        legacy_lock.write_text("", encoding="utf-8")
+        legacy_lock.chmod(0o644)
+        orig_legacy_ino = (legacy_lock.stat().st_dev, legacy_lock.stat().st_ino)
+
+        custom_runtime = self.temp_dir / "rt_111"
+        custom_logs = self.temp_dir / "logs_111"
+        custom_lib = self.temp_dir / "lib_111"
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+
+        for i in (2, 3):
+            (self.mock_repo / "lab" / "identity.py").write_text(f"# release 111 v{i}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", f"Release 111 v{i}"], cwd=self.mock_repo, check=True, capture_output=True)
+            sha_i = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+            res_up = self._run_deploy(extra_args=["--release-sha", sha_i], custom_env=rt_env)
+            self.assertEqual(res_up.returncode, 0, res_up.stderr)
+            self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+            self.assertEqual((legacy_lock.stat().st_dev, legacy_lock.stat().st_ino), orig_legacy_ino)
+            self.assertTrue((custom_runtime / "lab.lock").is_file())
+
+    def test_112_genuine_archive_exhaustion_dry_run_and_symlink_candidates(self):
+        """112. Genuine 64-slot archive candidate exhaustion & symlink inspection in read-only dry-run without test flags."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        src_access = self.target_dir / "lab" / "access.log"
+        src_access.write_bytes(b"SRC_DATA_112\n")
+        src_access.chmod(0o644)
+
+        custom_runtime = self.temp_dir / "rt_112"
+        custom_logs = self.temp_dir / "logs_112"
+        custom_lib = self.temp_dir / "lib_112"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_acc = custom_logs / "access.log"
+        dest_acc.write_bytes(b"EXISTING_DEST_112\n")
+        dest_acc.chmod(0o644)
+
+        # Populate all 64 permitted candidate slots, making slot 0001 a symlink
+        symlink_target = self.temp_dir / "outside_target"
+        symlink_target.write_text("SYMLINK_TGT", encoding="utf-8")
+        os.symlink(str(symlink_target), str(custom_logs / "access.log.legacy_archive_0001"))
+        for seq in range(2, 65):
+            slot = custom_logs / f"access.log.legacy_archive_{seq:04d}"
+            slot.write_bytes(b"OCCUPIED\n")
+            slot.chmod(0o644)
+
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        # Ensure PS028_TEST_FAIL_ARCHIVE_COLLISION is NOT used
+        rt_env.pop("PS028_TEST_FAIL_ARCHIVE_COLLISION", None)
+
+        res_full = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertNotEqual(res_full.returncode, 0)
+        self.assertIn("all 64 permitted slots occupied or unsafe", res_full.stderr)
+        self.assertIn("access.log.legacy_archive_0001", res_full.stderr)
+
+        # Free slot 0042 -> genuine read-only dry-run predicts slot 0042 without creating it
+        (custom_logs / "access.log.legacy_archive_0042").unlink()
+        res_slot42 = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha], custom_env=rt_env)
+        self.assertEqual(res_slot42.returncode, 0, res_slot42.stderr)
+        self.assertIn("archive_candidate=access.log.legacy_archive_0042", res_slot42.stdout)
+        self.assertFalse((custom_logs / "access.log.legacy_archive_0042").exists())
+
+    def test_113_crash_safe_archive_staging_sigkill_interruption_and_recovery(self):
+        """113. SIGKILL during archive staging (create, copy, verify, publish) leaves no partial canonical archives and recovers safely."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        src_access = self.target_dir / "lab" / "access.log"
+        src_data = b"MIGRATE_NEW_ACCESS_113\n"
+        dest_old = b"OLD_DEST_CONTENT_TO_ARCHIVE_SAFELY_113\n" * 4
+
+        custom_runtime = self.temp_dir / "rt_113"
+        custom_logs = self.temp_dir / "logs_113"
+        custom_lib = self.temp_dir / "lib_113"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_access = custom_logs / "access.log"
+        unrelated_stg = custom_logs / ".access.log.ps028_arch_stg_unrelated.tmp"
+        unrelated_stg.write_bytes(b"UNRELATED_KEEP\n")
+
+        kill_stages = [
+            "DURING_ARCHIVE_CREATE",
+            "DURING_ARCHIVE_COPY",
+            "DURING_ARCHIVE_VERIFY",
+            "DURING_ARCHIVE_PUBLISH",
+        ]
+        cur_sha = self.commit_sha
+        for idx, stage in enumerate(kill_stages):
+            for arch in custom_logs.glob("access.log.legacy_archive_*"):
+                arch.unlink()
+            src_access.write_bytes(src_data)
+            src_access.chmod(0o644)
+            dest_access.write_bytes(dest_old)
+            dest_access.chmod(0o644)
+
+            (self.mock_repo / "lab" / "identity.py").write_text(f"# release 113 {stage}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", f"Release 113 {idx}"], cwd=self.mock_repo, check=True, capture_output=True)
+            cur_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+            kill_env = self.env.copy()
+            kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            kill_env["PS028_TEST_KILL_AT"] = stage
+
+            res_k = self._run_deploy(extra_args=["--release-sha", cur_sha], custom_env=kill_env)
+            self.assertNotEqual(res_k.returncode, 0, f"Expected SIGKILL exit at {stage}")
+
+            # ZERO canonical archives published during create/copy/verify/publish crash!
+            self.assertEqual(list(custom_logs.glob("access.log.legacy_archive_*")), [], f"Partial archive leaked at {stage}")
+            self.assertEqual(dest_access.read_bytes(), dest_old)
+            # Only the current tx's staging temp exists alongside unrelated_stg
+            stg_temps = [p for p in custom_logs.glob(".access.log.ps028_arch_stg_*") if p.name != unrelated_stg.name]
+            self.assertEqual(len(stg_temps), 1, f"Missing staged archive temp at {stage}")
+
+            # Recovery run cleans ONLY tracked (dev, ino) temp, leaves unrelated_stg, and finishes migration cleanly
+            retry_env = self.env.copy()
+            retry_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            res_r = self._run_deploy(extra_args=["--release-sha", cur_sha], custom_env=retry_env)
+            self.assertEqual(res_r.returncode, 0, f"Recovery failed at {stage}:\n{res_r.stderr}")
+            self.assertEqual(dest_access.read_bytes(), src_data)
+            self.assertTrue(unrelated_stg.is_file())
+            self.assertEqual(unrelated_stg.read_bytes(), b"UNRELATED_KEEP\n")
+            rem_temps = [p for p in custom_logs.glob(".access.log.ps028_arch_stg_*") if p.name != unrelated_stg.name]
+            self.assertEqual(rem_temps, [])
+            archives = list(custom_logs.glob("access.log.legacy_archive_*"))
+            self.assertEqual(len(archives), 1)
+            self.assertEqual(archives[0].read_bytes(), dest_old)
+
+    def test_114_destination_replacement_race_detection_and_preservation(self):
+        """114. Concurrent destination changes between planning, archival, and replacement abort safely via os.link & state snapshots."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 114\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 114"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_114"
+        custom_logs = self.temp_dir / "logs_114"
+        custom_lib = self.temp_dir / "lib_114"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_access = custom_logs / "access.log"
+        src_access = self.target_dir / "lab" / "access.log"
+        src_data = b"LEGACY_SOURCE_114\n"
+
+        # Case A: Destination modified between planning and archival -> aborts before archiving
+        src_access.write_bytes(src_data)
+        src_access.chmod(0o644)
+        dest_access.write_bytes(b"ORIG_DEST_114\n")
+        dest_access.chmod(0o644)
+
+        env_pre_arch = self.env.copy()
+        env_pre_arch["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        env_pre_arch["PS028_TEST_SIMULATE_DEST_CHANGE_PRE_ARCHIVE"] = "1"
+        res_pa = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=env_pre_arch)
+        self.assertNotEqual(res_pa.returncode, 0)
+        self.assertIn("changed during pre-archival", res_pa.stderr)
+        self.assertEqual(dest_access.read_bytes(), b"ORIG_DEST_114\nRACE_MOD_PRE_ARCHIVE\n")
+        self.assertEqual(list(custom_logs.glob("access.log.legacy_archive_*")), [])
+        self.assertEqual(src_access.read_bytes(), src_data)
+
+        # Case B: Destination modified between archival and final replacement -> aborts without overwriting
+        dest_access.write_bytes(b"ORIG_DEST_114\n")
+        dest_access.chmod(0o644)
+        env_pre_rep = self.env.copy()
+        env_pre_rep["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        env_pre_rep["PS028_TEST_SIMULATE_DEST_CHANGE_PRE_REPLACE"] = "1"
+        res_pr = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=env_pre_rep)
+        self.assertNotEqual(res_pr.returncode, 0)
+        self.assertIn("changed during pre-replacement", res_pr.stderr)
+        self.assertEqual(dest_access.read_bytes(), b"ORIG_DEST_114\nRACE_MOD_PRE_REPLACE\n")
+        self.assertEqual(src_access.read_bytes(), src_data)
+        self.assertEqual(list(custom_logs.glob(".access.log.ps028_mig_*")), [])
+
+        # Case C: Destination originally absent at planning, unexpectedly appears before replacement -> aborts preserving unexpected file
+        dest_access.unlink()
+        for arch in custom_logs.glob("access.log.legacy_archive_*"):
+            arch.unlink()
+        res_abs = self._run_deploy(extra_args=["--release-sha", new_sha], custom_env=env_pre_rep)
+        self.assertNotEqual(res_abs.returncode, 0)
+        self.assertIn("unexpectedly appeared during pre-replacement", res_abs.stderr)
+        self.assertEqual(dest_access.read_bytes(), b"UNEXPECTED_DEST_PRE_REPLACE\n")
+        self.assertEqual(src_access.read_bytes(), src_data)
+
+    def test_115_test_env_overrides_cannot_spoof_production_ownership(self):
+        """115. PS028_TEST_LEGACY_ARTIFACT_UID/GID and related overrides cannot spoof ownership when audit_root=1 or is_test=0."""
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+
+        # 1. Confirm gating clauses appear at all ownership override sites
+        self.assertIn('os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None', script_text)
+        self.assertIn('os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None', script_text)
+
+        if os.geteuid() == 0:
+            self.skipTest("Test simulates production audit_root=1 rejecting non-root file ownership")
+
+        sample_file = self.temp_dir / "non_root_artifact"
+        sample_file.write_text("", encoding="utf-8")
+        sample_file.chmod(0o644)
+
+        # 2. Extract and run the exact early legacy-lock ownership check from deploy_privileged_helper.sh
+        early_marker_start = '        exec 201<"${LEGACY_LOCK_PATH}"\n        python3 -B -c \''
+        early_marker_end = '\' "${LEGACY_LOCK_PATH}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"'
+        s_idx = script_text.index(early_marker_start) + len(early_marker_start)
+        e_idx = script_text.index(early_marker_end, s_idx)
+        early_py = script_text[s_idx:e_idx]
+
+        spoof_env = os.environ.copy()
+        spoof_env["PS028_TEST_LEGACY_ARTIFACT_UID"] = "0"
+        spoof_env["PS028_TEST_LEGACY_ARTIFACT_GID"] = "0"
+
+        fd_sp = os.open(str(sample_file), os.O_RDONLY)
+        try:
+            os.dup2(fd_sp, 201)
+            os.set_inheritable(201, True)
+            res_early = subprocess.run(
+                [sys.executable, "-B", "-c", early_py, str(sample_file), "1", "0"],
+                env=spoof_env,
+                pass_fds=(201,),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_early.returncode, 0, "Early lock check allowed spoofed root ownership")
+            self.assertIn("unexpected ownership", res_early.stderr)
+        finally:
+            try:
+                os.close(201)
+            except OSError:
+                pass
+            os.close(fd_sp)
+
+        # 3. Extract and invoke exact _check_artifact_security from deploy_privileged_helper.sh
+        fn_marker_start = "def _check_artifact_security("
+        fn_marker_end = "\ndef verify_nginx_pid_file("
+        fs_idx = script_text.index(fn_marker_start)
+        fe_idx = script_text.index(fn_marker_end, fs_idx)
+        check_fn_code = script_text[fs_idx:fe_idx]
+
+        harness = (
+            "import os, pwd, stat, sys\n"
+            "from pathlib import Path\n"
+            "audit_root = (sys.argv[2] == '1')\n"
+            "is_test = (sys.argv[3] == '1')\n"
+            + check_fn_code
+            + "\np = Path(sys.argv[1])\n_check_artifact_security('lab/access.log', p, os.lstat(str(p)))\n"
+        )
+        res_art = subprocess.run(
+            [sys.executable, "-B", "-c", harness, str(sample_file), "1", "0"],
+            env=spoof_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res_art.returncode, 0, "_check_artifact_security allowed spoofed root ownership")
+        self.assertIn("unexpected ownership", res_art.stderr)
+
+    def test_116_concurrent_helper_blocked_during_crash_recovery_single_inode(self):
+        """116. Concurrent helper is blocked BEFORE recovery mutations and sees one stable coordination inode across recovery & upgrade."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 116\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 116"], cwd=self.mock_repo, check=True, capture_output=True)
+        v2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_116"
+        custom_logs = self.temp_dir / "logs_116"
+        custom_lib = self.temp_dir / "lib_116"
+        ext_lock = custom_runtime / "lab.lock"
+
+        # Crash mid-activation (BACKUP_DIR exists; ext_lock already created)
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        kill_env["PS028_TEST_KILL_AT"] = "AFTER_TARGET_ACTIVATION"
+        res_kill = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+        self.assertTrue(ext_lock.is_file())
+        orig_ino = ext_lock.stat().st_ino
+
+        # Launch recovery + follow-on deployment paused right inside recovery mutations
+        ready_file = self.temp_dir / "rec_116.ready"
+        release_file = self.temp_dir / "rec_116.release"
+        rec_env = self.env.copy()
+        rec_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        rec_env["PS028_TEST_PAUSE_AT"] = "DURING_RECOVERY_MUTATION"
+        rec_env["PS028_TEST_PAUSE_READY_FILE"] = str(ready_file)
+        rec_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_file)
+
+        proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", v2_sha],
+            env=rec_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready_file.exists():
+                if proc.poll() is not None:
+                    out, err = proc.communicate()
+                    self.fail(f"Recovery exited early ({proc.returncode}):\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for DURING_RECOVERY_MUTATION pause")
+                time.sleep(0.05)
+
+            # During recovery: coordination lock MUST still exist on exact same inode & be held exclusively
+            self.assertTrue(ext_lock.is_file())
+            self.assertEqual(ext_lock.stat().st_ino, orig_ino)
+
+            # Attempt concurrent helper lock acquisition via lab.concurrency.acquire_lab_lock
+            helper_probe = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    (
+                        f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT / 'lab')!r}); "
+                        "import concurrency; "
+                        f"concurrency.acquire_lab_lock(timeout=0.1, lock_path=Path({str(ext_lock)!r})).__enter__()"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(helper_probe.returncode, 0, "Helper acquired lock while recovery was active!")
+            self.assertIn("LabLockError", helper_probe.stderr)
+            self.assertEqual(ext_lock.stat().st_ino, orig_ino)
+        finally:
+            release_file.write_text("go\n", encoding="utf-8")
+
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Recovery + follow-on upgrade failed:\n{out}\n{err}")
+        self.assertEqual(ext_lock.stat().st_ino, orig_ino, "Coordination inode must remain unchanged after recovery & upgrade")
+
+        # After completion, helper acquires lock on the exact same inode cleanly
+        after_probe = subprocess.run(
+            [
+                sys.executable, "-c",
+                (
+                    f"import os, sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT / 'lab')!r}); "
+                    "import concurrency; "
+                    f"cm = concurrency.acquire_lab_lock(timeout=0.5, lock_path=Path({str(ext_lock)!r})); "
+                    "cm.__enter__(); cm.__exit__(None, None, None); "
+                    f"print(os.stat({str(ext_lock)!r}).st_ino)"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(after_probe.returncode, 0, after_probe.stderr)
+        self.assertEqual(int(after_probe.stdout.strip()), orig_ino)
+
+    def test_117_source_log_truncation_deletion_and_change_between_preflight_and_migration(self):
+        """117. Source log truncation, deletion, or mutation between preflight planning and migration aborts safely."""
+        res_init = self._run_deploy()
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 117\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 117"], cwd=self.mock_repo, check=True, capture_output=True)
+        new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_117"
+        custom_logs = self.temp_dir / "logs_117"
+        custom_lib = self.temp_dir / "lib_117"
+        custom_logs.mkdir(parents=True, mode=0o755)
+        dest_access = custom_logs / "access.log"
+        dest_orig = b"DEST_ORIGINAL_117\n"
+
+        def _mutate_truncate(p: Path):
+            p.write_bytes(b"")
+
+        def _mutate_delete(p: Path):
+            p.unlink()
+
+        def _mutate_modify(p: Path):
+            p.write_bytes(b"TAMPERED_BETWEEN_PREFLIGHT_AND_MIGRATION\n")
+
+        cases = [
+            ("truncate", _mutate_truncate, "truncated or changed between preflight planning and migration"),
+            ("delete", _mutate_delete, "disappeared between preflight planning and migration"),
+            ("modify", _mutate_modify, "truncated or changed between preflight planning and migration"),
+        ]
+
+        for label, mutator, expected_err in cases:
+            for arch in custom_logs.glob("access.log.legacy_archive_*"):
+                arch.unlink()
+            dest_access.write_bytes(dest_orig)
+            dest_access.chmod(0o644)
+
+            src_access = self.target_dir / "lab" / "access.log"
+            src_access.write_bytes(b"INITIAL_NON_EMPTY_SRC_117\n")
+            src_access.chmod(0o644)
+
+            ready_file = self.temp_dir / f"pause_117_{label}.ready"
+            release_file = self.temp_dir / f"pause_117_{label}.release"
+            env_case = self.env.copy()
+            env_case["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            env_case["PS028_TEST_PAUSE_AT"] = "AFTER_MIGRATION_PLAN_CAPTURE"
+            env_case["PS028_TEST_PAUSE_READY_FILE"] = str(ready_file)
+            env_case["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_file)
+
+            proc = subprocess.Popen(
+                [str(DEPLOY_SCRIPT), "--release-sha", new_sha],
+                env=env_case,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 15.0
+                while not ready_file.exists():
+                    if proc.poll() is not None:
+                        out, err = proc.communicate()
+                        self.fail(f"[{label}] exited before pause ({proc.returncode}):\n{out}\n{err}")
+                    if time.monotonic() > deadline:
+                        self.fail(f"[{label}] timed out waiting for AFTER_MIGRATION_PLAN_CAPTURE pause")
+                    time.sleep(0.05)
+
+                # Mutate source log on disk AFTER PS028_MIGRATION_PLAN_B64 capture and BEFORE Step D3 migration
+                mutator(src_access)
+            finally:
+                release_file.write_text("go\n", encoding="utf-8")
+
+            out, err = proc.communicate(timeout=15)
+            self.assertNotEqual(proc.returncode, 0, f"[{label}] should have aborted safely")
+            self.assertIn(expected_err, err, f"[{label}] missing expected error in stderr: {err}")
+            self.assertEqual(dest_access.read_bytes(), dest_orig, f"[{label}] destination must remain untouched")
+            self.assertEqual(list(custom_logs.glob("access.log.legacy_archive_*")), [], f"[{label}] no archives should be created")
+
+    def test_118_legacy_lock_held_before_recovery_and_older_helper_blocked_without_ext_lock(self):
+        """118. FD 201 prepares/holds lab/.lab.lock BEFORE recovery mutations (even when /run/ps028/lab.lock is absent) and blocks older helpers."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 118\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 118"], cwd=self.mock_repo, check=True, capture_output=True)
+        v2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_118"
+        custom_logs = self.temp_dir / "logs_118"
+        custom_lib = self.temp_dir / "lib_118"
+        ext_lock = custom_runtime / "lab.lock"
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+
+        # Part A: Crash BEFORE runtime dirs or ext_lock exist (AFTER_SUDOERS_BACKUP), with legacy_lock initially absent
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        kill_env["PS028_TEST_KILL_AT"] = "AFTER_SUDOERS_BACKUP"
+        res_kill = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+        self.assertFalse(ext_lock.exists(), "ext_lock must NOT yet be created at AFTER_SUDOERS_BACKUP")
+        # Simulate prior crash where legacy lab/.lab.lock was absent when recovery starts
+        if legacy_lock.exists():
+            legacy_lock.unlink()
+        self.assertFalse(legacy_lock.exists())
+
+        # Pause right inside DURING_RECOVERY_MUTATION while FD 201 holds newly prepared lab/.lab.lock
+        ready_file = self.temp_dir / "rec_118.ready"
+        release_file = self.temp_dir / "rec_118.release"
+        rec_env = self.env.copy()
+        rec_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        rec_env["PS028_TEST_PAUSE_AT"] = "DURING_RECOVERY_MUTATION"
+        rec_env["PS028_TEST_PAUSE_READY_FILE"] = str(ready_file)
+        rec_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_file)
+
+        proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", v2_sha],
+            env=rec_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready_file.exists():
+                if proc.poll() is not None:
+                    out, err = proc.communicate()
+                    self.fail(f"Recovery exited early ({proc.returncode}):\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for DURING_RECOVERY_MUTATION pause")
+                time.sleep(0.05)
+
+            # Confirm external lock has still NOT been created yet, while legacy lab/.lab.lock IS prepared & locked on FD 201
+            self.assertFalse(ext_lock.exists())
+            self.assertTrue(legacy_lock.is_file(), "Absent lab/.lab.lock must be safely prepared BEFORE recovery")
+            self.assertEqual(legacy_lock.stat().st_mode & 0o777, 0o644)
+            legacy_ino = legacy_lock.stat().st_ino
+
+            # Older helper trying to acquire legacy lab/.lab.lock during recovery must block/fail with LabLockError
+            older_helper = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    (
+                        f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT / 'lab')!r}); "
+                        "import concurrency; "
+                        f"concurrency.acquire_lab_lock(timeout=0.1, lock_path=Path({str(legacy_lock)!r})).__enter__()"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(older_helper.returncode, 0, "Older helper bypassed FD 201 during recovery!")
+            self.assertIn("LabLockError", older_helper.stderr)
+            self.assertEqual(legacy_lock.stat().st_ino, legacy_ino, "Competing legacy lock inode created!")
+        finally:
+            release_file.write_text("go\n", encoding="utf-8")
+
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Recovery + follow-on upgrade failed:\n{out}\n{err}")
+        self.assertTrue(ext_lock.is_file())
+        mf = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf["release_sha"], v2_sha)
+
+        # Part B: Older helper already holding backup/lab/.lab.lock before recovery starts -> recovery aborts cleanly BEFORE mutating state
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 118 v3\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 118 v3"], cwd=self.mock_repo, check=True, capture_output=True)
+        v3_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        legacy_lock.write_text("", encoding="utf-8")
+        legacy_lock.chmod(0o644)
+        kill_bak_env = self.env.copy()
+        kill_bak_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        kill_bak_env["PS028_TEST_KILL_AT"] = "AFTER_TARGET_RENAME"
+        res_kill_bak = self._run_deploy(extra_args=["--release-sha", v3_sha], custom_env=kill_bak_env)
+        self.assertNotEqual(res_kill_bak.returncode, 0)
+
+        backups = list(self.target_dir.parent.glob(".ps028_backup_*"))
+        self.assertEqual(len(backups), 1)
+        bak_lock = backups[0] / "lab" / ".lab.lock"
+        self.assertTrue(bak_lock.is_file())
+
+        fd_hold = os.open(str(bak_lock), os.O_RDONLY)
+        fcntl.flock(fd_hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            clean_env = self.env.copy()
+            clean_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+            res_blocked = self._run_deploy(extra_args=["--release-sha", v3_sha], custom_env=clean_env)
+            self.assertNotEqual(res_blocked.returncode, 0)
+            self.assertIn("Legacy lab lock lab/.lab.lock is actively held", res_blocked.stderr)
+            self.assertTrue(backups[0].is_dir(), "Backup must remain untouched when FD 201 is contended before recovery")
+            self.assertFalse(self.target_dir.exists())
+        finally:
+            fcntl.flock(fd_hold, fcntl.LOCK_UN)
+            os.close(fd_hold)
+
+        clean_env = self.env.copy()
+        clean_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        res_ok = self._run_deploy(extra_args=["--release-sha", v3_sha], custom_env=clean_env)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_119_production_log_ownership_policy_audit_root(self):
+        """119. Production ownership policy (audit_root=1) reconciles require_root_only=False with root:root or ps028-sv:ps028-sv and rejects spoofing."""
+        import pwd
+
+        try:
+            sv_pw = pwd.getpwnam("ps028-sv")
+            sv_uid, sv_gid = sv_pw.pw_uid, sv_pw.pw_gid
+            need_sv_lookup_patch = False
+        except KeyError:
+            sv_uid, sv_gid = 998, 998
+            need_sv_lookup_patch = True
+
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+
+        # 1. Extract check_reg_file_lstat_and_hash directly from deploy_privileged_helper.sh
+        fn_start = script_text.index("def check_reg_file_lstat_and_hash(")
+        fn_end = script_text.index("\n# 1. Validate runtime directories", fn_start)
+        fn_code = script_text[fn_start:fn_end]
+
+        f_reg = self.temp_dir / "reg_file_119"
+        f_reg.write_bytes(b"LOG_BYTES_119\n")
+        f_reg.chmod(0o644)
+
+        def _run_check(require_root_only: bool, st_uid: int | None, st_gid: int | None, extra_env=None):
+            env_run = os.environ.copy()
+            if extra_env:
+                env_run.update(extra_env)
+            patch_blk = ""
+            if need_sv_lookup_patch:
+                patch_blk += (
+                    "from types import SimpleNamespace\n"
+                    "orig_getpwnam = pwd.getpwnam\n"
+                    f"pwd.getpwnam = lambda name, _o=orig_getpwnam: SimpleNamespace(pw_uid={sv_uid}, pw_gid={sv_gid}) if name == 'ps028-sv' else _o(name)\n"
+                )
+            if st_uid is not None and st_gid is not None:
+                patch_blk += (
+                    "orig_lstat = os.lstat\n"
+                    "orig_fstat = os.fstat\n"
+                    "def _wrap_stat(st_res):\n"
+                    f"    vals = list(st_res); vals[4] = {st_uid}; vals[5] = {st_gid}\n"
+                    "    return os.stat_result(vals)\n"
+                    "os.lstat = lambda p, _o=orig_lstat: _wrap_stat(_o(p))\n"
+                    "os.fstat = lambda fd, _o=orig_fstat: _wrap_stat(_o(fd))\n"
+                )
+            harness = (
+                "import hashlib, os, pwd, stat, sys\n"
+                "from pathlib import Path\n"
+                "is_test = False\n"
+                "audit_root = True\n"
+                "nofollow_flag = getattr(os, 'O_NOFOLLOW', 0)\n"
+                + patch_blk
+                + fn_code
+                + f"\nst, sha = check_reg_file_lstat_and_hash(Path({str(f_reg)!r}), 'policy_target', (0o644,), require_root_only={require_root_only!r})\n"
+                "print(f'OK:{st.st_uid}:{st.st_gid}:{sha}')\n"
+            )
+            return subprocess.run([sys.executable, "-B", "-c", harness], env=env_run, capture_output=True, text=True)
+
+        # Real non-root user-owned file on disk MUST fail even if spoof env vars are present
+        if os.geteuid() != 0:
+            spoof_env = {"PS028_TEST_DEST_UID": "0", "PS028_TEST_DEST_GID": "0", "PS028_TEST_LOCK_FILE_UID": "0", "PS028_TEST_LOCK_FILE_GID": "0"}
+            r_real_t = _run_check(True, None, None, extra_env=spoof_env)
+            r_real_f = _run_check(False, None, None, extra_env=spoof_env)
+            self.assertNotEqual(r_real_t.returncode, 0)
+            self.assertIn("expected root:root", r_real_t.stderr)
+            self.assertNotEqual(r_real_f.returncode, 0)
+            self.assertIn("expected root:root or ps028-sv:ps028-sv", r_real_f.stderr)
+
+        # Policy matrix for require_root_only=True vs False under audit_root=1, is_test=0
+        self.assertEqual(_run_check(True, 0, 0).returncode, 0)
+        self.assertNotEqual(_run_check(True, sv_uid, sv_gid).returncode, 0)
+        self.assertNotEqual(_run_check(True, 12345, 12345).returncode, 0)
+
+        self.assertEqual(_run_check(False, 0, 0).returncode, 0)
+        self.assertEqual(_run_check(False, sv_uid, sv_gid).returncode, 0)
+        self.assertNotEqual(_run_check(False, sv_uid, 0).returncode, 0)
+        self.assertNotEqual(_run_check(False, 0, sv_gid).returncode, 0)
+        self.assertNotEqual(_run_check(False, 12345, 12345).returncode, 0)
+
+    def test_120_update_state_created_temps_partial_and_zero_write_durability(self):
+        """120. update_state_created_temps handles partial os.write() loops and aborts cleanly on zero-byte writes without clobbering state journal."""
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        fn_start = script_text.index("def update_state_created_temps(")
+        fn_end = script_text.index("\ndef inspect_log_strict(", fn_start)
+        fn_code = script_text[fn_start:fn_end]
+
+        state_f = self.temp_dir / ".ps028_tx_state_test"
+        orig_state = (
+            "STATE=SUDOERS_BACKED_UP\n"
+            "INSTALL_TYPE=upgrade\n"
+            "CREATED_TEMP_FILES=\n"
+        )
+        state_f.write_text(orig_state, encoding="utf-8")
+
+        # 1. Partial writes (max 5 bytes per call) succeed completely and leave zero temp files
+        harness_partial = (
+            "import errno, os, sys\n"
+            "from pathlib import Path\n"
+            f"state_file = Path({str(state_f)!r})\n"
+            "is_test = True\n"
+            "nofollow_flag = getattr(os, 'O_NOFOLLOW', 0)\n"
+            "def sync_dir_strict(d): pass\n"
+            "real_write = os.write\n"
+            "chunks_written = []\n"
+            "def partial_w(fd, data):\n"
+            "    c = bytes(data[:5])\n"
+            "    chunks_written.append(len(c))\n"
+            "    return real_write(fd, c)\n"
+            "os.write = partial_w\n"
+            + fn_code
+            + "\nupdate_state_created_temps(['/tmp/a.tmp|1|2'])\n"
+            + "print('CHUNKS:' + str(len(chunks_written)))\n"
+        )
+        res_part = subprocess.run([sys.executable, "-B", "-c", harness_partial], capture_output=True, text=True)
+        self.assertEqual(res_part.returncode, 0, res_part.stderr)
+        self.assertIn("CREATED_TEMP_FILES=/tmp/a.tmp|1|2\n", state_f.read_text(encoding="utf-8"))
+        self.assertIn("STATE=SUDOERS_BACKED_UP\n", state_f.read_text(encoding="utf-8"))
+        self.assertEqual(list(self.temp_dir.glob(".ps028_tx_state_test.tmp_py_*")), [])
+
+        # 2. Zero-byte write fails closed, raises EIO, leaves valid state journal untouched, cleans temp file
+        valid_before = state_f.read_text(encoding="utf-8")
+        harness_zero = (
+            "import errno, os, sys\n"
+            "from pathlib import Path\n"
+            f"state_file = Path({str(state_f)!r})\n"
+            "is_test = True\n"
+            "nofollow_flag = getattr(os, 'O_NOFOLLOW', 0)\n"
+            "def sync_dir_strict(d): pass\n"
+            "real_write = os.write\n"
+            "cnt = {'n': 0}\n"
+            "def zero_w(fd, data):\n"
+            "    cnt['n'] += 1\n"
+            "    if cnt['n'] == 2:\n"
+            "        return 0\n"
+            "    return real_write(fd, bytes(data[:5]))\n"
+            "os.write = zero_w\n"
+            + fn_code
+            + "\ntry:\n"
+            + "    update_state_created_temps(['/tmp/b.tmp|3|4'])\n"
+            + "    sys.exit(99)\n"
+            + "except OSError as exc:\n"
+            + "    assert 'Short/zero write' in str(exc), str(exc)\n"
+            + "    print('ZERO_CAUGHT')\n"
+        )
+        res_zero = subprocess.run([sys.executable, "-B", "-c", harness_zero], capture_output=True, text=True)
+        self.assertEqual(res_zero.returncode, 0, res_zero.stderr)
+        self.assertIn("ZERO_CAUGHT", res_zero.stdout)
+        self.assertEqual(state_f.read_text(encoding="utf-8"), valid_before)
+        self.assertEqual(list(self.temp_dir.glob("*.tmp_py_*")), [])
+
+    def test_121_stable_legacy_lock_inode_survives_rollback_and_retry(self):
+        """121. Legacy lab/.lab.lock pathname and (st_dev, st_ino) survive rollback/EXIT/retry; already-open older helper cannot hit an unlinked inode."""
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("cleanup_transient_legacy_lock", script_text)
+
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        self.assertFalse(legacy_lock.exists())
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 121\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 121"], cwd=self.mock_repo, check=True, capture_output=True)
+        v2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        # 1. Post-verify rollback initializes and preserves legacy lock inode intact (st_dev, st_ino)
+        fail_pv_env = self.env.copy()
+        fail_pv_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        res_pv = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=fail_pv_env)
+        self.assertNotEqual(res_pv.returncode, 0)
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        self.assertEqual(legacy_lock.stat().st_mode & 0o777, 0o644)
+        st_init = os.lstat(str(legacy_lock))
+        id_initial = (st_init.st_dev, st_init.st_ino)
+
+        # 2. EXIT cleanup (corrupt sudoers before transaction state) preserves the exact same (st_dev, st_ino)
+        fail_sud_env = self.env.copy()
+        fail_sud_env["PS028_TEST_CORRUPT_SUDOERS"] = "1"
+        res_sud = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=fail_sud_env)
+        self.assertNotEqual(res_sud.returncode, 0)
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        st_after_exit = os.lstat(str(legacy_lock))
+        self.assertEqual((st_after_exit.st_dev, st_after_exit.st_ino), id_initial)
+
+        # 3. Older-helper contention with already-open descriptor waiting on flock across rollback:
+        #    Must acquire the SAME live inode (never an unlinked orphan) and block retry!
+        ready_file = self.temp_dir / "pause_121.ready"
+        release_file = self.temp_dir / "pause_121.release"
+        helper_opened = self.temp_dir / "older_121.opened"
+        helper_acquired = self.temp_dir / "older_121.acquired"
+        helper_done = self.temp_dir / "older_121.done"
+
+        paused_env = self.env.copy()
+        paused_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        paused_env["PS028_TEST_PAUSE_AT"] = "AFTER_SUDOERS_BACKUP"
+        paused_env["PS028_TEST_PAUSE_READY_FILE"] = str(ready_file)
+        paused_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_file)
+
+        deploy_proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", v2_sha],
+            env=paused_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        helper_proc = None
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready_file.exists():
+                if deploy_proc.poll() is not None:
+                    out, err = deploy_proc.communicate()
+                    self.fail(f"Deploy exited before pause:\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for AFTER_SUDOERS_BACKUP pause")
+                time.sleep(0.05)
+
+            helper_code = (
+                "import fcntl, os, time\n"
+                "from pathlib import Path\n"
+                f"lp = {str(legacy_lock)!r}\n"
+                "fd = os.open(lp, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))\n"
+                "st_open = os.fstat(fd)\n"
+                f"Path({str(helper_opened)!r}).write_text(f'{{st_open.st_dev}}:{{st_open.st_ino}}', encoding='utf-8')\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                "st_path = os.lstat(lp)\n"
+                f"assert st_open.st_nlink >= 1, f'Unlinked orphan inode! nlink={{st_open.st_nlink}}'\n"
+                "st_fd_now = os.fstat(fd)\n"
+                "assert st_fd_now.st_nlink >= 1 and (st_fd_now.st_dev, st_fd_now.st_ino) == (st_path.st_dev, st_path.st_ino)\n"
+                f"Path({str(helper_acquired)!r}).write_text(f'{{st_fd_now.st_dev}}:{{st_fd_now.st_ino}}', encoding='utf-8')\n"
+                f"while not os.path.exists({str(helper_done)!r}):\n"
+                "    time.sleep(0.05)\n"
+                "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+                "os.close(fd)\n"
+            )
+            helper_proc = subprocess.Popen(
+                [sys.executable, "-c", helper_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            while not helper_opened.exists():
+                if helper_proc.poll() is not None:
+                    out, err = helper_proc.communicate()
+                    self.fail(f"Older helper failed opening lock:\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for older helper open")
+                time.sleep(0.02)
+
+            self.assertEqual(helper_opened.read_text(encoding="utf-8"), f"{id_initial[0]}:{id_initial[1]}")
+            time.sleep(0.15)
+            self.assertFalse(helper_acquired.exists(), "Older helper acquired flock while deploy held FD 201!")
+        finally:
+            release_file.write_text("go\n", encoding="utf-8")
+
+        try:
+            d_out, d_err = deploy_proc.communicate(timeout=15)
+            self.assertNotEqual(deploy_proc.returncode, 0)
+
+            deadline_acq = time.monotonic() + 10.0
+            while not helper_acquired.exists():
+                if helper_proc.poll() is not None:
+                    h_out, h_err = helper_proc.communicate()
+                    self.fail(f"Older helper failed during lock handoff:\n{h_out}\n{h_err}")
+                if time.monotonic() > deadline_acq:
+                    self.fail("Timed out waiting for older helper to acquire flock after rollback released FD 201")
+                time.sleep(0.02)
+
+            self.assertEqual(helper_acquired.read_text(encoding="utf-8"), f"{id_initial[0]}:{id_initial[1]}")
+            st_live = os.lstat(str(legacy_lock))
+            self.assertEqual((st_live.st_dev, st_live.st_ino), id_initial)
+
+            # Retry deploy while older helper holds flock MUST abort fail-closed and NEVER create a new inode
+            res_blocked = self._run_deploy(extra_args=["--release-sha", v2_sha])
+            self.assertNotEqual(res_blocked.returncode, 0)
+            self.assertIn("Legacy lab lock lab/.lab.lock is actively held", res_blocked.stderr)
+            st_still = os.lstat(str(legacy_lock))
+            self.assertEqual((st_still.st_dev, st_still.st_ino), id_initial)
+        finally:
+            helper_done.write_text("done\n", encoding="utf-8")
+            if helper_proc is not None:
+                h_out, h_err = helper_proc.communicate(timeout=10)
+                self.assertEqual(helper_proc.returncode, 0, f"Older helper assertion failed:\n{h_out}\n{h_err}")
+
+        # 4. Retry succeeds cleanly after older helper releases the preserved inode;
+        #    same-inode handoff preserves TARGET_DIR/lab/.lab.lock after backup cleanup!
+        res_retry = self._run_deploy(extra_args=["--release-sha", v2_sha])
+        self.assertEqual(res_retry.returncode, 0, res_retry.stderr)
+        mf = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf["release_sha"], v2_sha)
+        self.assertNotIn("lab/.lab.lock", [item["path"] for item in mf["files"]])
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        st_final = os.lstat(str(legacy_lock))
+        self.assertEqual((st_final.st_dev, st_final.st_ino), id_initial)
+        self.assertGreaterEqual(st_final.st_nlink, 1)
+        self.assertEqual(list(self.target_dir.parent.glob(".ps028_backup_*")), [])
+
+    def test_122_committed_recovery_preserves_legacy_lock_inode_and_blocks_older_helper(self):
+        """122. COMMITTED crash/recovery preserves active lab/.lab.lock inode across handoff, backup cleanup, and concurrent older helper."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        legacy_lock = self.target_dir / "lab" / ".lab.lock"
+        legacy_lock.write_text("", encoding="utf-8")
+        legacy_lock.chmod(0o644)
+        st_orig = os.lstat(str(legacy_lock))
+        orig_id = (st_orig.st_dev, st_orig.st_ino)
+
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 122 v2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 122 v2"], cwd=self.mock_repo, check=True, capture_output=True)
+        v2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        custom_runtime = self.temp_dir / "rt_122"
+        custom_logs = self.temp_dir / "logs_122"
+        custom_lib = self.temp_dir / "lib_122"
+
+        # 1. Crash at POST_COMMITTED_PRE_CLEANUP: both TARGET_DIR and BACKUP_DIR share the exact same lab/.lab.lock inode
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        kill_env["PS028_TEST_KILL_AT"] = "POST_COMMITTED_PRE_CLEANUP"
+        res_k = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=kill_env)
+        self.assertNotEqual(res_k.returncode, 0)
+
+        backups = list(self.target_dir.parent.glob(".ps028_backup_*"))
+        self.assertEqual(len(backups), 1)
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        st_active = os.lstat(str(legacy_lock))
+        st_bak = os.lstat(str(backups[0] / "lab" / ".lab.lock"))
+        self.assertEqual((st_active.st_dev, st_active.st_ino), orig_id)
+        self.assertEqual((st_bak.st_dev, st_bak.st_ino), orig_id)
+        self.assertGreaterEqual(st_active.st_nlink, 2)
+
+        # 2. COMMITTED recovery cleans backup while preserving the exact same active legacy lock inode
+        rec_env = self.env.copy()
+        rec_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        res_rec = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=rec_env)
+        self.assertEqual(res_rec.returncode, 0, res_rec.stderr)
+        self.assertEqual(list(self.target_dir.parent.glob(".ps028_backup_*")), [])
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        st_post_rec = os.lstat(str(legacy_lock))
+        self.assertEqual((st_post_rec.st_dev, st_post_rec.st_ino), orig_id)
+        self.assertGreaterEqual(st_post_rec.st_nlink, 1)
+
+        # 3. Older committed tx fallback: active target lacked lab/.lab.lock while backup had it -> preserved into active target before backup delete
+        res_k2 = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=kill_env)
+        self.assertNotEqual(res_k2.returncode, 0)
+        legacy_lock.unlink()
+        res_rec2 = self._run_deploy(extra_args=["--release-sha", v2_sha], custom_env=rec_env)
+        self.assertEqual(res_rec2.returncode, 0, res_rec2.stderr)
+        self.assertEqual(list(self.target_dir.parent.glob(".ps028_backup_*")), [])
+        self.assertTrue(legacy_lock.is_file() and not legacy_lock.is_symlink())
+        st_fallback = os.lstat(str(legacy_lock))
+        self.assertEqual((st_fallback.st_dev, st_fallback.st_ino), orig_id)
+
+        # 4. Concurrent older helper opening TARGET_DIR/lab/.lab.lock AFTER TARGET_DIR activation while FD 201 is held:
+        #    Opens the same inode, blocks until deployment finishes & releases FD 201, then acquires that live inode cleanly!
+        (self.mock_repo / "lab" / "identity.py").write_text("# release 122 v3\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Release 122 v3"], cwd=self.mock_repo, check=True, capture_output=True)
+        v3_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        ready_f = self.temp_dir / "pause_122.ready"
+        release_f = self.temp_dir / "pause_122.release"
+        helper_open_f = self.temp_dir / "older_122.opened"
+        helper_acq_f = self.temp_dir / "older_122.acquired"
+        helper_done_f = self.temp_dir / "older_122.done"
+
+        pause_env = self.env.copy()
+        pause_env["PS028_TEST_RUNTIME_DIRS"] = f"{custom_runtime} {custom_logs} {custom_lib}"
+        pause_env["PS028_TEST_PAUSE_AT"] = "AFTER_TARGET_ACTIVATION"
+        pause_env["PS028_TEST_PAUSE_READY_FILE"] = str(ready_f)
+        pause_env["PS028_TEST_PAUSE_RELEASE_FILE"] = str(release_f)
+
+        dep_proc = subprocess.Popen(
+            [str(DEPLOY_SCRIPT), "--release-sha", v3_sha],
+            env=pause_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        helper_proc = None
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready_f.exists():
+                if dep_proc.poll() is not None:
+                    out, err = dep_proc.communicate()
+                    self.fail(f"Deploy exited before AFTER_TARGET_ACTIVATION:\n{out}\n{err}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for AFTER_TARGET_ACTIVATION")
+                time.sleep(0.05)
+
+            helper_code = (
+                "import fcntl, os, time\n"
+                "from pathlib import Path\n"
+                f"lp = {str(legacy_lock)!r}\n"
+                "fd = os.open(lp, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))\n"
+                "st_o = os.fstat(fd)\n"
+                f"Path({str(helper_open_f)!r}).write_text(f'{{st_o.st_dev}}:{{st_o.st_ino}}', encoding='utf-8')\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                "st_p = os.lstat(lp)\n"
+                "st_now = os.fstat(fd)\n"
+                "assert st_now.st_nlink >= 1 and (st_now.st_dev, st_now.st_ino) == (st_p.st_dev, st_p.st_ino)\n"
+                f"Path({str(helper_acq_f)!r}).write_text(f'{{st_now.st_dev}}:{{st_now.st_ino}}', encoding='utf-8')\n"
+                f"while not os.path.exists({str(helper_done_f)!r}):\n"
+                "    time.sleep(0.05)\n"
+                "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+                "os.close(fd)\n"
+            )
+            helper_proc = subprocess.Popen(
+                [sys.executable, "-c", helper_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            while not helper_open_f.exists():
+                if helper_proc.poll() is not None:
+                    ho, he = helper_proc.communicate()
+                    self.fail(f"Older helper failed opening active lock:\n{ho}\n{he}")
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for older helper open")
+                time.sleep(0.02)
+
+            self.assertEqual(helper_open_f.read_text(encoding="utf-8"), f"{orig_id[0]}:{orig_id[1]}")
+            time.sleep(0.15)
+            self.assertFalse(helper_acq_f.exists(), "Older helper acquired lock while FD 201 was still held!")
+        finally:
+            release_f.write_text("go\n", encoding="utf-8")
+
+        try:
+            d_out, d_err = dep_proc.communicate(timeout=15)
+            self.assertEqual(dep_proc.returncode, 0, f"Upgrade failed:\n{d_out}\n{d_err}")
+
+            deadline_a = time.monotonic() + 10.0
+            while not helper_acq_f.exists():
+                if helper_proc.poll() is not None:
+                    ho, he = helper_proc.communicate()
+                    self.fail(f"Older helper failed after FD 201 release:\n{ho}\n{he}")
+                if time.monotonic() > deadline_a:
+                    self.fail("Timed out waiting for older helper lock acquisition after deploy exit")
+                time.sleep(0.02)
+
+            self.assertEqual(helper_acq_f.read_text(encoding="utf-8"), f"{orig_id[0]}:{orig_id[1]}")
+        finally:
+            helper_done_f.write_text("done\n", encoding="utf-8")
+            if helper_proc is not None:
+                ho, he = helper_proc.communicate(timeout=10)
+                self.assertEqual(helper_proc.returncode, 0, f"Older helper assertion failed:\n{ho}\n{he}")
 
 
 

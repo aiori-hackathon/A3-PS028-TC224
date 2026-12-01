@@ -85,18 +85,23 @@ cleanup_on_error() {
 # ------------------------------------------------------------------------------
 snapshot_host_state() {
     local outfile="$1"
-    log_info "Capturing host network configuration snapshot to $outfile..."
+    log_info "Capturing portable host network configuration snapshot to $outfile..."
     {
-        echo "=== HOST INTERFACES (eth0) ==="
-        ip -d addr show dev eth0 2>/dev/null || ip addr show dev eth0
+        echo "=== HOST INTERFACES ==="
+        ip -d addr show 2>/dev/null | sed -E \
+            -e 's/(valid_lft|preferred_lft) [0-9a-z_]+/\1 <dynamic>/g' \
+            -e 's/expires [0-9]+sec/expires <dynamic>/g' \
+            -e 's/(^|[[:space:]])(hello_timer|tcn_timer|topology_change_timer|gc_timer)[[:space:]]+[0-9]+([.][0-9]+)?/\1\2 <dynamic>/g' \
+            -e 's/([^[:space:]])[[:space:]]+/\1 /g' \
+            -e 's/[[:space:]]+$//'
         echo "=== IPV4 ROUTES ==="
-        ip -4 route show
+        ip -4 route show | sed -E -e 's/expires [0-9]+sec/expires <dynamic>/g' -e 's/cache <[^>]+>//g' | LC_ALL=C sort
         echo "=== IPV6 ROUTES ==="
-        ip -6 route show
+        ip -6 route show | sed -E -e 's/expires [0-9]+sec/expires <dynamic>/g' -e 's/cache <[^>]+>//g' | LC_ALL=C sort
         echo "=== IPV4 RULES ==="
-        ip -4 rule show
+        ip -4 rule show | LC_ALL=C sort
         echo "=== IPV6 RULES ==="
-        ip -6 rule show
+        ip -6 rule show | LC_ALL=C sort
     } > "$outfile"
     log_ok "Host snapshot captured."
 }
@@ -109,7 +114,7 @@ check_host_invariance() {
 
     log_info "Comparing host network state against baseline ($baseline)..."
     if diff -u "$baseline" "$current"; then
-        log_ok "HOST INVARIANCE VERIFIED: eth0, IPv4/IPv6 routes, and routing rules are 100% identical."
+        log_ok "HOST INVARIANCE VERIFIED: Host interfaces, IPv4/IPv6 routes, and routing rules are 100% identical."
         rm -f "$current"
         return 0
     else

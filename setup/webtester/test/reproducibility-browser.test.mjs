@@ -17,6 +17,168 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
+export const RECOGNIZED_OFFLINE_ERROR_CODES = Object.freeze([
+  'net::ERR_INTERNET_DISCONNECTED',
+  'net::ERR_NAME_NOT_RESOLVED',
+  'net::ERR_CONNECTION_REFUSED',
+  'net::ERR_ADDRESS_UNREACHABLE',
+  'net::ERR_NETWORK_CHANGED',
+  'net::ERR_TIMED_OUT',
+  'net::ERR_CONNECTION_RESET',
+]);
+
+/**
+ * Validates whether a URL corresponds strictly to the optional external Google Fonts CDN.
+ * Uses exact hostname matching to prevent spoofing or accidental exemption of local assets.
+ */
+export function isOptionalExternalFontUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname === 'fonts.googleapis.com' || parsed.hostname === 'fonts.gstatic.com';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether an error message contains an explicitly recognized offline network failure code.
+ * Note: net::ERR_ABORTED is strictly excluded because request cancellation is not exclusively
+ * evidence of offline connectivity.
+ */
+export function isRecognizedOfflineError(errorText) {
+  if (typeof errorText !== 'string' || !errorText.trim()) {
+    return false;
+  }
+  return RECOGNIZED_OFFLINE_ERROR_CODES.some((code) => errorText.includes(code));
+}
+
+/**
+ * Test-Environment Controlled Mechanism: Optional Font Request Cancellation Policy
+ *
+ * In automated headless browser runners, Chromium's speculative font preloader may cancel
+ * pending font requests (emitting net::ERR_ABORTED) when DOM content finishes loading before
+ * the external CDN connection completes.
+ *
+ * Request cancellation is NOT an offline error (it indicates client-side abort, not lack of connectivity).
+ * To tolerate speculative font preloader aborts in this test environment without misclassifying generic
+ * cancellation as an offline error, this explicitly controlled policy permits cancellation ONLY when ALL of:
+ *   1. The target URL strictly matches an optional Google Fonts CDN host (exact hostname).
+ *   2. The failure error code is specifically net::ERR_ABORTED.
+ *   3. The explicit environment option `allowFontCancellation` is enabled (strictly opt-in; defaults to false).
+ *
+ * Local assets, non-font external requests, or any cancellations when omitted or disabled remain strictly fatal.
+ *
+ * @param {string} url - Target request URL
+ * @param {string} errorText - Error text reported by browser
+ * @param {object} [options] - Test environment options
+ * @param {boolean} [options.allowFontCancellation=false] - Whether font preloader abort is tolerated (defaults to false)
+ * @returns {boolean} true if this is an explicitly authorized font preloader abort
+ */
+export function isPermittedFontCancellation(url, errorText, options = { allowFontCancellation: false }) {
+  if (!options?.allowFontCancellation) {
+    return false;
+  }
+  if (!isOptionalExternalFontUrl(url)) {
+    return false;
+  }
+  return typeof errorText === 'string' && errorText.includes('net::ERR_ABORTED');
+}
+
+/**
+ * Extracts a candidate URL from text, if present.
+ */
+export function extractUrlFromText(text) {
+  if (typeof text !== 'string') return null;
+  const match = text.match(/https?:\/\/[^\s"'<>)]+/);
+  return match ? match[0] : null;
+}
+
+/**
+ * Evaluates whether an HTTP response status code represents a fatal error.
+ * In accordance with strict test harness safety policies:
+ * Any HTTP response with status >= 400 (Client Errors 4xx, Server Errors 5xx)
+ * is strictly fatal regardless of originating domain (including Google Fonts).
+ * Status codes < 400 (1xx Informational, 2xx Success, 3xx Redirection) are non-fatal.
+ *
+ * Boundary rules:
+ *   status < 400  -> false (non-fatal, e.g. 200, 204, 301, 302, 399)
+ *   status >= 400 -> true  (fatal error, e.g. 400, 404, 500, 599)
+ *
+ * @param {number|string} statusCode - HTTP status code
+ * @param {string} [url] - Target URL (optional, for diagnostic reporting)
+ * @returns {boolean} true if the response is fatal (status >= 400), false otherwise.
+ */
+export function isFatalHttpResponse(statusCode, url = '') {
+  if (statusCode === null || statusCode === undefined || statusCode === '') {
+    return true;
+  }
+  const numericStatus = Number(statusCode);
+  if (!Number.isInteger(numericStatus) || Number.isNaN(numericStatus) || numericStatus < 100 || numericStatus > 599) {
+    return true; // Malformed, non-HTTP, or missing status code is treated as fatal
+  }
+  return numericStatus >= 400;
+}
+
+/**
+ * Evaluates whether a request failure should be suppressed in the test suite.
+ * Suppressed ONLY if:
+ * 1. Target URL strictly matches an optional Google Fonts CDN host (exact hostname) AND
+ *    failure error text matches an explicitly recognized offline error code (RECOGNIZED_OFFLINE_ERROR_CODES).
+ * OR:
+ * 2. Target URL strictly matches an optional Google Fonts CDN host (exact hostname) AND
+ *    failure is an authorized speculative font cancellation (net::ERR_ABORTED) under the
+ *    explicitly controlled test environment policy (isPermittedFontCancellation with explicit allowFontCancellation: true).
+ *
+ * Any other request failure (local assets, HTTP errors, unauthorized cancellations, spoofed hosts,
+ * or cancellations when allowFontCancellation is omitted or false) returns false and is strictly fatal.
+ *
+ * @param {string} url - Request URL
+ * @param {string} errorText - Error description reported by browser
+ * @param {object} [options] - Test options (defaults to { allowFontCancellation: false })
+ * @returns {boolean}
+ */
+export function shouldSuppressRequestFailure(url, errorText, options = { allowFontCancellation: false }) {
+  if (isOptionalExternalFontUrl(url) && isRecognizedOfflineError(errorText)) {
+    return true;
+  }
+  if (isPermittedFontCancellation(url, errorText, options)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Evaluates whether a browser console error message should be suppressed.
+ * Suppressed ONLY if:
+ * 1. Target URL strictly matches an optional Google Fonts host (exact hostname) AND
+ *    message text contains an explicitly recognized offline error code.
+ * OR:
+ * 2. Target URL strictly matches an optional Google Fonts host AND
+ *    message is an authorized speculative font cancellation under an explicit opt-in
+ *    (options.allowFontCancellation === true).
+ *
+ * @param {string} msgText - Console error text
+ * @param {string} [locationUrl] - Source URL reported by browser location
+ * @param {object} [options] - Test options (defaults to { allowFontCancellation: false })
+ * @returns {boolean}
+ */
+export function shouldSuppressConsoleError(msgText, locationUrl, options = { allowFontCancellation: false }) {
+  const targetUrl = locationUrl || extractUrlFromText(msgText);
+  if (!targetUrl || !isOptionalExternalFontUrl(targetUrl)) {
+    return false;
+  }
+  if (isRecognizedOfflineError(msgText)) {
+    return true;
+  }
+  if (isPermittedFontCancellation(targetUrl, msgText, options)) {
+    return true;
+  }
+  return false;
+}
+
 async function runBrowserTests() {
   console.log('================================================================================');
   console.log('PS-028 Reproducibility Card & Procedure Page Browser Acceptance Test');
@@ -74,25 +236,34 @@ async function runBrowserTests() {
     });
 
     page.on('console', (msg) => {
-      const text = msg.text();
-      // Ignore sandbox offline external resource disconnection
-      if (text.includes('ERR_INTERNET_DISCONNECTED')) return;
       if (msg.type() === 'error') {
+        const text = msg.text();
+        const loc = msg.location();
+        // In this controlled headless browser harness, explicitly pass allowFontCancellation: true
+        // to tolerate speculative font preloader aborts (net::ERR_ABORTED) from headless Chromium.
+        if (shouldSuppressConsoleError(text, loc?.url, { allowFontCancellation: true })) {
+          return;
+        }
         console.error('[Console Error]:', text);
         consoleErrors.push(text);
       }
     });
 
     page.on('requestfailed', (req) => {
-      // Ignore external offline fonts in sandbox
-      if (req.url().includes('fonts.googleapis.com')) return;
-      console.error('[Request Failed]:', req.url(), req.failure()?.errorText);
-      pageErrors.push(new Error(`Request failed: ${req.url()}`));
+      const errorText = req.failure()?.errorText || '';
+      // In this controlled headless browser harness, explicitly pass allowFontCancellation: true
+      // to tolerate speculative font preloader aborts (net::ERR_ABORTED) from headless Chromium.
+      if (shouldSuppressRequestFailure(req.url(), errorText, { allowFontCancellation: true })) {
+        return;
+      }
+      console.error('[Request Failed]:', req.url(), errorText);
+      pageErrors.push(new Error(`Request failed: ${req.url()}${errorText ? ` (${errorText})` : ''}`));
     });
 
     page.on('response', (res) => {
-      if (res.status() >= 400) {
-        console.error('[Response Status >= 400]:', res.url(), res.status());
+      // Use shared helper: do not suppress HTTP 4xx or 5xx responses, even when originating from Google Fonts domains
+      if (isFatalHttpResponse(res.status(), res.url())) {
+        console.error(`[Response Status >= 400]: ${res.url()} (${res.status()})`);
         pageErrors.push(new Error(`HTTP ${res.status()} on ${res.url()}`));
       }
     });
@@ -243,7 +414,9 @@ async function runBrowserTests() {
   }
 }
 
-runBrowserTests().catch((err) => {
-  console.error('[FATAL]:', err);
-  process.exit(1);
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  runBrowserTests().catch((err) => {
+    console.error('[FATAL]:', err);
+    process.exit(1);
+  });
+}

@@ -537,6 +537,8 @@ OPERATION_ALLOWED_ROOTS: Dict[FileOperationType, List[Path]] = {
         REPO_ROOT / "lab",
         Path("/usr/local/libexec/ps028"),
         Path("/etc/netns/ps028-cl"),
+        Path("/run/ps028"),
+        Path("/var/run/ps028"),
         Path(tempfile.gettempdir()),
     ],
     FileOperationType.BACKUP_FILE: [
@@ -579,6 +581,8 @@ PRIVILEGED_OPERATION_ALLOWED_ROOTS: Dict[FileOperationType, List[Path]] = {
     FileOperationType.CONFIG_FILE: [
         Path("/usr/local/libexec/ps028"),
         Path("/etc/netns/ps028-cl"),
+        Path("/run/ps028"),
+        Path("/var/run/ps028"),
     ],
     FileOperationType.BACKUP_FILE: [
         Path("/etc/netns/ps028-cl"),
@@ -2450,7 +2454,11 @@ def coordinate_lock(
     - If caller_holds_lock is True: verifies lock is actively held without re-locking (prevents deadlock).
     - If caller_holds_lock is False: acquires exclusive flock via concurrency.acquire_lab_lock.
     """
-    target = Path(lock_path or lock_file or LAB_LOCK_FILE).resolve()
+    target_raw = lock_path or lock_file or concurrency.get_default_lab_lock_file()
+    target = Path(target_raw)
+    if target.is_symlink() or os.path.islink(str(target)):
+        raise concurrency.LabLockError(f"Refusing to coordinate lock on symlink: {target}")
+    target = target.resolve()
     if caller_holds_lock:
         verify_caller_holds_lock(target)
         yield
@@ -4452,6 +4460,406 @@ def safe_signal_process(
     return True, "OK"
 
 
+def _validate_directory_security(dir_path: Path, label: str, require_root: bool = False) -> os.stat_result:
+    """Validates directory using lstat: must exist, not symlink, is dir, safe permissions, optional root ownership."""
+    try:
+        st = os.lstat(str(dir_path))
+    except FileNotFoundError as exc:
+        raise PrivilegedHelperError(f"{label} directory does not exist: {dir_path}") from exc
+    except OSError as exc:
+        raise PrivilegedHelperError(f"Cannot inspect {label} directory {dir_path}: {exc}") from exc
+
+    if stat.S_ISLNK(st.st_mode):
+        raise PrivilegedHelperError(f"{label} directory is a symlink: {dir_path}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise PrivilegedHelperError(f"{label} path is not a directory: {dir_path}")
+    if st.st_mode & 0o022:
+        raise PrivilegedHelperError(f"{label} directory is group- or world-writable ({oct(st.st_mode & 0o777)}): {dir_path}")
+    if st.st_mode & 0o7000:
+        raise PrivilegedHelperError(f"{label} directory has unsafe special bits ({oct(st.st_mode & 0o7777)}): {dir_path}")
+    allowed_modes = (0o755, 0o750) if require_root else (0o755, 0o750, 0o700)
+    if (st.st_mode & 0o777) not in allowed_modes:
+        allowed_str = " or ".join(oct(m) for m in allowed_modes)
+        raise PrivilegedHelperError(f"{label} directory unsafe mode {oct(st.st_mode & 0o777)} (allowed: {allowed_str}): {dir_path}")
+    if require_root and (st.st_uid != 0 or st.st_gid != 0):
+        raise PrivilegedHelperError(
+            f"{label} directory {dir_path} unexpected ownership (uid={st.st_uid}, gid={st.st_gid}, expected root:root 0:0)"
+        )
+    return st
+
+
+def _validate_and_prepare_nginx_logs(log_dir: Path, is_test_fixture: bool) -> Tuple[Path, Path]:
+    """
+    Validates log_dir and existing /var/log/ps028/{access.log, nginx_error.log} using lstat,
+    rejecting symlinks, non-regular files, unsafe modes, or non-root ownership in production.
+    Pre-creates missing log files securely without swallowing errors.
+    """
+    require_root = not is_test_fixture
+    _validate_directory_security(log_dir, "Nginx log", require_root=require_root)
+
+    access_log = log_dir / "access.log"
+    err_log = log_dir / "nginx_error.log"
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+    for log_f in (access_log, err_log):
+        try:
+            st = os.lstat(str(log_f))
+        except FileNotFoundError:
+            # Securely create missing log file
+            try:
+                fd = os.open(str(log_f), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o644)
+                try:
+                    os.fchmod(fd, 0o644)
+                    if require_root and os.geteuid() == 0:
+                        os.fchown(fd, 0, 0)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except FileExistsError:
+                # Re-validate if created concurrently
+                try:
+                    st = os.lstat(str(log_f))
+                except OSError as exc:
+                    raise PrivilegedHelperError(f"Cannot inspect Nginx log file {log_f}: {exc}") from exc
+            except OSError as exc:
+                raise PrivilegedHelperError(f"Failed to securely create Nginx log file {log_f}: {exc}") from exc
+            else:
+                continue
+        except OSError as exc:
+            raise PrivilegedHelperError(f"Cannot inspect existing Nginx log file {log_f}: {exc}") from exc
+
+        # Existing file validation
+        if stat.S_ISLNK(st.st_mode):
+            raise PrivilegedHelperError(f"Nginx log file is a symlink: {log_f}")
+        if not stat.S_ISREG(st.st_mode):
+            raise PrivilegedHelperError(f"Nginx log path is not a regular file: {log_f}")
+        if st.st_mode & 0o022:
+            raise PrivilegedHelperError(f"Nginx log file is group- or world-writable ({oct(st.st_mode & 0o777)}): {log_f}")
+        if st.st_mode & 0o7000:
+            raise PrivilegedHelperError(f"Nginx log file has unsafe special bits ({oct(st.st_mode & 0o7777)}): {log_f}")
+        if (st.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+            raise PrivilegedHelperError(
+                f"Nginx log file {log_f} unsafe mode {oct(st.st_mode & 0o777)} (allowed: 0o644, 0o640, or 0o600)"
+            )
+        if require_root and (st.st_uid != 0 or st.st_gid != 0):
+            raise PrivilegedHelperError(
+                f"Nginx log file {log_f} unexpected ownership (uid={st.st_uid}, gid={st.st_gid}, expected root:root 0:0)"
+            )
+        # Verify descriptor identity matches lstat (guards against symlink swap)
+        try:
+            fd_check = os.open(str(log_f), os.O_RDONLY | nofollow_flag)
+            try:
+                st_fd = os.fstat(fd_check)
+                if (st_fd.st_dev, st_fd.st_ino) != (st.st_dev, st.st_ino):
+                    raise PrivilegedHelperError(f"Nginx log file inode changed during validation: {log_f}")
+            finally:
+                os.close(fd_check)
+        except OSError as exc:
+            raise PrivilegedHelperError(f"Failed O_NOFOLLOW verification on Nginx log file {log_f}: {exc}") from exc
+
+    return access_log, err_log
+
+
+def generate_runtime_nginx_conf(
+    base_conf_path: Path,
+    target_conf_path: Path,
+    access_log_path: Path,
+    error_log_path: Path,
+    require_root: bool = False
+) -> Path:
+    """
+    Deterministically generates a runtime Nginx configuration from base_conf_path,
+    redirecting access_log and error_log to dedicated runtime locations
+    outside immutable installation prefixes.
+    Fails closed on any validation, directive, permission, directory, or atomic write error.
+    """
+    # Validate base_conf_path using lstat
+    try:
+        st_base = os.lstat(str(base_conf_path))
+    except OSError as exc:
+        raise PrivilegedHelperError(f"Cannot inspect base Nginx configuration {base_conf_path}: {exc}") from exc
+    if stat.S_ISLNK(st_base.st_mode):
+        raise PrivilegedHelperError(f"Refusing to read base Nginx configuration from symlink: {base_conf_path}")
+    if not stat.S_ISREG(st_base.st_mode):
+        raise PrivilegedHelperError(f"Base Nginx configuration is not a regular file: {base_conf_path}")
+
+    # Validate runtime parent directory (must already exist and be secure)
+    _validate_directory_security(target_conf_path.parent, "Nginx runtime configuration", require_root=require_root)
+
+    # Validate target_conf_path if it already exists
+    try:
+        st_target = os.lstat(str(target_conf_path))
+        if stat.S_ISLNK(st_target.st_mode):
+            raise PrivilegedHelperError(f"Refusing to generate runtime Nginx configuration to symlink: {target_conf_path}")
+        if not stat.S_ISREG(st_target.st_mode):
+            raise PrivilegedHelperError(f"Target runtime Nginx configuration path is not a regular file: {target_conf_path}")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise PrivilegedHelperError(f"Cannot inspect target runtime Nginx configuration {target_conf_path}: {exc}") from exc
+
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd_base = os.open(str(base_conf_path), os.O_RDONLY | nofollow_flag)
+    except OSError as exc:
+        raise PrivilegedHelperError(
+            f"Failed O_NOFOLLOW open on base Nginx configuration {base_conf_path}: {exc}"
+        ) from exc
+
+    try:
+        st_fd = os.fstat(fd_base)
+        if not stat.S_ISREG(st_fd.st_mode):
+            raise PrivilegedHelperError(f"Base Nginx configuration descriptor is not a regular file: {base_conf_path}")
+        if (st_fd.st_dev, st_fd.st_ino) != (st_base.st_dev, st_base.st_ino):
+            raise PrivilegedHelperError(
+                f"Base Nginx configuration identity changed between lstat and open: {base_conf_path}"
+            )
+        chunks = bytearray()
+        while True:
+            chunk = os.read(fd_base, 65536)
+            if not chunk:
+                break
+            chunks.extend(chunk)
+    except OSError as exc:
+        raise PrivilegedHelperError(f"Cannot read base Nginx configuration {base_conf_path}: {exc}") from exc
+    finally:
+        os.close(fd_base)
+
+    try:
+        content = bytes(chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PrivilegedHelperError(f"Base Nginx configuration is not valid UTF-8 ({base_conf_path}): {exc}") from exc
+
+    # Parse active non-comment content to reject ambiguous/unsupported configurations
+    active_lines = [line.split("#", 1)[0] for line in content.splitlines()]
+    active_text = "\n".join(active_lines)
+
+    if re.search(r'(?:^|[;{}\s])pid\s+', active_text):
+        raise PrivilegedHelperError(f"Unsupported base Nginx configuration {base_conf_path}: contains active 'pid' directive")
+
+    if not re.search(r'\blog_format\s+ps028_measurement\b', active_text):
+        raise PrivilegedHelperError(f"Unsupported base Nginx configuration {base_conf_path}: missing 'log_format ps028_measurement'")
+
+    err_matches = re.findall(r'\berror_log\b', active_text)
+    if len(err_matches) != 1:
+        raise PrivilegedHelperError(
+            f"Ambiguous base Nginx configuration {base_conf_path}: expected exactly 1 active 'error_log' directive, found {len(err_matches)}"
+        )
+
+    acc_matches = re.findall(r'\baccess_log\b', active_text)
+    if len(acc_matches) != 1:
+        raise PrivilegedHelperError(
+            f"Ambiguous base Nginx configuration {base_conf_path}: expected exactly 1 active 'access_log' directive, found {len(acc_matches)}"
+        )
+
+    err_line_pattern = r'^([ \t]*)error_log\s+\S+\s+info\s*;(.*)$'
+    acc_line_pattern = r'^([ \t]*)access_log\s+\S+\s+ps028_measurement\s*;(.*)$'
+
+    if len(re.findall(err_line_pattern, content, flags=re.MULTILINE)) != 1:
+        raise PrivilegedHelperError(
+            f"Unsupported base Nginx configuration {base_conf_path}: 'error_log' must be standalone directive with level 'info'"
+        )
+    if len(re.findall(acc_line_pattern, content, flags=re.MULTILINE)) != 1:
+        raise PrivilegedHelperError(
+            f"Unsupported base Nginx configuration {base_conf_path}: 'access_log' must use 'ps028_measurement' format"
+        )
+
+    content = re.sub(
+        err_line_pattern,
+        rf'\1error_log {error_log_path} info;\2',
+        content,
+        count=1,
+        flags=re.MULTILINE
+    )
+    content = re.sub(
+        acc_line_pattern,
+        rf'\1access_log {access_log_path} ps028_measurement;\2',
+        content,
+        count=1,
+        flags=re.MULTILINE
+    )
+
+    # Post-rewrite verification on active directives
+    new_active = "\n".join(line.split("#", 1)[0] for line in content.splitlines())
+    if f"error_log {error_log_path} info;" not in new_active:
+        raise PrivilegedHelperError("Runtime Nginx configuration generation failed: error_log rewrite check failed")
+    if f"access_log {access_log_path} ps028_measurement;" not in new_active:
+        raise PrivilegedHelperError("Runtime Nginx configuration generation failed: access_log rewrite check failed")
+    if re.search(r'(?:^|[;{}\s])(?:access_log|error_log)\s+lab/', new_active):
+        raise PrivilegedHelperError("Runtime Nginx configuration still contains installation-relative log directive")
+
+    tmp_conf = target_conf_path.with_name(f".{target_conf_path.name}.tmp_{os.getpid()}_{secrets.token_hex(6)}")
+    try:
+        fd = os.open(str(tmp_conf), os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow_flag, 0o644)
+        try:
+            encoded_view = memoryview(content.encode("utf-8"))
+            total_written = 0
+            while total_written < len(encoded_view):
+                n = os.write(fd, encoded_view[total_written:])
+                if n <= 0:
+                    raise OSError(errno.EIO, f"Short/zero write while writing runtime Nginx config {tmp_conf}")
+                total_written += n
+            os.fchmod(fd, 0o644)
+            if require_root and os.geteuid() == 0:
+                os.fchown(fd, 0, 0)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(str(tmp_conf), str(target_conf_path))
+        try:
+            dir_fd = os.open(str(target_conf_path.parent), os.O_RDONLY | nofollow_flag)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+        return target_conf_path
+    except OSError as exc:
+        try:
+            if os.path.lexists(str(tmp_conf)):
+                os.unlink(str(tmp_conf))
+        except OSError:
+            pass
+        raise PrivilegedHelperError(f"Failed to generate runtime Nginx configuration at {target_conf_path}: {exc}") from exc
+
+
+def _find_nginx_processes_by_netns(
+    runtime_conf: Path,
+    expected_netns: str = SERVER_NETNS,
+    proc_dir: Optional[Path] = None,
+    is_test_fixture: bool = False
+) -> Tuple[List[int], List[int]]:
+    """
+    Scans active processes to detect potentially running PS-028 Nginx instances
+    referencing runtime_conf or residing in expected_netns (ps028-sv).
+    Returns (verified_master_pids, ambiguous_pids).
+    Never mutates files or sends signals.
+    """
+    base_proc = proc_dir if proc_dir is not None else Path("/proc")
+    if not base_proc.is_dir():
+        return [], []
+
+    netns_path = Path(f"/run/netns/{expected_netns}")
+    if not netns_path.exists():
+        netns_path = Path(f"/var/run/netns/{expected_netns}")
+    real_proc = (proc_dir is None or str(proc_dir) == "/proc")
+
+    target_netns_id = None
+    if real_proc and netns_path.exists():
+        try:
+            st_ns = netns_path.stat()
+            target_netns_id = (st_ns.st_ino, st_ns.st_dev)
+        except OSError:
+            target_netns_id = None
+
+    runtime_conf_str = str(runtime_conf)
+    verified: List[int] = []
+    ambiguous: List[int] = []
+
+    try:
+        entries = list(base_proc.iterdir())
+    except OSError:
+        return [], []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if not _is_alive_proc(pid, proc_dir):
+            continue
+
+        cmd_file = entry / "cmdline"
+        try:
+            cmdline = cmd_file.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace")
+        except OSError:
+            continue
+
+        if "nginx" not in cmdline:
+            continue
+
+        in_expected_netns = False
+        if target_netns_id is not None:
+            try:
+                st_pns = (entry / "ns" / "net").stat()
+                if (st_pns.st_ino, st_pns.st_dev) == target_netns_id:
+                    in_expected_netns = True
+            except OSError:
+                pass
+
+        references_conf = runtime_conf_str in cmdline
+        if not references_conf and not in_expected_netns:
+            continue
+
+        if not real_proc:
+            # Isolated mock /proc fixture
+            is_valid, _ = _verify_process_cmdline_and_netns(pid, "nginx", expected_netns, proc_dir=proc_dir)
+            if is_valid:
+                if "worker process" not in cmdline:
+                    verified.append(pid)
+            else:
+                ambiguous.append(pid)
+        elif references_conf and is_test_fixture and target_netns_id is None:
+            # Explicit test fixture running without a real netns stage: verify ownership matches current user
+            try:
+                if entry.stat().st_uid == os.geteuid():
+                    if "worker process" not in cmdline:
+                        verified.append(pid)
+                else:
+                    ambiguous.append(pid)
+            except OSError:
+                ambiguous.append(pid)
+        else:
+            is_valid, _ = _verify_process_cmdline_and_netns(pid, "nginx", expected_netns, proc_dir=proc_dir)
+            if is_valid:
+                if "worker process" not in cmdline:
+                    verified.append(pid)
+            else:
+                ambiguous.append(pid)
+
+    return sorted(set(verified)), sorted(set(ambiguous))
+
+
+def _stop_verified_nginx_pid(
+    pid: int,
+    expected_netns: Optional[str] = SERVER_NETNS,
+    proc_dir: Optional[Path] = None
+) -> bool:
+    """Stops a conclusively verified Nginx process via pidfd-safe signaling."""
+    ok, _ = safe_signal_process(
+        pid,
+        signal.SIGQUIT,
+        expected_cmd_substring="nginx",
+        expected_netns=expected_netns,
+        proc_dir=proc_dir
+    )
+    if not ok and _is_alive_proc(pid, proc_dir):
+        return False
+
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        if not _is_alive_proc(pid, proc_dir):
+            return True
+        time.sleep(0.05)
+
+    if _is_alive_proc(pid, proc_dir):
+        safe_signal_process(
+            pid,
+            signal.SIGKILL,
+            expected_cmd_substring="nginx",
+            expected_netns=expected_netns,
+            proc_dir=proc_dir
+        )
+        kill_deadline = time.time() + 1.0
+        while time.time() < kill_deadline:
+            if not _is_alive_proc(pid, proc_dir):
+                return True
+            time.sleep(0.05)
+
+    return not _is_alive_proc(pid, proc_dir)
+
+
 def start_nginx_privileged(
     repo_root: Optional[Path] = None,
     config_file: Optional[Path] = None,
@@ -4594,28 +5002,24 @@ def start_nginx_privileged(
         if SERVER_NETNS not in res.stdout:
             raise PrivilegedHelperError(f"Network namespace {SERVER_NETNS} does not exist. Run topology setup first.")
 
-        # Test syntax inside netns
-        t_cmd = ["ip", "netns", "exec", SERVER_NETNS, "nginx", "-t", "-p", f"{root_dir}/", "-c", str(conf)]
-        t_res = subprocess.run(t_cmd, capture_output=True, text=True)
-        if t_res.returncode != 0:
-            raise PrivilegedHelperError(f"Nginx configuration syntax test failed: {t_res.stderr.strip()}")
-
         target_pid_file = Path("/run/ps028/nginx.pid") if not is_test_fixture else (root_dir / "lab" / "nginx.pid")
-        if not is_test_fixture and not target_pid_file.parent.is_dir():
-            raise PrivilegedHelperError(
-                f"Production runtime directory {target_pid_file.parent} does not exist. "
-                "Run 'sudo ./lab/deploy_privileged_helper.sh' to initialize runtime directories."
-            )
-        target_pid_file.parent.mkdir(parents=True, exist_ok=True)
+        if is_test_fixture:
+            target_pid_file.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            _validate_directory_security(target_pid_file.parent, "Nginx runtime", require_root=True)
+
+        # Validate existing PID file via lstat (reject symlink/non-regular)
+        try:
+            st_pid = os.lstat(str(target_pid_file))
+            if stat.S_ISLNK(st_pid.st_mode) or not stat.S_ISREG(st_pid.st_mode):
+                raise PrivilegedHelperError(f"Unsafe Nginx PID file (symlink or non-regular): {target_pid_file}")
+        except FileNotFoundError:
+            pass
 
         log_dir = Path("/var/log/ps028") if not is_test_fixture else (root_dir / "lab")
-        if not is_test_fixture and not log_dir.is_dir():
-            raise PrivilegedHelperError(
-                f"Production log directory {log_dir} does not exist. "
-                "Run 'sudo ./lab/deploy_privileged_helper.sh' to initialize log directories."
-            )
-        log_dir.mkdir(parents=True, exist_ok=True)
-        err_log = log_dir / "nginx_error.log"
+        if is_test_fixture:
+            log_dir.mkdir(parents=True, exist_ok=True)
+        access_log, err_log = _validate_and_prepare_nginx_logs(log_dir, is_test_fixture=is_test_fixture)
 
         if target_pid_file.exists():
             try:
@@ -4626,34 +5030,114 @@ def start_nginx_privileged(
             except Exception:
                 target_pid_file.unlink(missing_ok=True)
 
-        cmd = [
-            "ip", "netns", "exec", SERVER_NETNS,
-            "nginx", "-p", f"{root_dir}/", "-c", str(conf),
-            "-g", f"pid {target_pid_file}; error_log {err_log} info; user {effective_user};"
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise PrivilegedHelperError(f"Failed to start Nginx in {SERVER_NETNS}: {res.stderr.strip()}")
+        # Generate deterministic runtime configuration outside immutable directory
+        if not is_test_fixture:
+            runtime_conf = Path("/run/ps028/nginx.conf")
+        else:
+            runtime_conf = target_pid_file.parent / "nginx_runtime.conf"
 
-        # Verify PID file within 3 seconds
-        deadline = time.time() + 3.0
-        pid = None
-        while time.time() < deadline:
-            if target_pid_file.exists():
+        if conf.resolve() == runtime_conf.resolve():
+            raise PrivilegedHelperError(f"Base Nginx config path cannot equal runtime config path: {conf}")
+
+        active_conf = generate_runtime_nginx_conf(
+            base_conf_path=conf,
+            target_conf_path=runtime_conf,
+            access_log_path=access_log,
+            error_log_path=err_log,
+            require_root=not is_test_fixture
+        )
+
+        # Runtime -g retains authoritative external PID and dedicated user (error_log is already in runtime_conf)
+        g_directives = f"pid {target_pid_file}; user {effective_user};"
+
+        launched_cmd = False
+        try:
+            # Test syntax inside netns with runtime -g directives
+            t_cmd = [
+                "ip", "netns", "exec", SERVER_NETNS,
+                "nginx", "-t", "-p", f"{root_dir}/", "-c", str(active_conf),
+                "-g", g_directives
+            ]
+            t_res = subprocess.run(t_cmd, capture_output=True, text=True)
+            if t_res.returncode != 0:
+                raise PrivilegedHelperError(f"Nginx configuration syntax test failed: {t_res.stderr.strip()}")
+
+            cmd = [
+                "ip", "netns", "exec", SERVER_NETNS,
+                "nginx", "-p", f"{root_dir}/", "-c", str(active_conf),
+                "-g", g_directives
+            ]
+            launched_cmd = True
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise PrivilegedHelperError(f"Failed to start Nginx in {SERVER_NETNS}: {res.stderr.strip()}")
+
+            # Verify PID file within 3 seconds
+            deadline = time.time() + 3.0
+            pid = None
+            while time.time() < deadline:
+                if target_pid_file.exists():
+                    try:
+                        p = int(target_pid_file.read_text().strip())
+                        is_valid, _ = _verify_process_cmdline_and_netns(p, "nginx", SERVER_NETNS)
+                        if is_valid:
+                            pid = p
+                            break
+                    except Exception:
+                        pass
+                time.sleep(0.05)
+
+            if pid is None:
+                raise PrivilegedHelperError("Nginx process started but PID file inactive or unverified after launch")
+
+            return {"status": "OK", "action": "start-nginx", "pid": pid}
+        except Exception as orig_exc:
+            if not launched_cmd:
+                if not active_conf.is_symlink():
+                    active_conf.unlink(missing_ok=True)
+                raise
+
+            # Launch command ran: inspect PID file and process table before deciding cleanup
+            cleanup_blocked_reasons: List[str] = []
+            if target_pid_file.exists() and not target_pid_file.is_symlink():
                 try:
-                    p = int(target_pid_file.read_text().strip())
-                    is_valid, _ = _verify_process_cmdline_and_netns(p, "nginx", SERVER_NETNS)
+                    cand_pid = int(target_pid_file.read_text().strip())
+                except Exception as exc:
+                    cleanup_blocked_reasons.append(f"unparseable PID file {target_pid_file}: {exc}")
+                    cand_pid = None
+                if cand_pid is not None and _is_alive_proc(cand_pid):
+                    is_valid, v_reason = _verify_process_cmdline_and_netns(cand_pid, "nginx", SERVER_NETNS)
                     if is_valid:
-                        pid = p
-                        break
-                except Exception:
-                    pass
-            time.sleep(0.05)
+                        if _stop_verified_nginx_pid(cand_pid, expected_netns=SERVER_NETNS):
+                            target_pid_file.unlink(missing_ok=True)
+                        else:
+                            cleanup_blocked_reasons.append(f"failed to stop verified Nginx PID {cand_pid}")
+                    else:
+                        cleanup_blocked_reasons.append(f"ambiguous PID {cand_pid} ({v_reason})")
 
-        if pid is None:
-            raise PrivilegedHelperError("Nginx process started but PID file inactive or unverified after launch")
+            verified_pids, ambiguous_pids = _find_nginx_processes_by_netns(
+                active_conf, SERVER_NETNS, proc_dir=None, is_test_fixture=is_test_fixture
+            )
+            sig_netns = None if (is_test_fixture and not Path(f"/run/netns/{SERVER_NETNS}").exists()) else SERVER_NETNS
+            for vp in verified_pids:
+                if not _stop_verified_nginx_pid(vp, expected_netns=sig_netns):
+                    cleanup_blocked_reasons.append(f"failed to stop verified Nginx PID {vp}")
 
-        return {"status": "OK", "action": "start-nginx", "pid": pid}
+            if ambiguous_pids:
+                cleanup_blocked_reasons.append(f"ambiguous Nginx processes remain: {ambiguous_pids}")
+
+            rem_verified, rem_ambiguous = _find_nginx_processes_by_netns(
+                active_conf, SERVER_NETNS, proc_dir=None, is_test_fixture=is_test_fixture
+            )
+            if rem_verified or rem_ambiguous or cleanup_blocked_reasons:
+                details = "; ".join(cleanup_blocked_reasons) or f"remaining={rem_verified + rem_ambiguous}"
+                raise PrivilegedHelperError(
+                    f"{orig_exc}; Retaining runtime configuration {active_conf} for operator review ({details})"
+                ) from orig_exc
+
+            if not active_conf.is_symlink():
+                active_conf.unlink(missing_ok=True)
+            raise
 
 
 def stop_nginx_privileged(
@@ -4686,49 +5170,65 @@ def stop_nginx_privileged(
 
         conf = (config_file or (root_dir / "lab" / "nginx.conf")).resolve()
         target_pid_file = Path("/run/ps028/nginx.pid") if not is_test_fixture else (root_dir / "lab" / "nginx.pid")
+        runtime_conf = (target_pid_file.parent / "nginx_runtime.conf") if is_test_fixture else Path("/run/ps028/nginx.conf")
+
+        def _cleanup_runtime_conf_if_safe() -> None:
+            verified_p, ambiguous_p = _find_nginx_processes_by_netns(
+                runtime_conf, SERVER_NETNS, proc_dir=proc_dir, is_test_fixture=is_test_fixture
+            )
+            if ambiguous_p:
+                raise PrivilegedHelperError(
+                    f"Cannot remove runtime configuration {runtime_conf}: ambiguous Nginx-related process(es) active: {ambiguous_p}. Operator review required."
+                )
+            if verified_p:
+                sig_netns = SERVER_NETNS if (not is_test_fixture or (proc_dir is not None and str(proc_dir) != "/proc")) else (
+                    SERVER_NETNS if Path(f"/run/netns/{SERVER_NETNS}").exists() else None
+                )
+                for vp in verified_p:
+                    if not _stop_verified_nginx_pid(vp, expected_netns=sig_netns, proc_dir=proc_dir):
+                        raise PrivilegedHelperError(
+                            f"Failed to stop verified Nginx process {vp}; retaining runtime configuration {runtime_conf}"
+                        )
+            rem_v, rem_a = _find_nginx_processes_by_netns(
+                runtime_conf, SERVER_NETNS, proc_dir=proc_dir, is_test_fixture=is_test_fixture
+            )
+            if rem_v or rem_a:
+                raise PrivilegedHelperError(
+                    f"Active Nginx process(es) remain ({rem_v + rem_a}); retaining runtime configuration {runtime_conf}"
+                )
+            if not runtime_conf.is_symlink():
+                runtime_conf.unlink(missing_ok=True)
+
+        if target_pid_file.is_symlink():
+            raise PrivilegedHelperError(f"Refusing to read Nginx PID file from symlink: {target_pid_file}")
 
         if not target_pid_file.exists():
+            _cleanup_runtime_conf_if_safe()
             return {"status": "OK", "action": "stop-nginx", "message": "No PID file present", "stopped": True}
 
         try:
             pid = int(target_pid_file.read_text().strip())
-        except Exception:
+        except Exception as exc:
+            _cleanup_runtime_conf_if_safe()
             target_pid_file.unlink(missing_ok=True)
-            return {"status": "OK", "action": "stop-nginx", "message": "Unlinked corrupted PID file", "stopped": True}
+            return {"status": "OK", "action": "stop-nginx", "message": f"Verified stopped and unlinked corrupted PID file ({exc})", "stopped": True}
 
         # Verify process identity before signaling
         if _is_alive_proc(pid, proc_dir):
             is_valid, reason = _verify_process_cmdline_and_netns(pid, "nginx", SERVER_NETNS, proc_dir=proc_dir)
             if not is_valid:
                 raise PrivilegedHelperError(
-                    f"Refusing to stop process {pid} from {target_pid_file}: {reason}"
+                    f"Refusing to stop process {pid} from {target_pid_file}: {reason}. Retaining runtime configuration."
                 )
 
-            # Signal via pidfd-safe signaling
-            safe_signal_process(
-                pid,
-                signal.SIGQUIT,
-                expected_cmd_substring="nginx",
-                expected_netns=SERVER_NETNS,
-                proc_dir=proc_dir
-            )
-
-            deadline = time.time() + 3.0
-            while time.time() < deadline:
-                if not _is_alive_proc(pid, proc_dir):
-                    break
-                time.sleep(0.05)
-
-            if _is_alive_proc(pid, proc_dir):
-                safe_signal_process(
-                    pid,
-                    signal.SIGKILL,
-                    expected_cmd_substring="nginx",
-                    expected_netns=SERVER_NETNS,
-                    proc_dir=proc_dir
+            if not _stop_verified_nginx_pid(pid, expected_netns=SERVER_NETNS, proc_dir=proc_dir):
+                raise PrivilegedHelperError(
+                    f"Verified Nginx PID {pid} did not terminate; retaining runtime configuration {runtime_conf}"
                 )
 
-        target_pid_file.unlink(missing_ok=True)
+        _cleanup_runtime_conf_if_safe()
+        if not target_pid_file.is_symlink():
+            target_pid_file.unlink(missing_ok=True)
         return {"status": "OK", "action": "stop-nginx", "pid": pid, "stopped": True}
 
 
