@@ -41,11 +41,83 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 import urllib.parse
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent
-
 INSTALLED_HELPER_PATH = Path("/usr/local/libexec/ps028/privileged_helper.py")
 INSTALLED_PYTHON_PATH = Path("/usr/bin/python3")
+INSTALLED_HELPER_DIR = INSTALLED_HELPER_PATH.parent
+INSTALLED_SCENARIOS_PATH = INSTALLED_HELPER_DIR / "lab" / "scenarios.yaml"
+INSTALLED_DNS_CONFIG_PATH = INSTALLED_HELPER_DIR / "lab" / "dns_config.json"
+
+
+def resolve_helper_layout(
+    helper_file: Optional[Path] = None,
+    installed_helper_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Pure layout resolver distinguishing the source checkout layout from the
+    canonical installed helper layout.
+
+    SOURCE CHECKOUT (<repo>/lab/privileged_helper.py):
+        script_dir       = <repo>/lab
+        repo_root        = <repo>
+        source_repo_root = <repo>
+        is_installed     = False
+        scenarios_path   = <repo>/lab/scenarios.yaml
+        dns_config_path  = <repo>/lab/dns_config.json
+        state_file       = <repo>/lab/.impair_state.json
+
+    INSTALLED LAYOUT (/usr/local/libexec/ps028/privileged_helper.py):
+        script_dir       = /usr/local/libexec/ps028
+        repo_root        = /usr/local/libexec/ps028
+        source_repo_root = None
+        is_installed     = True
+        scenarios_path   = /usr/local/libexec/ps028/lab/scenarios.yaml
+        dns_config_path  = /usr/local/libexec/ps028/lab/dns_config.json
+        state_file       = /usr/local/libexec/ps028/lab/.impair_state.json
+    """
+    resolved_helper = Path(os.path.abspath(str(helper_file or __file__)))
+    try:
+        resolved_helper = resolved_helper.resolve()
+    except OSError:
+        pass
+
+    canonical_installed = Path(os.path.abspath(str(installed_helper_path or INSTALLED_HELPER_PATH)))
+    try:
+        canonical_installed = canonical_installed.resolve()
+    except OSError:
+        pass
+
+    script_dir = resolved_helper.parent
+    is_installed = (resolved_helper == canonical_installed)
+
+    if is_installed:
+        repo_root = script_dir
+        lab_dir = script_dir / "lab"
+        source_repo_root: Optional[Path] = None
+    else:
+        repo_root = script_dir.parent
+        lab_dir = script_dir
+        source_repo_root = repo_root
+
+    return {
+        "is_installed": is_installed,
+        "helper_path": resolved_helper,
+        "installed_helper_path": canonical_installed,
+        "script_dir": script_dir,
+        "repo_root": repo_root,
+        "source_repo_root": source_repo_root,
+        "lab_dir": lab_dir,
+        "scenarios_path": lab_dir / "scenarios.yaml",
+        "dns_config_path": lab_dir / "dns_config.json",
+        "state_file": lab_dir / ".impair_state.json",
+    }
+
+
+_HELPER_LAYOUT = resolve_helper_layout()
+IS_INSTALLED_LAYOUT: bool = _HELPER_LAYOUT["is_installed"]
+SCRIPT_DIR: Path = _HELPER_LAYOUT["script_dir"]
+REPO_ROOT: Path = _HELPER_LAYOUT["repo_root"]
+SOURCE_REPO_ROOT: Optional[Path] = _HELPER_LAYOUT["source_repo_root"]
+
 DEFAULT_DNS_PID_FILE = Path("/run/ps028/dns.pid")
 DEFAULT_NGINX_PID_FILE = Path("/run/ps028/nginx.pid")
 _REAL_OS_KILL = os.kill
@@ -267,10 +339,10 @@ import lab.run_trial as run_trial
 
 verify_privileged_import_closure(allow_repo=bool(os.environ.get("PS028_TEST_SUITE")))
 
-DEFAULT_SCENARIOS_PATH = SCRIPT_DIR / "scenarios.yaml"
-STATE_FILE = SCRIPT_DIR / ".impair_state.json"
+DEFAULT_SCENARIOS_PATH: Path = _HELPER_LAYOUT["scenarios_path"]
+STATE_FILE: Path = _HELPER_LAYOUT["state_file"]
 LAB_LOCK_FILE = concurrency.DEFAULT_LAB_LOCK_FILE
-DNS_CONFIG_FILE = SCRIPT_DIR / "dns_config.json"
+DNS_CONFIG_FILE: Path = _HELPER_LAYOUT["dns_config_path"]
 CLIENT_NETNS = "ps028-cl"
 ROUTER_NETNS = "ps028-rt"
 SERVER_NETNS = "ps028-sv"
@@ -735,17 +807,18 @@ def validate_operation_path(
                 f"Security error: privileged write operations for {op_type.value} are strictly prohibited under root execution."
             )
         # Strict Root Execution Confinement:
-        # Disallow any path within user-owned repository checkout (REPO_ROOT)
-        try:
-            norm_p = Path(os.path.abspath(str(path)))
-            repo_resolved = REPO_ROOT.resolve()
-            if norm_p == repo_resolved or repo_resolved in norm_p.parents:
-                raise PrivilegedHelperError(
-                    f"Security error: user-owned repository path '{path}' for parameter '{param_name}' "
-                    f"cannot serve as privileged {op_type.value} source or destination under root execution."
-                )
-        except OSError:
-            pass
+        # Disallow any path within user-owned repository checkout (SOURCE_REPO_ROOT)
+        if SOURCE_REPO_ROOT is not None:
+            try:
+                norm_p = Path(os.path.abspath(str(path)))
+                repo_resolved = SOURCE_REPO_ROOT.resolve()
+                if norm_p == repo_resolved or repo_resolved in norm_p.parents:
+                    raise PrivilegedHelperError(
+                        f"Security error: user-owned repository path '{path}' for parameter '{param_name}' "
+                        f"cannot serve as privileged {op_type.value} source or destination under root execution."
+                    )
+            except OSError:
+                pass
 
         if allowed_roots is None:
             allowed_roots = PRIVILEGED_OPERATION_ALLOWED_ROOTS.get(op_type, [])
@@ -2471,6 +2544,100 @@ def coordinate_lock(
 # Privileged Scenario Management (S0 - S6)
 # ==============================================================================
 
+def validate_canonical_scenarios_config_path(
+    scenarios_path: Path,
+    is_test_fixture: bool = False,
+    canonical_path: Optional[Path] = None,
+) -> Path:
+    """
+    Validates scenarios_path for privileged scenario application.
+    Under production root execution (os.geteuid() == 0 and not is_test_fixture),
+    only the canonical root-owned installed scenario configuration is accepted:
+    - Exact match to INSTALLED_SCENARIOS_PATH (or injected canonical_path in tests)
+    - Trusted root-owned, non-writable parent directory
+    - Regular, non-symlink file owned by root:root (UID 0, GID 0)
+    - No group or world write permissions (mode & 0o022 == 0)
+    """
+    validated = validate_operation_path(
+        scenarios_path,
+        FileOperationType.CONFIG_FILE,
+        "scenarios_path",
+        must_exist=True,
+        allow_symlinks=False,
+        is_test_fixture=is_test_fixture,
+    )
+
+    if os.geteuid() == 0 and not is_test_fixture:
+        expected_canonical = Path(os.path.abspath(str(canonical_path or INSTALLED_SCENARIOS_PATH)))
+        try:
+            expected_canonical = expected_canonical.resolve()
+        except OSError:
+            pass
+
+        if validated != expected_canonical:
+            raise PrivilegedHelperError(
+                f"Security error: scenarios_path '{scenarios_path}' resolves to '{validated}', "
+                f"which does not match canonical installed configuration '{expected_canonical}'."
+            )
+
+        dir_fd: Optional[int] = None
+        file_fd: Optional[int] = None
+        try:
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+            dir_fd = os.open(str(validated.parent), dir_flags)
+            verify_trusted_parent_directory(
+                dir_fd,
+                validated.parent,
+                param_name="scenarios_path_dir",
+                expected_uid=0,
+                expected_gid=0,
+                is_test_fixture=False,
+            )
+
+            l_st = os.lstat(str(validated))
+            if stat.S_ISLNK(l_st.st_mode) or not stat.S_ISREG(l_st.st_mode):
+                raise PrivilegedHelperError(
+                    f"Security error: canonical scenarios config '{validated}' must be a regular non-symlink file."
+                )
+
+            file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            file_fd = os.open(str(validated), file_flags)
+            f_st = os.fstat(file_fd)
+            if (f_st.st_dev, f_st.st_ino) != (l_st.st_dev, l_st.st_ino) or not stat.S_ISREG(f_st.st_mode):
+                raise PrivilegedHelperError(
+                    f"Security error: canonical scenarios config '{validated}' changed or is not a regular file."
+                )
+            if f_st.st_uid != 0 or f_st.st_gid != 0:
+                raise PrivilegedHelperError(
+                    f"Security error: canonical scenarios config '{validated}' must be owned by root:root "
+                    f"(got UID {f_st.st_uid}, GID {f_st.st_gid})."
+                )
+            if (f_st.st_mode & 0o022) != 0:
+                raise PrivilegedHelperError(
+                    f"Security error: canonical scenarios config '{validated}' must not be group- or world-writable "
+                    f"(mode {oct(stat.S_IMODE(f_st.st_mode))})."
+                )
+        except PrivilegedHelperError:
+            raise
+        except OSError as exc:
+            raise PrivilegedHelperError(
+                f"Security error: failed to verify canonical scenarios config '{validated}': {exc}"
+            ) from exc
+        finally:
+            if file_fd is not None:
+                try:
+                    os.close(file_fd)
+                except OSError:
+                    pass
+            if dir_fd is not None:
+                try:
+                    os.close(dir_fd)
+                except OSError:
+                    pass
+
+    return validated
+
+
 def apply_scenario_privileged(
     scenario_id: str,
     scenarios_path: Path = DEFAULT_SCENARIOS_PATH,
@@ -2493,7 +2660,7 @@ def apply_scenario_privileged(
     if sc_clean not in ALLOWED_SCENARIOS:
         raise PrivilegedHelperError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
 
-    scenarios_path = validate_operation_path(scenarios_path, FileOperationType.CONFIG_FILE, "scenarios_path", allow_symlinks=False, is_test_fixture=is_test_fixture)
+    scenarios_path = validate_canonical_scenarios_config_path(scenarios_path, is_test_fixture=is_test_fixture)
     if lock_file:
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
@@ -2503,7 +2670,6 @@ def apply_scenario_privileged(
 
         # Reset baseline first
         restore_baseline_privileged(
-            scenarios_path=scenarios_path,
             caller_holds_lock=True,
             lock_file=lock_file,
             lock_timeout=lock_timeout,
@@ -2560,7 +2726,6 @@ def apply_scenario_privileged(
 
 
 def restore_baseline_privileged(
-    scenarios_path: Path = DEFAULT_SCENARIOS_PATH,
     caller_holds_lock: bool = False,
     lock_file: Optional[Path] = None,
     lock_timeout: float = 5.0,
@@ -2574,7 +2739,6 @@ def restore_baseline_privileged(
     4. Restores DNS baseline (0ms A and AAAA) and unlinks backup.
     5. Clears impairment state file.
     """
-    scenarios_path = validate_operation_path(scenarios_path, FileOperationType.CONFIG_FILE, "scenarios_path", allow_symlinks=False, is_test_fixture=is_test_fixture)
     if lock_file:
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
@@ -5705,14 +5869,14 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             scenario_id=args.scenario,
             scenarios_path=sc_path,
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "restore-baseline":
-        sc_path = Path(args.scenarios_path) if getattr(args, "scenarios_path", None) else DEFAULT_SCENARIOS_PATH
         return restore_baseline_privileged(
-            scenarios_path=sc_path,
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "apply-dns":
         if not (0 <= args.a_delay <= 2000):
@@ -6058,13 +6222,12 @@ def build_parser() -> argparse.ArgumentParser:
     # apply-scenario
     p_apply = subparsers.add_parser("apply-scenario", help="Apply S0-S6 impairments")
     p_apply.add_argument("--scenario", required=True, choices=ALLOWED_SCENARIOS)
-    p_apply.add_argument("--scenarios-path", default=str(DEFAULT_SCENARIOS_PATH))
+    p_apply.add_argument("--scenarios-path", default=None)
     p_apply.add_argument("--caller-holds-lock", action="store_true")
     p_apply.add_argument("--lock-file", default=None)
 
     # restore-baseline
     p_restore = subparsers.add_parser("restore-baseline", help="Restore clean baseline")
-    p_restore.add_argument("--scenarios-path", default=str(DEFAULT_SCENARIOS_PATH))
     p_restore.add_argument("--caller-holds-lock", action="store_true")
     p_restore.add_argument("--lock-file", default=None)
 

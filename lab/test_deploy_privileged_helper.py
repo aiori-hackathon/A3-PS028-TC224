@@ -4989,6 +4989,26 @@ TIMESTAMP=1794900000
                 ho, he = helper_proc.communicate(timeout=10)
                 self.assertEqual(helper_proc.returncode, 0, f"Older helper assertion failed:\n{ho}\n{he}")
 
+    def test_123_deployment_manifest_records_canonical_scenarios_yaml(self):
+        """123. Deployment manifest records lab/scenarios.yaml with mode 0644 and exact SHA-256."""
+        res = self._run_deploy()
+        self.assertEqual(res.returncode, 0, f"Deploy failed:\n{res.stdout}\n{res.stderr}")
+
+        manifest_path = self.target_dir / "deployment_manifest.json"
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        entries = {entry["path"]: entry for entry in manifest["files"]}
+        self.assertIn("lab/scenarios.yaml", entries)
+        sc_entry = entries["lab/scenarios.yaml"]
+        self.assertEqual(sc_entry["mode"], "0644")
+
+        installed_sc = self.target_dir / "lab" / "scenarios.yaml"
+        self.assertTrue(installed_sc.is_file())
+        self.assertFalse(installed_sc.is_symlink())
+        self.assertFalse((self.target_dir / "scenarios.yaml").exists())
+        expected_sha = hashlib.sha256((self.mock_repo / "lab" / "scenarios.yaml").read_bytes()).hexdigest()
+        self.assertEqual(sc_entry["sha256"], expected_sha)
 
 
 if __name__ == "__main__":

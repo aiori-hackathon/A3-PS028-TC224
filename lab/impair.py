@@ -1126,7 +1126,7 @@ def apply_scenario(
                 import lab.privileged_helper as priv_helper
                 priv_helper.run_helper_action(
                     "apply-scenario",
-                    extra_args=["--scenario", scenario_key, "--scenarios-path", str(scenarios_path)],
+                    extra_args=["--scenario", scenario_key],
                     caller_holds_lock=True,
                     lock_file=target_lock
                 )
