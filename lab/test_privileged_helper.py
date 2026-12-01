@@ -5581,5 +5581,352 @@ class TestStrictArgumentSecurityAndAuthentication(unittest.TestCase):
         self.assertTrue(res.caller_holds_lock)
 
 
+class TestInstalledScenarioConfigLayout(unittest.TestCase):
+    """Regression tests for installed vs source-checkout layout resolution and canonical scenario config confinement."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_installed_cfg_"))
+        self.source_repo = self.temp_dir / "home" / "user" / "A3-PS028-TC224"
+        self.source_lab = self.source_repo / "lab"
+        self.source_lab.mkdir(parents=True)
+        (self.source_lab / "__init__.py").write_text("", encoding="utf-8")
+        (self.source_lab / "privileged_helper.py").write_text("# helper\n", encoding="utf-8")
+        shutil.copy2(REPO_ROOT / "lab" / "scenarios.yaml", self.source_lab / "scenarios.yaml")
+        (self.source_lab / "dns_config.json").write_text("{}\n", encoding="utf-8")
+
+        self.installed_root = self.temp_dir / "usr" / "local" / "libexec" / "ps028"
+        self.installed_lab = self.installed_root / "lab"
+        self.installed_lab.mkdir(parents=True)
+        (self.installed_root / "privileged_helper.py").write_text("# installed helper\n", encoding="utf-8")
+        (self.installed_lab / "__init__.py").write_text("", encoding="utf-8")
+        shutil.copy2(REPO_ROOT / "lab" / "scenarios.yaml", self.installed_lab / "scenarios.yaml")
+        (self.installed_lab / "dns_config.json").write_text("{}\n", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @staticmethod
+    def _stat_result(mode: int, uid: int = 0, gid: int = 0, dev: int = 1, ino: int = 42):
+        return os.stat_result((mode, ino, dev, 1, uid, gid, 100, 0, 0, 0))
+
+    def test_01_source_checkout_root_resolution(self):
+        """Source-checkout layout resolves SCRIPT_DIR=<repo>/lab and REPO_ROOT=SOURCE_REPO_ROOT=<repo>."""
+        layout = priv_helper.resolve_helper_layout(
+            helper_file=self.source_lab / "privileged_helper.py",
+            installed_helper_path=self.installed_root / "privileged_helper.py",
+        )
+        self.assertFalse(layout["is_installed"])
+        self.assertEqual(layout["script_dir"], self.source_lab.resolve())
+        self.assertEqual(layout["repo_root"], self.source_repo.resolve())
+        self.assertEqual(layout["source_repo_root"], self.source_repo.resolve())
+        self.assertEqual(layout["scenarios_path"], (self.source_lab / "scenarios.yaml").resolve())
+        self.assertEqual(layout["dns_config_path"], (self.source_lab / "dns_config.json").resolve())
+
+    def test_02_installed_layout_root_resolution_and_dns_config(self):
+        """Installed layout resolves SCRIPT_DIR=REPO_ROOT=/usr/local/libexec/ps028 and lab/ scenarios & dns_config."""
+        layout = priv_helper.resolve_helper_layout(
+            helper_file=self.installed_root / "privileged_helper.py",
+            installed_helper_path=self.installed_root / "privileged_helper.py",
+        )
+        self.assertTrue(layout["is_installed"])
+        self.assertEqual(layout["script_dir"], self.installed_root.resolve())
+        self.assertEqual(layout["repo_root"], self.installed_root.resolve())
+        self.assertIsNone(layout["source_repo_root"])
+        self.assertEqual(layout["scenarios_path"], (self.installed_lab / "scenarios.yaml").resolve())
+        self.assertEqual(layout["dns_config_path"], (self.installed_lab / "dns_config.json").resolve())
+        self.assertEqual(priv_helper.INSTALLED_SCENARIOS_PATH, Path("/usr/local/libexec/ps028/lab/scenarios.yaml"))
+        self.assertEqual(priv_helper.INSTALLED_DNS_CONFIG_PATH, Path("/usr/local/libexec/ps028/lab/dns_config.json"))
+
+    def test_03_production_root_accepts_only_canonical_installed_scenarios_config(self):
+        """Root execution under installed layout accepts canonical root:root 0644 scenarios.yaml."""
+        canonical = (self.installed_lab / "scenarios.yaml").resolve()
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+
+        dir_stat = self._stat_result(stat.S_IFDIR | 0o755, uid=0, gid=0, ino=10)
+        file_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=0, ino=20)
+        real_open = os.open
+        real_lstat = os.lstat
+        real_close = os.close
+
+        def fake_open(path, flags, *args, **kwargs):
+            p = os.path.abspath(str(path))
+            if p == str(canonical.parent):
+                return 9001
+            if p == str(canonical):
+                return 9002
+            return real_open(path, flags, *args, **kwargs)
+
+        def fake_fstat(fd):
+            if fd == 9001:
+                return dir_stat
+            if fd == 9002:
+                return file_stat
+            raise AssertionError(f"Unexpected fd {fd}")
+
+        def fake_lstat(path, *args, **kwargs):
+            if os.path.abspath(str(path)) == str(canonical):
+                return file_stat
+            return real_lstat(path, *args, **kwargs)
+
+        def fake_close(fd):
+            if fd in (9001, 9002):
+                return None
+            return real_close(fd)
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None) as mock_parent, \
+             patch("os.open", side_effect=fake_open), \
+             patch("os.fstat", side_effect=fake_fstat), \
+             patch("os.lstat", side_effect=fake_lstat), \
+             patch("os.close", side_effect=fake_close):
+            res = priv_helper.validate_canonical_scenarios_config_path(canonical, is_test_fixture=False)
+            self.assertEqual(res, canonical)
+            mock_parent.assert_called_once()
+
+    def test_04_production_root_rejects_checkout_and_alternate_installed_paths(self):
+        """Root execution rejects user checkout paths and alternate files inside the install prefix."""
+        canonical = (self.installed_lab / "scenarios.yaml").resolve()
+        alt_inside = self.installed_root / "scenarios.yaml"
+        alt_inside.write_text("# alternate\n", encoding="utf-8")
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", self.source_repo), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed):
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.validate_canonical_scenarios_config_path(
+                    self.source_lab / "scenarios.yaml",
+                    is_test_fixture=False,
+                )
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as alt_ctx:
+                priv_helper.validate_canonical_scenarios_config_path(
+                    alt_inside,
+                    is_test_fixture=False,
+                )
+            self.assertIn("canonical installed configuration", str(alt_ctx.exception))
+
+    def test_05_production_root_rejects_symlink_non_root_writable_and_unsafe_parent(self):
+        """Root execution rejects symlinked, non-root-owned, group/world-writable config, or unsafe parent."""
+        canonical = (self.installed_lab / "scenarios.yaml").resolve()
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+
+        # 1. Symlink config
+        sym_cfg = self.installed_lab / "sym_scenarios.yaml"
+        sym_cfg.symlink_to(canonical)
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", sym_cfg), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.validate_canonical_scenarios_config_path(sym_cfg, is_test_fixture=False)
+            self.assertIn("symlink", str(ctx.exception).lower())
+
+        # 2. Non-root owner, group-writable, world-writable
+        real_lstat = os.lstat
+        for bad_mode, bad_uid, bad_gid, expected_msg in [
+            (stat.S_IFREG | 0o644, 1000, 0, "root:root"),
+            (stat.S_IFREG | 0o664, 0, 0, "group- or world-writable"),
+            (stat.S_IFREG | 0o646, 0, 0, "group- or world-writable"),
+        ]:
+            bad_stat = self._stat_result(bad_mode, uid=bad_uid, gid=bad_gid, ino=20)
+            with patch("os.geteuid", return_value=0), \
+                 patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+                 patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+                 patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+                 patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+                 patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+                 patch("os.open", side_effect=[9001, 9002]), \
+                 patch("os.fstat", return_value=bad_stat), \
+                 patch("os.lstat", side_effect=lambda p, _b=bad_stat, _r=real_lstat: _b if os.path.abspath(str(p)) == str(canonical) else _r(p)), \
+                 patch("os.close", return_value=None):
+                with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                    priv_helper.validate_canonical_scenarios_config_path(canonical, is_test_fixture=False)
+                self.assertIn(expected_msg, str(ctx.exception))
+
+        # 3. Unsafe parent directory
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", side_effect=priv_helper.PrivilegedHelperError("unsafe parent")), \
+             patch("os.open", return_value=9001), \
+             patch("os.close", return_value=None):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.validate_canonical_scenarios_config_path(canonical, is_test_fixture=False)
+            self.assertIn("unsafe parent", str(ctx.exception))
+
+    def test_06_restore_baseline_has_no_scenarios_path_dependency_and_rejects_cli_flag(self):
+        """restore_baseline_privileged has no scenarios_path parameter and CLI rejects --scenarios-path."""
+        import inspect
+        sig = inspect.signature(priv_helper.restore_baseline_privileged)
+        self.assertNotIn("scenarios_path", sig.parameters)
+
+        parser = priv_helper.build_parser()
+        with self.assertRaises(SystemExit):
+            with patch("sys.stderr"):
+                parser.parse_args(["restore-baseline", "--scenarios-path", str(self.installed_lab / "scenarios.yaml")])
+
+        with patch("lab.impair.clear_nftables_rules"), \
+             patch("lab.impair.restore_baseline_delays"), \
+             patch("lab.impair.restore_dns_baseline"), \
+             patch("lab.impair.load_dns_config", return_value={"rules": {"A": {"delay_ms": 0}, "AAAA": {"delay_ms": 0}}}), \
+             patch("lab.impair.clear_state"):
+            args = parser.parse_args(["restore-baseline"])
+            res = priv_helper.dispatch_action(args)
+            self.assertEqual(res["status"], "OK")
+
+    def test_07_impair_apply_scenario_does_not_forward_checkout_scenarios_path(self):
+        """impair.apply_scenario() does not pass --scenarios-path to the privileged helper."""
+        state_file = self.temp_dir / ".impair_state.json"
+        lock_file = self.temp_dir / ".lab.lock"
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.impair.clear_impairments"), \
+             patch("lab.impair.STATE_FILE", state_file), \
+             patch("lab.privileged_helper.run_helper_action", return_value={"status": "OK"}) as mock_helper:
+            impair.apply_scenario(
+                "S1",
+                scenarios_path=self.source_lab / "scenarios.yaml",
+                dry_run=False,
+                lock_file=lock_file,
+            )
+            mock_helper.assert_called_once()
+            extra = mock_helper.call_args.kwargs.get("extra_args", [])
+            self.assertEqual(extra, ["--scenario", "S1"])
+            self.assertNotIn("--scenarios-path", extra)
+
+    def test_08_production_root_rejects_non_root_gid_on_canonical_scenarios_config(self):
+        """Root execution rejects canonical scenarios.yaml when UID is 0 but GID != 0."""
+        canonical = (self.installed_lab / "scenarios.yaml").resolve()
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+        bad_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=1000, ino=20)
+        real_lstat = os.lstat
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.open", side_effect=[9001, 9002]), \
+             patch("os.fstat", return_value=bad_stat), \
+             patch("os.lstat", side_effect=lambda p, _b=bad_stat, _r=real_lstat: _b if os.path.abspath(str(p)) == str(canonical) else _r(p)), \
+             patch("os.close", return_value=None):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.validate_canonical_scenarios_config_path(canonical, is_test_fixture=False)
+            self.assertIn("root:root", str(ctx.exception))
+
+    def test_09_production_root_rejects_toctou_inode_mismatch_on_canonical_scenarios_config(self):
+        """Root execution rejects canonical scenarios.yaml if inode changes between lstat and fstat."""
+        canonical = (self.installed_lab / "scenarios.yaml").resolve()
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+        l_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=0, dev=1, ino=20)
+        f_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=0, dev=1, ino=21)
+        real_lstat = os.lstat
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.open", side_effect=[9001, 9002]), \
+             patch("os.fstat", return_value=f_stat), \
+             patch("os.lstat", side_effect=lambda p, _l=l_stat, _r=real_lstat: _l if os.path.abspath(str(p)) == str(canonical) else _r(p)), \
+             patch("os.close", return_value=None):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.validate_canonical_scenarios_config_path(canonical, is_test_fixture=False)
+            self.assertIn("changed or is not a regular file", str(ctx.exception))
+
+    def test_10_production_root_rejects_non_regular_canonical_scenarios_config(self):
+        """Root execution rejects a directory (non-regular file) at the canonical scenarios.yaml path."""
+        dir_cfg = (self.installed_lab / "dir_scenarios.yaml").resolve()
+        dir_cfg.mkdir()
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", dir_cfg), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.open", return_value=9001), \
+             patch("os.close", return_value=None):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.validate_canonical_scenarios_config_path(dir_cfg, is_test_fixture=False)
+            self.assertIn("must be a regular non-symlink file", str(ctx.exception))
+
+    def test_11_apply_scenario_dispatch_without_scenarios_path_uses_installed_canonical(self):
+        """dispatch_action('apply-scenario') without --scenarios-path uses DEFAULT_SCENARIOS_PATH == INSTALLED_SCENARIOS_PATH."""
+        layout = priv_helper.resolve_helper_layout(
+            helper_file=self.installed_root / "privileged_helper.py",
+            installed_helper_path=self.installed_root / "privileged_helper.py",
+        )
+        canonical = layout["scenarios_path"]
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+        file_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=0, ino=20)
+        real_open = os.open
+        real_lstat = os.lstat
+        real_close = os.close
+
+        def fake_open(path, flags, *args, **kwargs):
+            p = os.path.abspath(str(path))
+            if p == str(canonical.parent):
+                return 9001
+            if p == str(canonical):
+                return 9002
+            return real_open(path, flags, *args, **kwargs)
+
+        def fake_lstat(path, *args, **kwargs):
+            if os.path.abspath(str(path)) == str(canonical):
+                return file_stat
+            return real_lstat(path, *args, **kwargs)
+
+        def fake_close(fd):
+            if fd in (9001, 9002):
+                return None
+            return real_close(fd)
+
+        parser = priv_helper.build_parser()
+        args = parser.parse_args(["apply-scenario", "--scenario", "S1"])
+        self.assertIsNone(args.scenarios_path)
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+             patch.object(priv_helper, "DEFAULT_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "INSTALLED_SCENARIOS_PATH", canonical), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", allowed), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.open", side_effect=fake_open), \
+             patch("os.fstat", return_value=file_stat), \
+             patch("os.lstat", side_effect=fake_lstat), \
+             patch("os.close", side_effect=fake_close), \
+             patch("lab.privileged_helper.coordinate_lock"), \
+             patch("lab.privileged_helper.restore_baseline_privileged", return_value={"status": "OK"}), \
+             patch("lab.impair.apply_netem_delays"), \
+             patch("lab.impair.apply_nftables_rules"), \
+             patch("lab.impair.save_state"), \
+             patch("lab.privileged_helper.validate_canonical_scenarios_config_path", wraps=priv_helper.validate_canonical_scenarios_config_path) as spy_val:
+            res = priv_helper.dispatch_action(args)
+            self.assertEqual(res["status"], "OK")
+            self.assertEqual(res["scenario_id"], "S1")
+            spy_val.assert_called_once_with(canonical, is_test_fixture=False)
+
+
 if __name__ == "__main__":
     unittest.main()
