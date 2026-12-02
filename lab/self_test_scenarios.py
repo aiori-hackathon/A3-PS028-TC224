@@ -119,7 +119,8 @@ def measure_ping_rtt(
     interval: float = 0.2,
     netns: str = CLIENT_NETNS,
     dry_run: bool = False,
-    simulated_rtt: Optional[float] = None
+    simulated_rtt: Optional[float] = None,
+    lock_file: Optional[Path] = None,
 ) -> float:
     """
     Measure average ping round-trip time (ms) to target_ip inside netns.
@@ -130,6 +131,34 @@ def measure_ping_rtt(
         val = simulated_rtt if simulated_rtt is not None else 20.0
         impair.log_info(f"[DRY-RUN] Ping {target_ip} in {netns} (simulated mean RTT: {val:.2f}ms)")
         return val
+
+    if not impair.is_root():
+        import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=True)
+        extra = [
+            "--target-ip", str(target_ip),
+            "--count", str(count),
+            "--timeout", str(timeout),
+            "--interval", str(interval),
+            "--netns", str(netns),
+        ]
+        if is_ipv6 or ":" in str(target_ip):
+            extra.append("--ipv6")
+        try:
+            res = priv_helper.run_helper_action(
+                "probe-ping",
+                extra_args=extra,
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock,
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(res, dict) or res.get("status") != "OK":
+            raise impair.ImpairmentError(f"Ping probe returned unexpected helper status: {res!r}")
+        rtt_val = res.get("mean_rtt_ms")
+        if isinstance(rtt_val, bool) or not isinstance(rtt_val, (int, float)) or not math.isfinite(float(rtt_val)):
+            raise impair.ImpairmentError(f"Ping probe returned invalid mean_rtt_ms: {rtt_val!r}")
+        return float(rtt_val)
 
     ping_bin = "ping"
     cmd = [ping_bin]
@@ -168,7 +197,8 @@ def query_dns_with_timing(
     netns: str = CLIENT_NETNS,
     timeout: float = 2.0,
     dry_run: bool = False,
-    simulated_delay_ms: Optional[float] = None
+    simulated_delay_ms: Optional[float] = None,
+    lock_file: Optional[Path] = None,
 ) -> Tuple[str, float]:
     """
     Execute a DNS query using dig from netns, measuring elapsed resolution time.
@@ -180,13 +210,43 @@ def query_dns_with_timing(
         impair.log_info(f"[DRY-RUN] DNS query {qtype} {domain} via {server_ip} -> {expected_addr} ({delay:.1f}ms)")
         return expected_addr, delay
 
+    if not impair.is_root():
+        import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=True)
+        try:
+            res = priv_helper.run_helper_action(
+                "probe-dns",
+                extra_args=[
+                    "--qtype", str(qtype),
+                    "--domain", str(domain),
+                    "--server-ip", str(server_ip),
+                    "--port", "53",
+                    "--timeout", str(timeout),
+                    "--netns", str(netns),
+                ],
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock,
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(res, dict) or res.get("status") != "OK":
+            raise impair.ImpairmentError(f"DNS probe returned unexpected helper status: {res!r}")
+        addr = res.get("address")
+        elapsed_ms = res.get("elapsed_ms")
+        if not isinstance(addr, str) or not addr.strip():
+            raise impair.ImpairmentError(f"DNS probe returned invalid address: {addr!r}")
+        if isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, (int, float)) or not math.isfinite(float(elapsed_ms)):
+            raise impair.ImpairmentError(f"DNS probe returned invalid elapsed_ms: {elapsed_ms!r}")
+        return addr, float(elapsed_ms)
+
     dig_cmd = [
         "dig",
+        "-r",
         f"@{server_ip}",
         "-p", "53",
         domain,
         qtype,
-        f"+time={int(timeout)}",
+        f"+time={max(1, math.ceil(timeout))}",
         "+tries=1",
         "+stats"
     ]
@@ -229,7 +289,8 @@ def probe_http(
     url: str,
     timeout: float = 3.0,
     netns: str = CLIENT_NETNS,
-    dry_run: bool = False
+    dry_run: bool = False,
+    lock_file: Optional[Path] = None,
 ) -> Tuple[int, float]:
     """
     Execute HTTP GET request via curl inside netns.
@@ -239,14 +300,46 @@ def probe_http(
         impair.log_info(f"[DRY-RUN] HTTP GET {url} in {netns} -> 200 OK (20.0ms)")
         return 200, 20.0
 
+    if not impair.is_root():
+        import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=True)
+        try:
+            res = priv_helper.run_helper_action(
+                "probe-http",
+                extra_args=[
+                    "--url", str(url),
+                    "--timeout", str(timeout),
+                    "--netns", str(netns),
+                ],
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock,
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(res, dict) or res.get("status") != "OK":
+            raise impair.ImpairmentError(f"HTTP probe returned unexpected helper status: {res!r}")
+        code = res.get("status_code")
+        elapsed_ms = res.get("elapsed_ms")
+        if isinstance(code, bool) or not isinstance(code, int):
+            raise impair.ImpairmentError(f"HTTP probe returned invalid status_code: {code!r}")
+        if isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, (int, float)) or not math.isfinite(float(elapsed_ms)):
+            raise impair.ImpairmentError(f"HTTP probe returned invalid elapsed_ms: {elapsed_ms!r}")
+        return int(code), float(elapsed_ms)
+
     curl_cmd = [
         "curl",
+        "-q",
+        "--noproxy", "*",
+        "--max-redirs", "0",
+        "--proto", "=http",
+        "--globoff",
         "-s",
         "-S",
         "-o", "/dev/null",
         "-w", "%{http_code}",
         "--connect-timeout", str(timeout),
         "-m", str(timeout + 2.0),
+        "--",
         url
     ]
 
@@ -272,7 +365,8 @@ def probe_tcp_connect(
     timeout: float = 2.0,
     netns: str = CLIENT_NETNS,
     dry_run: bool = False,
-    simulated_outcome: Optional[str] = None
+    simulated_outcome: Optional[str] = None,
+    lock_file: Optional[Path] = None,
 ) -> Tuple[str, float]:
     """
     Attempt TCP connection from netns to target_ip:port.
@@ -287,6 +381,33 @@ def probe_tcp_connect(
         el = 2.0 if outcome == "timeout" else 0.02
         impair.log_info(f"[DRY-RUN] TCP connect to [{target_ip}]:{port} -> {outcome} ({el*1000:.1f}ms)")
         return outcome, el
+
+    if not impair.is_root():
+        import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=True)
+        try:
+            res = priv_helper.run_helper_action(
+                "probe-tcp-connect",
+                extra_args=[
+                    "--target-ip", str(target_ip),
+                    "--port", str(port),
+                    "--timeout", str(timeout),
+                    "--netns", str(netns),
+                ],
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock,
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(res, dict) or res.get("status") != "OK":
+            raise impair.ImpairmentError(f"TCP probe returned unexpected helper status: {res!r}")
+        outcome = res.get("outcome")
+        elapsed_sec = res.get("elapsed_sec")
+        if not isinstance(outcome, str) or not outcome.strip():
+            raise impair.ImpairmentError(f"TCP probe returned invalid outcome: {outcome!r}")
+        if isinstance(elapsed_sec, bool) or not isinstance(elapsed_sec, (int, float)) or not math.isfinite(float(elapsed_sec)):
+            raise impair.ImpairmentError(f"TCP probe returned invalid elapsed_sec: {elapsed_sec!r}")
+        return outcome, float(elapsed_sec)
 
     py_script = (
         "import socket, sys, time\n"

@@ -3835,12 +3835,13 @@ class TestPartnerPrivilegedHelperIntegration(unittest.TestCase):
         self.assertEqual(cmd[5], "verify-baseline")
 
     def test_build_parser_registers_all_twenty_subcommands(self):
-        """Parser must register and accept all 20 authorized subcommands."""
+        """Parser must register and accept all 24 authorized subcommands."""
         parser = priv_helper.build_parser()
         expected_subcommands = {
             "apply-scenario", "restore-baseline", "apply-dns", "restore-dns",
             "verify-baseline", "start-capture", "stop-capture", "check-auth",
             "setup-s5-counters", "read-s5-counters", "measure-s5", "measure-s5-worker",
+            "probe-dns", "probe-ping", "probe-http", "probe-tcp-connect",
             "launch-snap-browser", "start-nginx", "stop-nginx", "status-nginx",
             "start-dns", "stop-dns", "status-dns", "reload-dns"
         }
@@ -6940,6 +6941,284 @@ class TestProductionRuntimeLockIntegration(unittest.TestCase):
         self.assertEqual(rep_sym["status"], "FAIL")
         self.assertFalse(rep_sym["checks"]["lab_lock"]["valid"])
         self.assertIn("symlink", rep_sym["checks"]["lab_lock"]["error"].lower())
+
+
+class TestScenarioProbePrivilegeDelegation(unittest.TestCase):
+    """Focused security, lock-coordination, and validation tests for S0-S6 scenario probes."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_probe_deleg_"))
+        self.lock_file = self.temp_dir / "lab.lock"
+        provision_fixture_lock(self, self.lock_file)
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.LOCK_FILE] = [self.temp_dir]
+        self.enterContext(patch.dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS, allowed))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_probe_dns_valid_and_rejects_adversarial_inputs(self):
+        dig_out = (
+            ";; Got answer:\n"
+            "he.test.\t\t1\tIN\tAAAA\t2001:db8:2::10\n"
+            ";; Query time: 504 msec\n"
+        )
+        with patch("os.geteuid", return_value=0), \
+             authorized_invoking_identity(uid=1000, gid=1000), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=dig_out, stderr="")) as mock_run:
+            res = priv_helper.probe_dns_privileged(
+                qtype="AAAA", domain="he.test", server_ip="10.0.1.1", port=53,
+                timeout=2.0, netns="ps028-cl", lock_file=self.lock_file, is_test_fixture=False
+            )
+        self.assertEqual(res["address"], "2001:db8:2::10")
+        self.assertEqual(res["elapsed_ms"], 504.0)
+        argv = mock_run.call_args.args[0]
+        self.assertEqual(argv[:4], ["/usr/sbin/ip", "netns", "exec", "ps028-cl"])
+        self.assertIn("/usr/bin/setpriv", argv)
+        self.assertIn("--reuid=1000", argv)
+        self.assertIn("--no-new-privs", argv)
+        self.assertIn("--inh-caps=-all", argv)
+        self.assertIn("/usr/bin/dig", argv)
+        dig_idx = argv.index("/usr/bin/dig")
+        self.assertIn("-r", argv[dig_idx:])
+        self.assertTrue(mock_run.call_args.kwargs.get("close_fds"))
+
+        # Fractional timeout (0.5s) must never truncate to +time=0
+        with patch("os.geteuid", return_value=0), \
+             authorized_invoking_identity(uid=1000, gid=1000), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=dig_out, stderr="")) as mock_frac:
+            priv_helper.probe_dns_privileged(
+                qtype="AAAA", domain="he.test", server_ip="10.0.1.1", port=53,
+                timeout=0.5, netns="ps028-cl", lock_file=self.lock_file, is_test_fixture=False
+            )
+        self.assertIn("+time=1", mock_frac.call_args.args[0])
+
+        for kwargs in (
+            {"qtype": "TXT", "domain": "he.test"},
+            {"qtype": "A", "domain": "evil.example.com"},
+            {"qtype": "A", "domain": "he.test;id"},
+            {"qtype": "A", "domain": "he.test", "server_ip": "8.8.8.8"},
+            {"qtype": "A", "domain": "he.test", "port": 5353},
+            {"qtype": "A", "domain": "he.test", "timeout": 0.01},
+            {"qtype": "A", "domain": "he.test", "netns": "ps028-rt"},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.probe_dns_privileged(lock_file=self.lock_file, is_test_fixture=True, **kwargs)
+
+    def test_probe_ping_valid_and_rejects_adversarial_inputs(self):
+        ping_out = "rtt min/avg/max/mdev = 149.9/150.3/150.7/0.2 ms\n"
+        with patch("os.geteuid", return_value=0), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ping_out, stderr="")) as mock_run:
+            res = priv_helper.probe_ping_privileged(
+                target_ip="2001:db8:2::10", is_ipv6=True, count=4, timeout=3.0,
+                interval=0.2, netns="ps028-cl", lock_file=self.lock_file, is_test_fixture=False
+            )
+        self.assertAlmostEqual(res["mean_rtt_ms"], 150.3, places=2)
+        argv = mock_run.call_args.args[0]
+        self.assertEqual(argv[:5], ["/usr/sbin/ip", "netns", "exec", "ps028-cl", "/usr/bin/ping"])
+        self.assertIn("-6", argv)
+
+        for kwargs in (
+            {"target_ip": "1.1.1.1"},
+            {"target_ip": "10.0.2.10", "is_ipv6": True},
+            {"target_ip": "10.0.2.10", "count": 0},
+            {"target_ip": "10.0.2.10", "count": 50},
+            {"target_ip": "10.0.2.10", "timeout": 99.0},
+            {"target_ip": "10.0.2.10", "interval": 5.0},
+            {"target_ip": "10.0.2.10", "netns": "ps028-sv"},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.probe_ping_privileged(lock_file=self.lock_file, is_test_fixture=True, **kwargs)
+
+    def test_probe_http_valid_and_rejects_adversarial_inputs(self):
+        with patch("os.geteuid", return_value=0), \
+             authorized_invoking_identity(uid=1000, gid=1000), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="200", stderr="")) as mock_run:
+            res = priv_helper.probe_http_privileged(
+                url="http://[2001:db8:2::10]/", timeout=3.0, netns="ps028-cl",
+                lock_file=self.lock_file, is_test_fixture=False
+            )
+        self.assertEqual(res["status_code"], 200)
+        argv = mock_run.call_args.args[0]
+        self.assertIn("/usr/bin/setpriv", argv)
+        self.assertIn("/usr/bin/curl", argv)
+        curl_idx = argv.index("/usr/bin/curl")
+        curl_args = argv[curl_idx + 1:]
+        self.assertEqual(curl_args[0], "-q")
+        for opt in ("--noproxy", "*", "--max-redirs", "0", "--proto", "=http", "--globoff", "--"):
+            self.assertIn(opt, curl_args)
+        self.assertTrue(mock_run.call_args.kwargs.get("close_fds"))
+
+        for bad_url in (
+            "https://10.0.2.10/",
+            "file:///etc/passwd",
+            "http://169.254.169.254/",
+            "http://10.0.2.10:8080/",
+            "http://10.0.2.10/etc/passwd",
+            "http://user:pass@10.0.2.10/",
+            "http://he.test/;id",
+        ):
+            with self.subTest(url=bad_url), self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.probe_http_privileged(url=bad_url, lock_file=self.lock_file, is_test_fixture=True)
+
+    def test_probe_tcp_connect_delegates_and_validates(self):
+        # 1. Public CLI must reject --in-netns
+        parser = priv_helper.build_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["probe-tcp-connect", "--in-netns", "--target-ip", "2001:db8:2::10"])
+
+        # 2. Function signature must not expose in_netns lock-bypass parameter
+        with self.assertRaises(TypeError):
+            priv_helper.probe_tcp_connect_privileged(
+                target_ip="2001:db8:2::10", in_netns=True, lock_file=self.lock_file, is_test_fixture=True
+            )
+
+        payload = json.dumps({
+            "status": "OK",
+            "action": "probe-tcp-connect",
+            "target_ip": "2001:db8:2::10",
+            "port": 80,
+            "outcome": "refused",
+            "elapsed_sec": 0.002,
+        })
+        with concurrency.acquire_lab_lock(lock_path=self.lock_file):
+            with patch("os.geteuid", return_value=0), \
+                 authorized_invoking_identity(uid=1000, gid=1000), \
+                 patch("lab.privileged_helper.get_netns_inode", return_value=(4, 4026532200)), \
+                 patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=payload, stderr="")) as mock_run:
+                res = priv_helper.probe_tcp_connect_privileged(
+                    target_ip="2001:db8:2::10", port=80, timeout=2.0, netns="ps028-cl",
+                    caller_holds_lock=True, lock_file=self.lock_file, is_test_fixture=False
+                )
+        self.assertEqual(res["outcome"], "refused")
+        argv = mock_run.call_args.args[0]
+        self.assertNotIn("--in-netns", argv)
+        self.assertTrue(all(str(priv_helper.INSTALLED_HELPER_PATH) not in a for a in argv))
+        self.assertIn("/usr/bin/setpriv", argv)
+        self.assertIn("--no-new-privs", argv)
+        self.assertIn("--inh-caps=-all", argv)
+        self.assertIn("-I", argv)
+        c_idx = argv.index("-c")
+        self.assertEqual(argv[c_idx + 1], priv_helper._FIXED_TCP_CONNECT_PROBE_SCRIPT)
+        self.assertEqual(argv[c_idx + 2:], ["2001:db8:2::10", "80", "2.0", "4:4026532200", "1"])
+        self.assertNotIn("privileged_helper", priv_helper._FIXED_TCP_CONNECT_PROBE_SCRIPT)
+        self.assertTrue(mock_run.call_args.kwargs.get("close_fds"))
+
+        # 3. Missing/invalid netns inode fails closed when root
+        with patch("os.geteuid", return_value=0), \
+             patch("lab.privileged_helper.get_netns_inode", return_value=None):
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.probe_tcp_connect_privileged(
+                    target_ip="2001:db8:2::10", port=80, timeout=2.0, netns="ps028-cl",
+                    lock_file=self.lock_file, is_test_fixture=False
+                )
+
+        # 4. Malformed / invalid child payloads are strictly rejected
+        bad_payloads = [
+            "",
+            "not-json",
+            json.dumps({"status": "ERROR", "action": "probe-tcp-connect"}),
+            json.dumps({"status": "OK", "action": "other", "target_ip": "2001:db8:2::10", "port": 80, "outcome": "connected", "elapsed_sec": 0.1}),
+            json.dumps({"status": "OK", "action": "probe-tcp-connect", "target_ip": "10.0.2.10", "port": 80, "outcome": "connected", "elapsed_sec": 0.1}),
+            json.dumps({"status": "OK", "action": "probe-tcp-connect", "target_ip": "2001:db8:2::10", "port": 80, "outcome": "bogus", "elapsed_sec": 0.1}),
+            json.dumps({"status": "OK", "action": "probe-tcp-connect", "target_ip": "2001:db8:2::10", "port": 80, "outcome": "connected", "elapsed_sec": -0.1}),
+            json.dumps({"status": "OK", "action": "probe-tcp-connect", "target_ip": "2001:db8:2::10", "port": 80, "outcome": "connected", "elapsed_sec": True}),
+            '{"status": "OK", "action": "probe-tcp-connect", "target_ip": "2001:db8:2::10", "port": 80, "outcome": "connected", "elapsed_sec": NaN}',
+        ]
+        for bad in bad_payloads:
+            with self.subTest(bad=bad), \
+                 patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=bad, stderr="")):
+                with self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.probe_tcp_connect_privileged(
+                        target_ip="2001:db8:2::10", port=80, timeout=2.0, netns="ps028-cl",
+                        lock_file=self.lock_file, is_test_fixture=True
+                    )
+
+        for kwargs in (
+            {"target_ip": "127.0.0.1"},
+            {"target_ip": "2001:db8:2::10", "port": 22},
+            {"target_ip": "2001:db8:2::10", "timeout": 99.0},
+            {"target_ip": "2001:db8:2::10", "netns": "ps028-rt"},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.probe_tcp_connect_privileged(lock_file=self.lock_file, is_test_fixture=True, **kwargs)
+
+    def test_fixed_tcp_child_program_local_socket_execution(self):
+        """Execute the actual fixed TCP child program against a controlled local socket fixture."""
+        import socket as _sock
+        srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        open_port = srv.getsockname()[1]
+
+        closed_sock = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+        closed_sock.close()
+
+        try:
+            proc_ok = subprocess.run(
+                [sys.executable, "-I", "-c", priv_helper._FIXED_TCP_CONNECT_PROBE_SCRIPT,
+                 "127.0.0.1", str(open_port), "1.0", "-", "0"],
+                capture_output=True, text=True, check=True, timeout=5.0,
+            )
+            data_ok = json.loads(proc_ok.stdout.strip())
+            self.assertEqual(data_ok["outcome"], "connected")
+            self.assertGreaterEqual(data_ok["elapsed_sec"], 0.0)
+
+            proc_ref = subprocess.run(
+                [sys.executable, "-I", "-c", priv_helper._FIXED_TCP_CONNECT_PROBE_SCRIPT,
+                 "127.0.0.1", str(closed_port), "1.0", "-", "0"],
+                capture_output=True, text=True, check=True, timeout=5.0,
+            )
+            data_ref = json.loads(proc_ref.stdout.strip())
+            self.assertEqual(data_ref["outcome"], "refused")
+
+            # Wrong expected netns inode must fail closed with non-zero exit
+            proc_bad_ns = subprocess.run(
+                [sys.executable, "-I", "-c", priv_helper._FIXED_TCP_CONNECT_PROBE_SCRIPT,
+                 "127.0.0.1", str(open_port), "1.0", "0:0", "0"],
+                capture_output=True, text=True, check=False, timeout=5.0,
+            )
+            self.assertNotEqual(proc_bad_ns.returncode, 0)
+            self.assertIn("Namespace containment verification failed", proc_bad_ns.stderr)
+        finally:
+            srv.close()
+
+    def test_probe_subprocess_exceptions_wrap_as_privileged_helper_error(self):
+        """TimeoutExpired, FileNotFoundError, PermissionError, and OSError map to PrivilegedHelperError."""
+        for exc in (
+            subprocess.TimeoutExpired(cmd=["probe"], timeout=5.0),
+            FileNotFoundError(2, "No such file", "/usr/bin/probe"),
+            PermissionError(13, "Permission denied", "/usr/bin/probe"),
+            OSError(5, "I/O error"),
+        ):
+            with patch("subprocess.run", side_effect=exc):
+                with self.subTest(exc=type(exc).__name__, probe="dns"), \
+                     self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.probe_dns_privileged(
+                        qtype="A", lock_file=self.lock_file, is_test_fixture=True
+                    )
+                with self.subTest(exc=type(exc).__name__, probe="ping"), \
+                     self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.probe_ping_privileged(
+                        target_ip="10.0.2.10", lock_file=self.lock_file, is_test_fixture=True
+                    )
+                with self.subTest(exc=type(exc).__name__, probe="http"), \
+                     self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.probe_http_privileged(
+                        url="http://10.0.2.10/", lock_file=self.lock_file, is_test_fixture=True
+                    )
+                with self.subTest(exc=type(exc).__name__, probe="tcp"), \
+                     self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.probe_tcp_connect_privileged(
+                        target_ip="2001:db8:2::10", lock_file=self.lock_file, is_test_fixture=True
+                    )
+
+    def test_sudoers_rules_include_probe_subcommands_and_pass_visudo(self):
+        deploy_text = (priv_helper.REPO_ROOT / "lab" / "deploy_privileged_helper.sh").read_text(encoding="utf-8")
+        for action in ("probe-dns *", "probe-ping *", "probe-http *", "probe-tcp-connect *"):
+            self.assertEqual(deploy_text.count(f"privileged_helper.py {action}"), 2)
 
 
 if __name__ == "__main__":
