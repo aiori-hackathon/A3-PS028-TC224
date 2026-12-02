@@ -5010,6 +5010,417 @@ TIMESTAMP=1794900000
         expected_sha = hashlib.sha256((self.mock_repo / "lab" / "scenarios.yaml").read_bytes()).hexdigest()
         self.assertEqual(sc_entry["sha256"], expected_sha)
 
+    def test_124_verify_dns_lock_audit_accepts_valid_and_rejects_unsafe_states(self):
+        """124. Audit accepts valid 0644 empty lab/.verify_dns.lock and rejects held, symlink, non-regular, hardlinked, unsafe mode/owner."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        # Fresh install must NOT manufacture lab/.verify_dns.lock
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        self.assertFalse(dns_lock.exists())
+
+        # 1. Valid 0644 empty .verify_dns.lock passes dry-run audit (NOT HELD)
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        res_dry = self._run_deploy(["--dry-run"])
+        self.assertEqual(res_dry.returncode, 0, f"Dry-run failed:\n{res_dry.stdout}\n{res_dry.stderr}")
+        self.assertIn("lab/.verify_dns.lock", res_dry.stdout)
+        self.assertIn("NOT HELD", res_dry.stdout)
+
+        # 2. Actively held .verify_dns.lock prevents deployment (both dry-run and live)
+        ready_f = self.temp_dir / "dns_lock_held.ready"
+        done_f = self.temp_dir / "dns_lock_held.done"
+        holder_code = (
+            "import fcntl, os, time\n"
+            "from pathlib import Path\n"
+            f"fd = os.open({str(dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            f"Path({str(ready_f)!r}).write_text('held\\n', encoding='utf-8')\n"
+            f"while not Path({str(done_f)!r}).exists():\n"
+            "    time.sleep(0.02)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        h_proc = subprocess.Popen([sys.executable, "-c", holder_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 5.0
+            while not ready_f.exists():
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for .verify_dns.lock holder")
+                time.sleep(0.02)
+            res_held_dry = self._run_deploy(["--dry-run"])
+            self.assertNotEqual(res_held_dry.returncode, 0)
+            self.assertIn("actively held", res_held_dry.stderr)
+            res_held_live = self._run_deploy()
+            self.assertNotEqual(res_held_live.returncode, 0)
+            self.assertIn("actively held", res_held_live.stderr)
+        finally:
+            done_f.write_text("go\n", encoding="utf-8")
+            h_proc.communicate(timeout=5)
+
+        # 3. Unsafe mode (0664) and unsafe ownership (UID 1000) rejected
+        dns_lock.chmod(0o664)
+        res_mode = self._run_deploy(["--dry-run"])
+        self.assertNotEqual(res_mode.returncode, 0)
+        dns_lock.chmod(0o644)
+
+        owner_env = self.env.copy()
+        owner_env.update({"PS028_TEST_LEGACY_ARTIFACT_UID": "1000", "PS028_TEST_LEGACY_ARTIFACT_GID": "1000"})
+        res_owner = self._run_deploy(["--dry-run"], custom_env=owner_env)
+        self.assertNotEqual(res_owner.returncode, 0)
+
+        # 4. Multiple hardlinks rejected
+        hard_extra = self.temp_dir / "dns_lock_hardlink_extra"
+        os.link(dns_lock, hard_extra)
+        try:
+            res_hard = self._run_deploy(["--dry-run"])
+            self.assertNotEqual(res_hard.returncode, 0)
+            self.assertIn("hardlink", res_hard.stderr.lower())
+        finally:
+            hard_extra.unlink()
+
+        # 5. Symlink rejected
+        dns_lock.unlink()
+        sym_target = self.temp_dir / "sym_target.lock"
+        sym_target.write_bytes(b"")
+        dns_lock.symlink_to(sym_target)
+        res_sym = self._run_deploy(["--dry-run"])
+        self.assertNotEqual(res_sym.returncode, 0)
+        self.assertIn("symlink", res_sym.stderr.lower())
+        dns_lock.unlink()
+
+        # 6. Non-regular file (directory) rejected
+        dns_lock.mkdir()
+        res_dir = self._run_deploy(["--dry-run"])
+        self.assertNotEqual(res_dir.returncode, 0)
+        dns_lock.rmdir()
+
+    def test_125_verify_dns_lock_same_inode_preserved_across_upgrade_and_released_after(self):
+        """125. Transactional upgrade preserves exact .verify_dns.lock inode into staging/target, excludes it from manifest, and releases FD 203."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 scenarios\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        res_v2 = self._run_deploy()
+        self.assertEqual(res_v2.returncode, 0, f"Upgrade failed:\n{res_v2.stdout}\n{res_v2.stderr}")
+        self.assertIn("Preserved legacy lock .verify_dns.lock inode", res_v2.stdout)
+        self.assertIn("HELD BY DEPLOY TRANSACTION", res_v2.stdout)
+
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+        manifest = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        manifest_paths = [e["path"] for e in manifest["files"]]
+        self.assertEqual(len(manifest_paths), 14)
+        self.assertNotIn("lab/.verify_dns.lock", manifest_paths)
+
+        # Verify FD 203 is released after completion (non-blocking flock succeeds in child)
+        probe_code = (
+            "import fcntl, os\n"
+            f"fd = os.open({str(dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        p_res = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True)
+        self.assertEqual(p_res.returncode, 0, p_res.stderr)
+
+    def test_126_verify_dns_lock_inode_preserved_on_rollback_and_released(self):
+        """126. Post-verify failure rollback preserves exact .verify_dns.lock inode and releases FD 203."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 fail post verify\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        fail_env = self.env.copy()
+        fail_env["PS028_TEST_FAIL_POST_VERIFY"] = "1"
+        res_fail = self._run_deploy(custom_env=fail_env)
+        self.assertNotEqual(res_fail.returncode, 0)
+
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+        probe_code = (
+            "import fcntl, os\n"
+            f"fd = os.open({str(dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        p_res = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True)
+        self.assertEqual(p_res.returncode, 0, p_res.stderr)
+
+    def test_127_verify_dns_lock_interrupted_committed_recovery_preserves_inode(self):
+        """127. Interrupted COMMITTED deployment recovery preserves exact .verify_dns.lock inode."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 committed crash\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        crash_env = self.env.copy()
+        crash_env["PS028_TEST_CRASH_POST_COMMITTED"] = "1"
+        res_crash = self._run_deploy(custom_env=crash_env)
+        self.assertEqual(res_crash.returncode, 0, res_crash.stderr)
+
+        # Simulate retry after COMMITTED crash (recovery finalizes prior tx and upgrades cleanly)
+        res_rec = self._run_deploy()
+        self.assertEqual(res_rec.returncode, 0, f"Recovery failed:\n{res_rec.stdout}\n{res_rec.stderr}")
+        self.assertIn("COMMITTED transaction verified and finalized", res_rec.stdout)
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+    def test_128_verify_dns_lock_crash_after_handoff_before_target_rename_recovers_inode(self):
+        """128. Crash at TARGET_BACKUP_PREPARED (target + staging share inode, st_nlink=2) recovers and preserves original inode."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 pre-rename crash\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_KILL_AT"] = "AFTER_BACKUP_PREPARATION"
+        res_kill = self._run_deploy(custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+
+        st_mid = os.lstat(dns_lock)
+        self.assertEqual((st_mid.st_dev, st_mid.st_ino), orig_id)
+        self.assertEqual(st_mid.st_nlink, 2)
+
+        res_rec = self._run_deploy()
+        self.assertEqual(res_rec.returncode, 0, f"Recovery failed:\n{res_rec.stdout}\n{res_rec.stderr}")
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+        probe_code = (
+            "import fcntl, os\n"
+            f"fd = os.open({str(dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        p_res = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True)
+        self.assertEqual(p_res.returncode, 0, p_res.stderr)
+
+    def test_129_verify_dns_lock_crash_after_directory_swap_before_committed_and_rejects_unexplained_link(self):
+        """129. Crash at TARGET_ACTIVATED (target + backup share inode, st_nlink=2) recovers; unexplained extra hardlink is rejected."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 target-activated crash\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_KILL_AT"] = "AFTER_TARGET_ACTIVATION"
+        res_kill = self._run_deploy(custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+
+        st_mid = os.lstat(dns_lock)
+        self.assertEqual((st_mid.st_dev, st_mid.st_ino), orig_id)
+        self.assertEqual(st_mid.st_nlink, 2)
+
+        # Adding an unexplained 3rd hardlink must still be rejected
+        rogue_link = self.temp_dir / "rogue_extra_link"
+        os.link(dns_lock, rogue_link)
+        try:
+            res_rogue = self._run_deploy()
+            self.assertNotEqual(res_rogue.returncode, 0)
+            self.assertIn("hardlink", res_rogue.stderr.lower())
+        finally:
+            rogue_link.unlink()
+
+        res_rec = self._run_deploy()
+        self.assertEqual(res_rec.returncode, 0, f"Recovery failed:\n{res_rec.stdout}\n{res_rec.stderr}")
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+        probe_code = (
+            "import fcntl, os\n"
+            f"fd = os.open({str(dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        p_res = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True)
+        self.assertEqual(p_res.returncode, 0, p_res.stderr)
+
+    def test_130_committed_recovery_backup_lock_held_refuses_without_creating_target_lock(self):
+        """130. COMMITTED fallback acquires FD 203 on backup lock BEFORE creating target hard link; active holder refuses without creating target lock."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 committed backup hold\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        crash_env = self.env.copy()
+        crash_env["PS028_TEST_CRASH_POST_COMMITTED"] = "1"
+        res_crash = self._run_deploy(custom_env=crash_env)
+        self.assertEqual(res_crash.returncode, 0, res_crash.stderr)
+
+        # Simulate older COMMITTED transaction where active target lacks .verify_dns.lock while backup retains it
+        state_file = self.target_dir.parent / f".ps028_tx_state_{self.target_dir.name}"
+        bak_dir = Path([ln.split("=", 1)[1] for ln in state_file.read_text(encoding="utf-8").splitlines() if ln.startswith("BACKUP_DIR=")][0])
+        bak_dns_lock = bak_dir / "lab" / ".verify_dns.lock"
+        self.assertTrue(bak_dns_lock.is_file())
+        dns_lock.unlink()
+        self.assertFalse(dns_lock.exists())
+        self.assertEqual(os.lstat(bak_dns_lock).st_nlink, 1)
+
+        ready_f = self.temp_dir / "bak_dns_held.ready"
+        done_f = self.temp_dir / "bak_dns_held.done"
+        holder_code = (
+            "import fcntl, os, time\n"
+            "from pathlib import Path\n"
+            f"fd = os.open({str(bak_dns_lock)!r}, os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            f"Path({str(ready_f)!r}).write_text('held\\n', encoding='utf-8')\n"
+            f"while not Path({str(done_f)!r}).exists():\n"
+            "    time.sleep(0.02)\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n"
+        )
+        h_proc = subprocess.Popen([sys.executable, "-c", holder_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 5.0
+            while not ready_f.exists():
+                if time.monotonic() > deadline:
+                    self.fail("Timed out waiting for backup .verify_dns.lock holder")
+                time.sleep(0.02)
+
+            res_refused = self._run_deploy()
+            self.assertNotEqual(res_refused.returncode, 0)
+            self.assertIn("actively held", res_refused.stderr)
+            self.assertFalse(dns_lock.exists(), "Target DNS lock must NOT be created while backup lock is held!")
+            st_bak_still = os.lstat(bak_dns_lock)
+            self.assertEqual((st_bak_still.st_dev, st_bak_still.st_ino), orig_id)
+            self.assertIsNone(h_proc.poll())
+        finally:
+            done_f.write_text("release\n", encoding="utf-8")
+            ho, he = h_proc.communicate(timeout=5)
+            self.assertEqual(h_proc.returncode, 0, f"{ho}\n{he}")
+
+        # Now that holder released, recovery acquires FD 203, links target, finalizes COMMITTED, and restores st_nlink == 1
+        res_ok = self._run_deploy()
+        self.assertEqual(res_ok.returncode, 0, f"Recovery failed:\n{res_ok.stdout}\n{res_ok.stderr}")
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
+    def test_131_committed_recovery_rejects_symlink_backup_lab_without_creating_target_lock(self):
+        """131. COMMITTED fallback rejects symlink backup/lab directory without creating target lock or modifying source files."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 symlink bak lab\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        crash_env = self.env.copy()
+        crash_env["PS028_TEST_CRASH_POST_COMMITTED"] = "1"
+        res_crash = self._run_deploy(custom_env=crash_env)
+        self.assertEqual(res_crash.returncode, 0, res_crash.stderr)
+
+        state_file = self.target_dir.parent / f".ps028_tx_state_{self.target_dir.name}"
+        bak_dir = Path([ln.split("=", 1)[1] for ln in state_file.read_text(encoding="utf-8").splitlines() if ln.startswith("BACKUP_DIR=")][0])
+        dns_lock.unlink()
+        decoy_lab = self.temp_dir / "decoy_bak_lab"
+        decoy_lab.mkdir()
+        decoy_lock = decoy_lab / ".verify_dns.lock"
+        decoy_lock.write_bytes(b"")
+        decoy_lock.chmod(0o644)
+        decoy_st_before = os.lstat(decoy_lock)
+
+        shutil.rmtree(bak_dir / "lab")
+        (bak_dir / "lab").symlink_to(decoy_lab)
+
+        res_rej = self._run_deploy()
+        self.assertNotEqual(res_rej.returncode, 0)
+        self.assertIn("symlink", res_rej.stderr.lower())
+        self.assertFalse(dns_lock.exists())
+        decoy_st_after = os.lstat(decoy_lock)
+        self.assertEqual((decoy_st_after.st_dev, decoy_st_after.st_ino), (decoy_st_before.st_dev, decoy_st_before.st_ino))
+        self.assertEqual(decoy_st_after.st_nlink, 1)
+
+    def test_132_verify_dns_lock_crash_after_staging_to_target_rename_before_journal_update(self):
+        """132. Crash right after STAGING_DIR -> TARGET_DIR rename (while journal still says TARGET_BACKED_UP) recovers and preserves inode."""
+        res_v1 = self._run_deploy()
+        self.assertEqual(res_v1.returncode, 0, res_v1.stderr)
+        dns_lock = self.target_dir / "lab" / ".verify_dns.lock"
+        dns_lock.write_bytes(b"")
+        dns_lock.chmod(0o644)
+        st_before = os.lstat(dns_lock)
+        orig_id = (st_before.st_dev, st_before.st_ino)
+
+        (self.mock_repo / "lab" / "scenarios.yaml").write_text("# v2 window crash\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.mock_repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.mock_repo), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        kill_env = self.env.copy()
+        kill_env["PS028_TEST_KILL_AT"] = "AFTER_STAGING_TO_TARGET_RENAME"
+        res_kill = self._run_deploy(custom_env=kill_env)
+        self.assertNotEqual(res_kill.returncode, 0)
+
+        state_file = self.target_dir.parent / f".ps028_tx_state_{self.target_dir.name}"
+        state_lines = state_file.read_text(encoding="utf-8").splitlines()
+        state_val = [ln.split("=", 1)[1] for ln in state_lines if ln.startswith("STATE=")][0]
+        self.assertEqual(state_val, "TARGET_BACKED_UP")
+
+        st_mid = os.lstat(dns_lock)
+        self.assertEqual((st_mid.st_dev, st_mid.st_ino), orig_id)
+        self.assertEqual(st_mid.st_nlink, 2)
+
+        res_rec = self._run_deploy()
+        self.assertEqual(res_rec.returncode, 0, f"Recovery failed:\n{res_rec.stdout}\n{res_rec.stderr}")
+        st_after = os.lstat(dns_lock)
+        self.assertEqual((st_after.st_dev, st_after.st_ino), orig_id)
+        self.assertEqual(st_after.st_nlink, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
