@@ -46,6 +46,7 @@ INSTALLED_PYTHON_PATH = Path("/usr/bin/python3")
 INSTALLED_HELPER_DIR = INSTALLED_HELPER_PATH.parent
 INSTALLED_SCENARIOS_PATH = INSTALLED_HELPER_DIR / "lab" / "scenarios.yaml"
 INSTALLED_DNS_CONFIG_PATH = INSTALLED_HELPER_DIR / "lab" / "dns_config.json"
+CAPTURE_RUNTIME_DIR = Path("/run/ps028")
 
 
 def resolve_helper_layout(
@@ -3246,6 +3247,8 @@ def start_capture_privileged(
         pcap_created_fd = -1
         pcap_fp = None
         log_fp = None
+        pid_file: Optional[Path] = None
+        proc = None
         try:
             try:
                 verify_trusted_parent_directory(pcap_dir_fd, pcap_dir, param_name="output_pcap", expected_uid=target_uid, expected_gid=target_gid, is_test_fixture=is_test_fixture, is_evidence=True)
@@ -3285,9 +3288,6 @@ def start_capture_privileged(
                         pass
                 os.close(pcap_dir_fd)
 
-            pid_file = output_pcap.with_suffix(".pid")
-            validate_operation_path(pid_file, FileOperationType.PID_FILE, "pid_file", allow_symlinks=False, is_test_fixture=is_test_fixture, is_evidence=True)
-            proc = None
             log_name = log_file.name
             if "/" in log_name or "\\" in log_name or log_name in (".", "..") or "\0" in log_name:
                 raise PrivilegedHelperError(f"Security error: invalid log filename '{log_name}'")
@@ -3416,6 +3416,13 @@ def start_capture_privileged(
             # In standard non-batch execution, 'ip netns exec' executes execvp("tcpdump") in-place.
             # Therefore: Popen child PID == ip PID == tcpdump PID.
             capture_pid = proc.pid
+
+            # Set runtime PID path before any subsequent operation that could fail so
+            # _reap_capture_on_startup_failure() can clean it up on post-spawn errors.
+            if is_test_fixture:
+                pid_file = output_pcap.with_suffix(".pid")
+            else:
+                pid_file = CAPTURE_RUNTIME_DIR / f"capture_{capture_pid}.pid"
 
             # Save PID file safely for tracking (single PID format, backward-compatible with legacy parent:child)
             safe_write_pid_file(pid_file, f"{capture_pid}\n", owner_user=target_user, owner_group=target_gid, is_test_fixture=is_test_fixture)
@@ -3752,31 +3759,94 @@ def stop_capture_privileged(
 
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
         pcap_file = Path(pcap_path).resolve() if pcap_path else None
-        pid_candidates = []
-        if pcap_file:
-            pid_candidates.append(Path("/run/ps028") / f"capture_{pcap_file.stem}.pid")
-            pid_candidates.append(pcap_file.with_suffix(".pid"))
-        pid_candidates.append(Path("/run/ps028") / f"capture_{pid}.pid")
-        pid_file = next((c for c in pid_candidates if c.is_file()), None)
+        if is_test_fixture:
+            pid_candidates = [pcap_file.with_suffix(".pid")] if pcap_file else []
+        elif os.geteuid() != 0:
+            pid_candidates = [CAPTURE_RUNTIME_DIR / f"capture_{pid}.pid"]
+            if pcap_file:
+                sidecar = pcap_file.with_suffix(".pid")
+                tmp_root = Path(tempfile.gettempdir()).resolve()
+                if sidecar == tmp_root or tmp_root in sidecar.parents:
+                    pid_candidates.append(sidecar)
+        else:
+            pid_candidates = [CAPTURE_RUNTIME_DIR / f"capture_{pid}.pid"]
+        pid_file = next((c for c in pid_candidates if os.path.lexists(str(c))), None)
 
         # Verify against recorded PID file if present
         recorded_parent_pid = None
         recorded_tcpdump_pid = None
-        if pid_file and pid_file.is_file():
+        if pid_file is not None:
+            pid_file = validate_operation_path(
+                pid_file,
+                FileOperationType.PID_FILE,
+                "pid_file",
+                allow_symlinks=False,
+                is_test_fixture=is_test_fixture,
+            )
+            pid_flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            max_pid_bytes = 64
+            pid_fd = os.open(str(pid_file), pid_flags)
             try:
-                content = pid_file.read_text(encoding="utf-8").strip()
-                if ":" in content:
-                    parts = content.split(":")
-                    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-                        recorded_parent_pid = int(parts[0])
-                        recorded_tcpdump_pid = int(parts[1])
-                elif content.isdigit():
-                    recorded_parent_pid = int(content)
-                    recorded_tcpdump_pid = int(content)
-            except Exception:
-                pass
+                pid_st = os.fstat(pid_fd)
+                if not stat.S_ISREG(pid_st.st_mode):
+                    raise PrivilegedHelperError(
+                        f"Security error: PID file '{pid_file}' is not a regular file"
+                    )
+                if pid_st.st_nlink != 1:
+                    raise PrivilegedHelperError(
+                        f"Security error: PID file '{pid_file}' has invalid hardlink count (st_nlink={pid_st.st_nlink})"
+                    )
+                if pid_st.st_size > max_pid_bytes:
+                    raise run_trial.CaptureShutdownError(
+                        f"PID file '{pid_file}' exceeds maximum allowed size ({pid_st.st_size} > {max_pid_bytes} bytes)"
+                    )
+                chunks: List[bytes] = []
+                total_read = 0
+                while True:
+                    chunk = os.read(pid_fd, (max_pid_bytes + 1) - total_read)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total_read += len(chunk)
+                    if total_read > max_pid_bytes:
+                        raise run_trial.CaptureShutdownError(
+                            f"PID file '{pid_file}' exceeds maximum allowed size (> {max_pid_bytes} bytes)"
+                        )
+                raw_bytes = b"".join(chunks)
+                if pid_st.st_size > 0 and len(raw_bytes) < pid_st.st_size:
+                    raise run_trial.CaptureShutdownError(
+                        f"Truncated read on PID file '{pid_file}': expected {pid_st.st_size} bytes, got {len(raw_bytes)}"
+                    )
+            finally:
+                os.close(pid_fd)
 
-        if recorded_parent_pid is not None:
+            try:
+                content = raw_bytes.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise run_trial.CaptureShutdownError(
+                    f"Malformed non-ASCII PID file '{pid_file}' for capture PID {pid}"
+                ) from exc
+
+            if content.endswith("\n"):
+                content = content[:-1]
+            if not re.fullmatch(r"[1-9][0-9]*(?::[1-9][0-9]*)?", content):
+                raise run_trial.CaptureShutdownError(
+                    f"Malformed PID file content in '{pid_file}' for capture PID {pid}"
+                )
+
+            if ":" in content:
+                p_str, c_str = content.split(":", 1)
+                recorded_parent_pid = int(p_str)
+                recorded_tcpdump_pid = int(c_str)
+            else:
+                recorded_parent_pid = int(content)
+                recorded_tcpdump_pid = int(content)
+
             if pid not in (recorded_parent_pid, recorded_tcpdump_pid):
                 raise run_trial.CaptureShutdownError(
                     f"PID {pid} does not match recorded capture PIDs ({recorded_parent_pid}, {recorded_tcpdump_pid}) for {pcap_file}"

@@ -5928,5 +5928,497 @@ class TestInstalledScenarioConfigLayout(unittest.TestCase):
             spy_val.assert_called_once_with(canonical, is_test_fixture=False)
 
 
+class TestCaptureRuntimePidLifecycle(unittest.TestCase):
+    """Regression tests for production capture runtime PID lifecycle under /run/ps028."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_cap_runtime_pid_"))
+        self.evidence_dir = self.temp_dir / "campaigns" / "camp1" / "trials" / "trial1"
+        self.evidence_dir.mkdir(parents=True)
+        self.runtime_dir = self.temp_dir / "run_ps028"
+        self.runtime_dir.mkdir(parents=True)
+        self.pcap_file = self.evidence_dir / "capture.pcap"
+        self.log_file = self.evidence_dir / "tcpdump.log"
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _allowed_roots_with_runtime(self):
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.PID_FILE] = [self.runtime_dir]
+        return allowed
+
+    @contextlib.contextmanager
+    def _mock_owner(self, username="capture_test_user", uid=1000, gid=1000):
+        mock_ident = MagicMock()
+        mock_ident.username = username
+        mock_ident.uid = uid
+        mock_ident.gid = gid
+        mock_ident.home = str(self.temp_dir)
+        mock_pw = MagicMock()
+        mock_pw.pw_uid = uid
+        mock_pw.pw_gid = gid
+        with patch("lab.identity.resolve_invoking_identity", return_value=mock_ident), \
+             patch("lab.identity.resolve_user_by_name", return_value=mock_ident), \
+             patch("pwd.getpwnam", return_value=mock_pw):
+            yield
+
+    def test_01_production_start_capture_creates_runtime_pid_under_run_ps028_with_actual_pid(self):
+        """Production start_capture_privileged writes /run/ps028/capture_<pid>.pid, never in evidence dir."""
+        self.assertEqual(priv_helper.CAPTURE_RUNTIME_DIR, Path("/run/ps028"))
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_proc.pid = 44555
+
+        def _popen_side(*args, **kwargs):
+            self.log_file.write_text("tcpdump: listening on ps028-cl-rt\n", encoding="utf-8")
+            return mock_proc
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("lab.privileged_helper._chown_file"), \
+             patch("os.fchown"), \
+             patch("subprocess.Popen", side_effect=_popen_side):
+            res = priv_helper.start_capture_privileged(
+                output_pcap=self.pcap_file,
+                log_file=self.log_file,
+                netns="ps028-cl",
+                interface=priv_helper.CLIENT_CAPTURE_INTERFACE,
+                owner_user="capture_test_user",
+                is_test_fixture=False,
+            )
+
+        self.assertEqual(res["status"], "OK")
+        self.assertEqual(res["tcpdump_pid"], 44555)
+        expected_pid_file = self.runtime_dir / "capture_44555.pid"
+        self.assertTrue(expected_pid_file.is_file())
+        self.assertEqual(expected_pid_file.read_text(encoding="utf-8").strip(), "44555")
+        self.assertFalse((self.runtime_dir / "capture_capture.pid").exists())
+        self.assertFalse((self.evidence_dir / "capture.pid").exists())
+
+    def test_02_production_stop_capture_discovers_verifies_and_removes_runtime_pid(self):
+        """Production stop_capture_privileged uses runtime PID file, ignores evidence sidecar, and removes runtime PID."""
+        runtime_pid = self.runtime_dir / "capture_44556.pid"
+        runtime_pid.write_text("44556\n", encoding="utf-8")
+        evidence_sidecar = self.evidence_dir / "capture.pid"
+        evidence_sidecar.write_text("99999\n", encoding="utf-8")
+
+        header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        pkt_hdr = struct.pack("<IIII", 1000, 0, 10, 10)
+        self.pcap_file.write_bytes(header + pkt_hdr + b"1234567890")
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned, \
+             patch("lab.privileged_helper._chown_file"):
+            res = priv_helper.stop_capture_privileged(
+                pid=44556,
+                pcap_path=self.pcap_file,
+                owner_user="capture_test_user",
+                verify_pcap=True,
+                is_test_fixture=False,
+            )
+
+        self.assertEqual(res["status"], "OK")
+        self.assertTrue(res["pcap_valid"])
+        mock_pinned.assert_called_once()
+        self.assertFalse(runtime_pid.exists())
+        self.assertTrue(evidence_sidecar.exists())
+
+    def test_03_production_stop_capture_failed_shutdown_or_invalid_pcap_preserves_runtime_pid(self):
+        """Failed shutdown or invalid PCAP does not remove the runtime PID file."""
+        runtime_pid = self.runtime_dir / "capture_44557.pid"
+        runtime_pid.write_text("44557\n", encoding="utf-8")
+        self.pcap_file.write_bytes(b"not a valid pcap")
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("lab.privileged_helper.stop_capture_process_pinned", side_effect=run_trial.CaptureShutdownError("pinned failed")):
+            with self.assertRaises(run_trial.CaptureShutdownError):
+                priv_helper.stop_capture_privileged(
+                    pid=44557,
+                    pcap_path=self.pcap_file,
+                    owner_user="capture_test_user",
+                    verify_pcap=True,
+                    is_test_fixture=False,
+                )
+        self.assertTrue(runtime_pid.exists())
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("lab.privileged_helper.stop_capture_process_pinned"), \
+             patch("lab.privileged_helper._chown_file"):
+            with self.assertRaises(run_trial.CaptureShutdownError):
+                priv_helper.stop_capture_privileged(
+                    pid=44557,
+                    pcap_path=self.pcap_file,
+                    owner_user="capture_test_user",
+                    verify_pcap=True,
+                    is_test_fixture=False,
+                )
+        self.assertTrue(runtime_pid.exists())
+
+    def test_04_production_startup_failure_after_spawn_cleans_runtime_pid_and_partial_pcap(self):
+        """Post-spawn failure terminates/reaps capture process and cleans runtime PID file and partial PCAP."""
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_proc.pid = 44558
+        mock_proc.wait.return_value = 0
+
+        def _popen_side(*args, **kwargs):
+            self.log_file.write_text("tcpdump: listening on ps028-cl-rt\n", encoding="utf-8")
+            return mock_proc
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.fchown"), \
+             patch("lab.privileged_helper._chown_file", side_effect=RuntimeError("post-pid-write failure")), \
+             patch("subprocess.Popen", side_effect=_popen_side), \
+             patch("os.kill"):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.start_capture_privileged(
+                    output_pcap=self.pcap_file,
+                    log_file=self.log_file,
+                    netns="ps028-cl",
+                    interface=priv_helper.CLIENT_CAPTURE_INTERFACE,
+                    owner_user="capture_test_user",
+                    is_test_fixture=False,
+                )
+            self.assertIn("Capture startup failed", str(ctx.exception))
+            mock_proc.wait.assert_called()
+
+        self.assertFalse((self.runtime_dir / "capture_44558.pid").exists())
+        self.assertFalse(self.pcap_file.exists())
+
+    def test_05_production_startup_early_timeout_initializes_pid_file_none_and_cleans_pcap(self):
+        """Readiness timeout before PID creation cleans partial PCAP and leaves no PID files."""
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_proc.pid = 44559
+        mock_proc.wait.return_value = 0
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
+             patch("os.fchown"), \
+             patch("subprocess.Popen", return_value=mock_proc), \
+             patch("os.kill"):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.start_capture_privileged(
+                    output_pcap=self.pcap_file,
+                    log_file=self.log_file,
+                    netns="ps028-cl",
+                    interface=priv_helper.CLIENT_CAPTURE_INTERFACE,
+                    owner_user="capture_test_user",
+                    readiness_timeout=0.1,
+                    is_test_fixture=False,
+                )
+            self.assertIn("timed out waiting for readiness", str(ctx.exception))
+            mock_proc.wait.assert_called()
+
+        self.assertFalse((self.runtime_dir / "capture_44559.pid").exists())
+        self.assertFalse((self.evidence_dir / "capture.pid").exists())
+        self.assertFalse(self.pcap_file.exists())
+
+    def test_06_stop_capture_rejects_symlink_hardlink_special_file_and_evidence_pid_path(self):
+        """Symlink, hardlink, non-regular runtime PID files and external PID paths remain rejected."""
+        target = self.runtime_dir / "target.pid"
+        target.write_text("44560\n", encoding="utf-8")
+
+        sym_pid = self.runtime_dir / "capture_44560.pid"
+        sym_pid.symlink_to(target)
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.stop_capture_privileged(pid=44560, pcap_path=self.pcap_file, is_test_fixture=False)
+            self.assertIn("symlink", str(ctx.exception).lower())
+
+        hard_src = self.runtime_dir / "hard_src.pid"
+        hard_src.write_text("44561\n", encoding="utf-8")
+        hard_pid = self.runtime_dir / "capture_44561.pid"
+        os.link(hard_src, hard_pid)
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.stop_capture_privileged(pid=44561, pcap_path=self.pcap_file, is_test_fixture=False)
+            self.assertIn("hardlink", str(ctx.exception).lower())
+
+        dir_pid = self.runtime_dir / "capture_44562.pid"
+        dir_pid.mkdir()
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.stop_capture_privileged(pid=44562, pcap_path=self.pcap_file, is_test_fixture=False)
+            self.assertIn("not a regular file", str(ctx.exception).lower())
+
+        with patch("os.geteuid", return_value=0):
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.validate_operation_path(
+                    self.evidence_dir / "capture.pid",
+                    priv_helper.FileOperationType.PID_FILE,
+                    "pid_file",
+                    is_test_fixture=False,
+                )
+
+    def test_07_test_fixture_isolation_never_touches_live_run_ps028(self):
+        """Test-fixture start/stop uses evidence-adjacent fixture PID path and never touches /run/ps028."""
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_proc.pid = 44563
+
+        def _popen_side(*args, **kwargs):
+            self.log_file.write_text("tcpdump: listening on any\n", encoding="utf-8")
+            return mock_proc
+
+        nonexistent_runtime = self.temp_dir / "nonexistent_run_ps028"
+        with self._mock_owner(), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", nonexistent_runtime), \
+             patch("subprocess.Popen", side_effect=_popen_side):
+            res = priv_helper.start_capture_privileged(
+                output_pcap=self.pcap_file,
+                log_file=self.log_file,
+                netns="ps028-cl",
+                owner_user="capture_test_user",
+                is_test_fixture=True,
+            )
+
+        self.assertEqual(res["status"], "OK")
+        self.assertFalse(nonexistent_runtime.exists())
+        self.assertTrue(self.pcap_file.with_suffix(".pid").is_file())
+
+    def test_08_test_fixture_shutdown_ignores_and_preserves_runtime_pid(self):
+        """Test-fixture stop_capture_privileged never probes or removes runtime PID even on PID collision."""
+        fixture_pid = self.pcap_file.with_suffix(".pid")
+        fixture_pid.write_text("44564\n", encoding="utf-8")
+        runtime_pid = self.runtime_dir / "capture_44564.pid"
+        runtime_pid.write_text("44564\n", encoding="utf-8")
+
+        header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        pkt_hdr = struct.pack("<IIII", 1000, 0, 10, 10)
+        self.pcap_file.write_bytes(header + pkt_hdr + b"1234567890")
+
+        with self._mock_owner(), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned, \
+             patch("lab.privileged_helper._chown_file"), \
+             patch("os.path.lexists", wraps=os.path.lexists) as spy_lexists:
+            res = priv_helper.stop_capture_privileged(
+                pid=44564,
+                pcap_path=self.pcap_file,
+                owner_user="capture_test_user",
+                verify_pcap=True,
+                is_test_fixture=True,
+            )
+
+        self.assertEqual(res["status"], "OK")
+        self.assertTrue(res["pcap_valid"])
+        mock_pinned.assert_called_once()
+        self.assertFalse(fixture_pid.exists())
+        self.assertTrue(runtime_pid.is_file())
+        self.assertEqual(runtime_pid.read_text(encoding="utf-8"), "44564\n")
+        probed_paths = [call.args[0] for call in spy_lexists.call_args_list]
+        self.assertNotIn(str(runtime_pid), probed_paths)
+        self.assertIn(str(fixture_pid), probed_paths)
+
+    def test_09_stop_capture_rejects_zero_nlink_and_hardlinks(self):
+        """stop_capture_privileged rejects st_nlink == 0 as well as st_nlink > 1."""
+        runtime_pid = self.runtime_dir / "capture_44565.pid"
+        runtime_pid.write_text("44565\n", encoding="utf-8")
+        zero_link_stat = os.stat_result((stat.S_IFREG | 0o644, 123, 1, 0, 0, 0, 6, 0, 0, 0))
+        real_open = os.open
+        real_fstat = os.fstat
+        real_close = os.close
+
+        def _fake_open(path, flags, *args, **kwargs):
+            if os.path.abspath(str(path)) == str(runtime_pid.resolve()):
+                return 9099
+            return real_open(path, flags, *args, **kwargs)
+
+        def _fake_fstat(fd):
+            if fd == 9099:
+                return zero_link_stat
+            return real_fstat(fd)
+
+        def _fake_close(fd):
+            if fd == 9099:
+                return None
+            return real_close(fd)
+
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+             patch("os.open", side_effect=_fake_open), \
+             patch("os.fstat", side_effect=_fake_fstat), \
+             patch("os.close", side_effect=_fake_close):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.stop_capture_privileged(pid=44565, pcap_path=self.pcap_file, is_test_fixture=False)
+            self.assertIn("st_nlink=0", str(ctx.exception))
+        self.assertTrue(runtime_pid.exists())
+
+    def test_10_stop_capture_strict_pid_content_parsing_rejections(self):
+        """Rejects extra colon fields, oversized content, embedded/trailing whitespace, trailing payload, and zero PIDs."""
+        malformed_cases = [
+            "44566:44566:999\n",
+            "4" * 100 + "\n",
+            "44566\nHIDDEN_PAYLOAD\n",
+            "44566 \n",
+            " 44566\n",
+            "44566\r\n",
+            "44566\n\n",
+            "0\n",
+            "0:44566\n",
+            "-44566\n",
+            "044566\n",
+            "",
+        ]
+        runtime_pid = self.runtime_dir / "capture_44566.pid"
+        for payload in malformed_cases:
+            with self.subTest(payload=payload):
+                runtime_pid.write_text(payload, encoding="utf-8")
+                with patch("os.geteuid", return_value=0), \
+                     patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+                     patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+                     patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned:
+                    with self.assertRaises(run_trial.CaptureShutdownError):
+                        priv_helper.stop_capture_privileged(pid=44566, pcap_path=self.pcap_file, is_test_fixture=False)
+                    mock_pinned.assert_not_called()
+                self.assertTrue(runtime_pid.exists())
+
+    def test_11_stop_capture_accepts_valid_single_and_legacy_parent_child_pid_formats(self):
+        """Accepts single PID (with or without final newline) and legacy parent:child format."""
+        header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        pkt_hdr = struct.pack("<IIII", 1000, 0, 10, 10)
+        self.pcap_file.write_bytes(header + pkt_hdr + b"1234567890")
+
+        for pid_val, payload, expected_pids in [
+            (44567, "44567", [44567]),
+            (44568, "44568\n", [44568]),
+            (44569, "44569:44570\n", [44570, 44569]),
+        ]:
+            with self.subTest(pid_val=pid_val, payload=payload):
+                runtime_pid = self.runtime_dir / f"capture_{pid_val}.pid"
+                runtime_pid.write_text(payload, encoding="utf-8")
+                with self._mock_owner(), \
+                     patch("os.geteuid", return_value=0), \
+                     patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+                     patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
+                     patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned, \
+                     patch("lab.privileged_helper._chown_file"):
+                    res = priv_helper.stop_capture_privileged(
+                        pid=pid_val,
+                        pcap_path=self.pcap_file,
+                        owner_user="capture_test_user",
+                        verify_pcap=True,
+                        is_test_fixture=False,
+                    )
+                self.assertEqual(res["status"], "OK")
+                self.assertEqual([c.kwargs["pid"] for c in mock_pinned.call_args_list], expected_pids)
+                self.assertFalse(runtime_pid.exists())
+
+    def test_12_non_root_non_fixture_candidate_behavior(self):
+        """Non-root non-fixture prefers runtime PID, allows /tmp sidecar fallback, and ignores non-/tmp sidecars."""
+        header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        pkt_hdr = struct.pack("<IIII", 1000, 0, 10, 10)
+        self.pcap_file.write_bytes(header + pkt_hdr + b"1234567890")
+
+        # 1. Runtime PID present -> preferred over /tmp sidecar
+        rt_pid = self.runtime_dir / "capture_44571.pid"
+        rt_pid.write_text("44571\n", encoding="utf-8")
+        tmp_sidecar = self.pcap_file.with_suffix(".pid")
+        tmp_sidecar.write_text("99999\n", encoding="utf-8")
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=1000), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned, \
+             patch("lab.privileged_helper._chown_file"):
+            res = priv_helper.stop_capture_privileged(
+                pid=44571,
+                pcap_path=self.pcap_file,
+                owner_user="capture_test_user",
+                verify_pcap=True,
+                is_test_fixture=False,
+            )
+        self.assertEqual(res["status"], "OK")
+        mock_pinned.assert_called_once()
+        self.assertFalse(rt_pid.exists())
+        self.assertTrue(tmp_sidecar.exists())
+        tmp_sidecar.unlink()
+
+        # 2. Non-/tmp sidecar is NOT probed in non-root non-fixture mode
+        non_tmp_dir = Path("/var/tmp/ps028_non_tmp_probe_check")
+        non_tmp_pcap = non_tmp_dir / "cap.pcap"
+        non_tmp_sidecar = non_tmp_pcap.with_suffix(".pid")
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=1000), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch("lab.privileged_helper.validate_operation_path", return_value=non_tmp_pcap), \
+             patch("lab.privileged_helper.stop_capture_process_pinned"), \
+             patch("os.path.lexists", return_value=False) as spy_lexists:
+            priv_helper.stop_capture_privileged(
+                pid=44572,
+                pcap_path=non_tmp_pcap,
+                owner_user="capture_test_user",
+                verify_pcap=False,
+                is_test_fixture=False,
+            )
+        probed = [c.args[0] for c in spy_lexists.call_args_list]
+        self.assertEqual(probed, [str(self.runtime_dir / "capture_44572.pid")])
+        self.assertNotIn(str(non_tmp_sidecar), probed)
+
+    def test_13_non_root_non_fixture_uses_tempdir_sidecar_fallback_when_runtime_pid_missing(self):
+        """Non-root non-fixture uses tempdir PID sidecar when runtime PID is absent, using real validate_operation_path."""
+        header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+        pkt_hdr = struct.pack("<IIII", 1000, 0, 10, 10)
+        self.pcap_file.write_bytes(header + pkt_hdr + b"1234567890")
+
+        pid_val = 44573
+        runtime_pid = self.runtime_dir / f"capture_{pid_val}.pid"
+        self.assertFalse(runtime_pid.exists())
+        sidecar_pid = self.pcap_file.with_suffix(".pid")
+        sidecar_pid.write_text(f"{pid_val}\n", encoding="utf-8")
+
+        with self._mock_owner(), \
+             patch("os.geteuid", return_value=1000), \
+             patch.object(priv_helper, "CAPTURE_RUNTIME_DIR", self.runtime_dir), \
+             patch("lab.privileged_helper.stop_capture_process_pinned") as mock_pinned, \
+             patch("lab.privileged_helper._chown_file"), \
+             patch("os.path.lexists", wraps=os.path.lexists) as spy_lexists:
+            res = priv_helper.stop_capture_privileged(
+                pid=pid_val,
+                pcap_path=self.pcap_file,
+                owner_user="capture_test_user",
+                verify_pcap=True,
+                is_test_fixture=False,
+            )
+
+        self.assertEqual(res["status"], "OK")
+        self.assertTrue(res["pcap_valid"])
+        self.assertEqual(res["packet_count"], 1)
+        mock_pinned.assert_called_once()
+        self.assertEqual(mock_pinned.call_args.kwargs["pid"], pid_val)
+        self.assertFalse(sidecar_pid.exists())
+        self.assertFalse(runtime_pid.exists())
+        probed = [c.args[0] for c in spy_lexists.call_args_list]
+        self.assertEqual(probed, [str(runtime_pid), str(sidecar_pid)])
+
+
 if __name__ == "__main__":
     unittest.main()
