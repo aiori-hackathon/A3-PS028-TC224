@@ -523,10 +523,11 @@ acquire_legacy_lock_before_recovery() {
         return 0
     fi
 
-    local sf_state="" sf_bak=""
+    local sf_state="" sf_bak="" sf_staging=""
     if [[ -f "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
         sf_state="$(grep '^STATE=' "${STATE_FILE}" | cut -d= -f2 || true)"
         sf_bak="$(grep '^BACKUP_DIR=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_staging="$(grep '^STAGING_DIR=' "${STATE_FILE}" | cut -d= -f2 || true)"
     fi
 
     local existing_inst_dir=""
@@ -891,9 +892,332 @@ if sf_file and os.path.abspath(sf_file) == os.path.abspath(lp) and sf_dev.isdigi
     echo "[INFO] Acquired exclusive hold on external lab lock (FD 202) prior to recovery/deployment."
 }
 
-# Strict lock acquisition order across recovery & deployment: FD 200 -> FD 201 -> FD 202
+acquire_verify_dns_lock_before_recovery() {
+    if [[ "${DRY_RUN}" -ne 0 || "${VERIFY_DNS_LOCK_HELD:-0}" -eq 1 ]]; then
+        return 0
+    fi
+
+    local sf_state="" sf_bak="" sf_staging=""
+    if [[ -f "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
+        sf_state="$(grep '^STATE=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_bak="$(grep '^BACKUP_DIR=' "${STATE_FILE}" | cut -d= -f2 || true)"
+        sf_staging="$(grep '^STAGING_DIR=' "${STATE_FILE}" | cut -d= -f2 || true)"
+    fi
+
+    local existing_inst_dir=""
+    if [[ "${sf_state}" == "COMMITTED" ]]; then
+        if [[ -n "${sf_bak}" && "$(dirname "${sf_bak}")" == "${TARGET_PARENT}" && "$(basename "${sf_bak}")" == .ps028_backup_* ]]; then
+            if [[ -L "${sf_bak}" ]]; then
+                echo "[ERROR] COMMITTED backup directory is a symlink: ${sf_bak}. Refusing COMMITTED recovery." >&2
+                exit 1
+            fi
+            if [[ -e "${sf_bak}" && ! -d "${sf_bak}" ]]; then
+                echo "[ERROR] COMMITTED backup path is not a directory: ${sf_bak}. Refusing COMMITTED recovery." >&2
+                exit 1
+            fi
+            if [[ -d "${sf_bak}" ]]; then
+                if [[ -L "${sf_bak}/lab" ]]; then
+                    echo "[ERROR] COMMITTED backup lab directory is a symlink: ${sf_bak}/lab. Refusing COMMITTED recovery." >&2
+                    exit 1
+                fi
+                if [[ -e "${sf_bak}/lab" && ! -d "${sf_bak}/lab" ]]; then
+                    echo "[ERROR] COMMITTED backup lab path is not a directory: ${sf_bak}/lab. Refusing COMMITTED recovery." >&2
+                    exit 1
+                fi
+            fi
+        fi
+
+        if [[ -d "${TARGET_DIR}/lab" && ! -L "${TARGET_DIR}" && ! -L "${TARGET_DIR}/lab" ]]; then
+            local t_lock="${TARGET_DIR}/lab/.verify_dns.lock"
+            local b_lock=""
+            if [[ -n "${sf_bak}" && ! -L "${sf_bak}" && -d "${sf_bak}" && ! -L "${sf_bak}/lab" && -d "${sf_bak}/lab" && "$(dirname "${sf_bak}")" == "${TARGET_PARENT}" && "$(basename "${sf_bak}")" == .ps028_backup_* ]]; then
+                b_lock="${sf_bak}/lab/.verify_dns.lock"
+            fi
+            if [[ -L "${t_lock}" ]]; then
+                echo "[ERROR] Active target verify_dns lock is a symlink: ${t_lock}. Refusing COMMITTED recovery." >&2
+                exit 1
+            fi
+            if [[ -e "${t_lock}" ]]; then
+                existing_inst_dir="${TARGET_DIR}"
+            elif [[ -n "${b_lock}" && ( -e "${b_lock}" || -L "${b_lock}" ) ]]; then
+                if [[ -L "${b_lock}" || ! -f "${b_lock}" ]]; then
+                    echo "[ERROR] Legacy runtime artifact is a symlink or non-regular file: ${b_lock}" >&2
+                    exit 1
+                fi
+
+                # 1. Open and validate the actual backup lock BEFORE acquiring flock or creating target hard link
+                exec 203<"${b_lock}"
+                python3 -B -c '
+import os, pwd, stat, sys
+from pathlib import Path
+
+src_p = Path(sys.argv[1])
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+cloexec = getattr(os, "O_CLOEXEC", 0)
+
+bak_dir = src_p.parent.parent
+bak_lab = src_p.parent
+for label, dp in (("backup_dir", bak_dir), ("backup_lab", bak_lab)):
+    if os.path.islink(str(dp)):
+        sys.stderr.write(f"[ERROR] COMMITTED {label} is a symlink: {dp}\n")
+        sys.exit(1)
+    st_d = os.lstat(str(dp))
+    if not stat.S_ISDIR(st_d.st_mode):
+        sys.stderr.write(f"[ERROR] COMMITTED {label} is not a directory: {dp}\n")
+        sys.exit(1)
+
+if os.path.islink(str(src_p)):
+    sys.stderr.write(f"[ERROR] Backup verify_dns lock is a symlink: {src_p}\n")
+    sys.exit(1)
+
+st203 = os.fstat(203)
+if not stat.S_ISREG(st203.st_mode):
+    sys.stderr.write(f"[ERROR] Backup verify_dns lock is not a regular file: {src_p}\n")
+    sys.exit(1)
+if st203.st_nlink != 1:
+    sys.stderr.write(f"[ERROR] Backup verify_dns lock unexpected hardlink count (st_nlink={st203.st_nlink}): {src_p}\n")
+    sys.exit(1)
+try:
+    fd_nf = os.open(str(src_p), os.O_RDONLY | nofollow | cloexec)
+    try:
+        st_nf = os.fstat(fd_nf)
+    finally:
+        os.close(fd_nf)
+    if (st203.st_dev, st203.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write("[ERROR] Backup verify_dns lock inode mismatch (symlink race detected).\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Backup verify_dns lock O_NOFOLLOW verification failed: {exc}\n")
+    sys.exit(1)
+if (st203.st_mode & 0o022) or (st203.st_mode & 0o7000) or (st203.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Backup verify_dns lock unsafe mode: {oct(st203.st_mode & 0o7777)}\n")
+    sys.exit(1)
+chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+    u = st203.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+    g = st203.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+    allowed = {(0, 0)}
+    try:
+        sv = pwd.getpwnam("ps028-sv")
+        allowed.add((sv.pw_uid, sv.pw_gid))
+    except Exception:
+        pass
+    if (u, g) not in allowed:
+        sys.stderr.write(f"[ERROR] Backup verify_dns lock unexpected ownership UID={u}, GID={g}\n")
+        sys.exit(1)
+' "${b_lock}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+
+                # 2. Acquire exclusive flock on FD 203 BEFORE creating the target hard link
+                if ! flock -n 203; then
+                    echo "[ERROR] Legacy DNS lock lab/.verify_dns.lock is actively held by a running process. Refusing deployment." >&2
+                    { exec 203>&-; } 2>/dev/null || true
+                    exit 1
+                fi
+                VERIFY_DNS_LOCK_HELD=1
+                echo "[INFO] Acquired exclusive hold on backup legacy DNS lock (FD 203) prior to COMMITTED handoff."
+
+                # 3. Create no-clobber hard link from backup to active target and verify FD 203 inode identity
+                python3 -B -c '
+import errno, os, stat, sys
+from pathlib import Path
+src_p, dst_p = Path(sys.argv[1]), Path(sys.argv[2])
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+if os.path.islink(str(dst_p.parent.parent)) or os.path.islink(str(dst_p.parent)):
+    sys.stderr.write("[ERROR] COMMITTED target directory is a symlink.\n")
+    sys.exit(1)
+st203 = os.fstat(203)
+st_s = os.lstat(str(src_p))
+if (st_s.st_dev, st_s.st_ino) != (st203.st_dev, st203.st_ino):
+    sys.stderr.write("[ERROR] Backup verify_dns lock changed before link creation.\n")
+    sys.exit(1)
+st_d = os.lstat(str(dst_p.parent))
+if not stat.S_ISDIR(st_d.st_mode) or st203.st_dev != st_d.st_dev:
+    sys.stderr.write("[ERROR] COMMITTED verify_dns lock handoff cross-device or invalid target dir.\n")
+    sys.exit(1)
+if os.path.lexists(str(dst_p)):
+    sys.stderr.write(f"[ERROR] Unexpected file at {dst_p} during COMMITTED verify_dns lock handoff.\n")
+    sys.exit(1)
+os.link(str(src_p), str(dst_p))
+st_post = os.lstat(str(dst_p))
+if (
+    stat.S_ISLNK(st_post.st_mode)
+    or not stat.S_ISREG(st_post.st_mode)
+    or (st_post.st_dev, st_post.st_ino) != (st203.st_dev, st203.st_ino)
+    or st_post.st_nlink != 2
+):
+    sys.stderr.write("[ERROR] COMMITTED verify_dns lock handoff inode verification failed.\n")
+    sys.exit(1)
+dfd = os.open(str(dst_p.parent), os.O_RDONLY | nofollow)
+try:
+    os.fsync(dfd)
+except OSError as exc:
+    if exc.errno != errno.EINVAL:
+        raise
+finally:
+    os.close(dfd)
+' "${b_lock}" "${t_lock}"
+                return 0
+            fi
+        fi
+    elif [[ -e "${TARGET_DIR}" ]]; then
+        if [[ -L "${TARGET_DIR}" || ! -d "${TARGET_DIR}" ]]; then
+            return 0
+        fi
+        existing_inst_dir="${TARGET_DIR}"
+    elif [[ -n "${sf_bak}" && ! -L "${sf_bak}" && -d "${sf_bak}" ]]; then
+        if [[ "$(dirname "${sf_bak}")" == "${TARGET_PARENT}" && "$(basename "${sf_bak}")" == .ps028_backup_* ]]; then
+            existing_inst_dir="${sf_bak}"
+        fi
+    fi
+
+    if [[ -z "${existing_inst_dir}" ]]; then
+        return 0
+    fi
+
+    local dns_lab_dir="${existing_inst_dir}/lab"
+    if [[ -L "${dns_lab_dir}" ]]; then
+        echo "[ERROR] Legacy directory is a symlink: ${dns_lab_dir}. Refusing deployment." >&2
+        exit 1
+    fi
+    if [[ ! -e "${dns_lab_dir}" ]]; then
+        return 0
+    fi
+    if [[ ! -d "${dns_lab_dir}" ]]; then
+        echo "[ERROR] Legacy path is not a directory: ${dns_lab_dir}. Refusing deployment." >&2
+        exit 1
+    fi
+
+    local dns_lock_p="${dns_lab_dir}/.verify_dns.lock"
+    if [[ ! -e "${dns_lock_p}" && ! -L "${dns_lock_p}" ]]; then
+        return 0
+    fi
+    if [[ -L "${dns_lock_p}" || ! -f "${dns_lock_p}" ]]; then
+        echo "[ERROR] Legacy runtime artifact is a symlink or non-regular file: lab/.verify_dns.lock" >&2
+        exit 1
+    fi
+
+    exec 203<"${dns_lock_p}"
+    python3 -B -c '
+import os, pwd, stat, sys
+lock_p = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+sf_state = sys.argv[4]
+sf_bak = sys.argv[5]
+sf_staging = sys.argv[6]
+target_parent = sys.argv[7]
+st203 = os.fstat(203)
+if not stat.S_ISREG(st203.st_mode):
+    sys.stderr.write("[ERROR] Legacy runtime artifact lab/.verify_dns.lock is not a regular file.\n")
+    sys.exit(1)
+expected_nlink = 1
+if st203.st_nlink == 2:
+    counterpart_dir = None
+    if sf_state in ("STAGING_COMPLETED", "TARGET_BACKUP_PREPARED"):
+        if (
+            sf_staging
+            and not os.path.islink(sf_staging)
+            and os.path.isdir(sf_staging)
+            and os.path.dirname(sf_staging) == target_parent
+            and os.path.basename(sf_staging).startswith(".ps028_staging_")
+        ):
+            counterpart_dir = sf_staging
+    elif sf_state == "TARGET_BACKED_UP":
+        # Before staging->target rename: existing_inst_dir is BACKUP_DIR, counterpart is STAGING_DIR.
+        # After staging->target rename (crash before set_tx_state TARGET_ACTIVATED): existing_inst_dir is target_dir, counterpart is BACKUP_DIR.
+        inst_abs = os.path.dirname(os.path.dirname(os.path.abspath(lock_p)))
+        if sf_bak and inst_abs == os.path.abspath(sf_bak):
+            if (
+                sf_staging
+                and not os.path.islink(sf_staging)
+                and os.path.isdir(sf_staging)
+                and os.path.dirname(sf_staging) == target_parent
+                and os.path.basename(sf_staging).startswith(".ps028_staging_")
+            ):
+                counterpart_dir = sf_staging
+        else:
+            if (
+                sf_bak
+                and not os.path.islink(sf_bak)
+                and os.path.isdir(sf_bak)
+                and os.path.dirname(sf_bak) == target_parent
+                and os.path.basename(sf_bak).startswith(".ps028_backup_")
+            ):
+                counterpart_dir = sf_bak
+    elif sf_state in ("TARGET_ACTIVATED", "SUDOERS_ACTIVATED", "POST_VERIFY_SUCCESS", "COMMITTED"):
+        if (
+            sf_bak
+            and not os.path.islink(sf_bak)
+            and os.path.isdir(sf_bak)
+            and os.path.dirname(sf_bak) == target_parent
+            and os.path.basename(sf_bak).startswith(".ps028_backup_")
+        ):
+            counterpart_dir = sf_bak
+    if counterpart_dir:
+        c_lab = os.path.join(counterpart_dir, "lab")
+        c_lock = os.path.join(c_lab, ".verify_dns.lock")
+        if (
+            not os.path.islink(c_lab)
+            and os.path.isdir(c_lab)
+            and os.path.lexists(c_lock)
+            and not os.path.islink(c_lock)
+        ):
+            st_c = os.lstat(c_lock)
+            if stat.S_ISREG(st_c.st_mode) and (st_c.st_dev, st_c.st_ino) == (st203.st_dev, st203.st_ino):
+                expected_nlink = 2
+if st203.st_nlink != expected_nlink:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock has invalid hardlink count (st_nlink={st203.st_nlink}).\n")
+    sys.exit(1)
+try:
+    fd_nf = os.open(lock_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    st_nf = os.fstat(fd_nf)
+    os.close(fd_nf)
+    if (st203.st_dev, st203.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write("[ERROR] Legacy DNS lock inode mismatch (symlink race detected).\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Legacy DNS lock O_NOFOLLOW verification failed: {exc}\n")
+    sys.exit(1)
+if st203.st_mode & 0o022:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock is group- or world-writable: {oct(st203.st_mode & 0o777)}\n")
+    sys.exit(1)
+if st203.st_mode & 0o7000:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock has special bits set: {oct(st203.st_mode)}\n")
+    sys.exit(1)
+if (st203.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock unsafe mode: {oct(st203.st_mode & 0o777)}\n")
+    sys.exit(1)
+chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+    u = st203.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+    g = st203.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+    allowed = {(0, 0)}
+    try:
+        sv_pw = pwd.getpwnam("ps028-sv")
+        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+    except Exception:
+        pass
+    if (u, g) not in allowed:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock unexpected ownership UID={u}, GID={g}\n")
+        sys.exit(1)
+' "${dns_lock_p}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}" "${sf_state}" "${sf_bak}" "${sf_staging}" "${TARGET_PARENT}"
+
+    if ! flock -n 203; then
+        echo "[ERROR] Legacy DNS lock lab/.verify_dns.lock is actively held by a running process. Refusing deployment." >&2
+        exit 1
+    fi
+    VERIFY_DNS_LOCK_HELD=1
+    echo "[INFO] Acquired exclusive hold on legacy DNS lock (FD 203) prior to recovery/deployment."
+}
+
+# Strict lock acquisition order across recovery & deployment: FD 200 -> FD 201 -> FD 202 -> FD 203
 acquire_legacy_lock_before_recovery
 acquire_external_lock_before_recovery
+acquire_verify_dns_lock_before_recovery
 
 # ------------------------------------------------------------------------------
 # Incomplete Prior Transaction Detection & Recovery (Sections C & D)
@@ -1190,7 +1514,7 @@ def verify_manifest(dir_path):
                 except Exception as exc:
                     return False, f"Bytecode cache file {rel_file} invalid code object: {exc}"
                 continue
-            if rel_file == "lab/.lab.lock":
+            if rel_file in ("lab/.lab.lock", "lab/.verify_dns.lock"):
                 if not is_test:
                     allowed_lock_owners = {(0, 0)}
                     try:
@@ -1277,51 +1601,52 @@ if state == "COMMITTED":
             sys.exit(1)
 
     if j_backup and j_backup.is_dir() and not j_backup.is_symlink():
-        bak_lock = j_backup / "lab" / ".lab.lock"
-        tgt_lock = target_dir / "lab" / ".lab.lock"
-        if os.path.lexists(str(bak_lock)):
-            if os.path.islink(str(bak_lock)):
-                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is a symlink: {bak_lock}\n")
-                sys.exit(1)
-            st_bak_l = os.lstat(str(bak_lock))
-            if not stat.S_ISREG(st_bak_l.st_mode):
-                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is not regular: {bak_lock}\n")
-                sys.exit(1)
-            if (st_bak_l.st_mode & 0o022) or (st_bak_l.st_mode & 0o7000) or (st_bak_l.st_mode & 0o777) not in (0o644, 0o640, 0o600):
-                sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unsafe mode: {oct(st_bak_l.st_mode & 0o7777)}\n")
-                sys.exit(1)
-            if not is_test:
-                import pwd as _pwd
-                allowed_owners = {(0, 0)}
-                try:
-                    _sv = _pwd.getpwnam("ps028-sv")
-                    allowed_owners.add((_sv.pw_uid, _sv.pw_gid))
-                except Exception:
-                    pass
-                if (st_bak_l.st_uid, st_bak_l.st_gid) not in allowed_owners:
-                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unexpected owner UID={st_bak_l.st_uid}, GID={st_bak_l.st_gid}\n")
+        for lock_name in (".lab.lock", ".verify_dns.lock"):
+            bak_lock = j_backup / "lab" / lock_name
+            tgt_lock = target_dir / "lab" / lock_name
+            if os.path.lexists(str(bak_lock)):
+                if os.path.islink(str(bak_lock)):
+                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is a symlink: {bak_lock}\n")
                     sys.exit(1)
-            if os.path.lexists(str(tgt_lock)):
-                if os.path.islink(str(tgt_lock)):
-                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: active legacy lock is a symlink: {tgt_lock}\n")
+                st_bak_l = os.lstat(str(bak_lock))
+                if not stat.S_ISREG(st_bak_l.st_mode):
+                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock is not regular: {bak_lock}\n")
                     sys.exit(1)
-                st_tgt_l = os.lstat(str(tgt_lock))
-                if not stat.S_ISREG(st_tgt_l.st_mode) or (st_tgt_l.st_dev, st_tgt_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
-                    sys.stderr.write(
-                        f"[ERROR] COMMITTED recovery failed: active legacy lock {tgt_lock} inode "
-                        f"({st_tgt_l.st_dev}:{st_tgt_l.st_ino}) != backup lock {bak_lock} ({st_bak_l.st_dev}:{st_bak_l.st_ino})\n"
-                    )
+                if (st_bak_l.st_mode & 0o022) or (st_bak_l.st_mode & 0o7000) or (st_bak_l.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+                    sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unsafe mode: {oct(st_bak_l.st_mode & 0o7777)}\n")
                     sys.exit(1)
-            else:
-                st_tgt_dir = os.lstat(str(tgt_lock.parent))
-                if not stat.S_ISDIR(st_tgt_dir.st_mode) or st_bak_l.st_dev != st_tgt_dir.st_dev:
-                    sys.stderr.write("[ERROR] COMMITTED recovery failed: cannot hard-link legacy lock across devices.\n")
-                    sys.exit(1)
-                os.link(str(bak_lock), str(tgt_lock))
-                st_post_l = os.lstat(str(tgt_lock))
-                if (st_post_l.st_dev, st_post_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
-                    sys.stderr.write("[ERROR] COMMITTED recovery failed: legacy lock hard-link inode mismatch.\n")
-                    sys.exit(1)
+                if not is_test:
+                    import pwd as _pwd
+                    allowed_owners = {(0, 0)}
+                    try:
+                        _sv = _pwd.getpwnam("ps028-sv")
+                        allowed_owners.add((_sv.pw_uid, _sv.pw_gid))
+                    except Exception:
+                        pass
+                    if (st_bak_l.st_uid, st_bak_l.st_gid) not in allowed_owners:
+                        sys.stderr.write(f"[ERROR] COMMITTED recovery failed: backup legacy lock unexpected owner UID={st_bak_l.st_uid}, GID={st_bak_l.st_gid}\n")
+                        sys.exit(1)
+                if os.path.lexists(str(tgt_lock)):
+                    if os.path.islink(str(tgt_lock)):
+                        sys.stderr.write(f"[ERROR] COMMITTED recovery failed: active legacy lock is a symlink: {tgt_lock}\n")
+                        sys.exit(1)
+                    st_tgt_l = os.lstat(str(tgt_lock))
+                    if not stat.S_ISREG(st_tgt_l.st_mode) or (st_tgt_l.st_dev, st_tgt_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
+                        sys.stderr.write(
+                            f"[ERROR] COMMITTED recovery failed: active legacy lock {tgt_lock} inode "
+                            f"({st_tgt_l.st_dev}:{st_tgt_l.st_ino}) != backup lock {bak_lock} ({st_bak_l.st_dev}:{st_bak_l.st_ino})\n"
+                        )
+                        sys.exit(1)
+                else:
+                    st_tgt_dir = os.lstat(str(tgt_lock.parent))
+                    if not stat.S_ISDIR(st_tgt_dir.st_mode) or st_bak_l.st_dev != st_tgt_dir.st_dev:
+                        sys.stderr.write("[ERROR] COMMITTED recovery failed: cannot hard-link legacy lock across devices.\n")
+                        sys.exit(1)
+                    os.link(str(bak_lock), str(tgt_lock))
+                    st_post_l = os.lstat(str(tgt_lock))
+                    if (st_post_l.st_dev, st_post_l.st_ino) != (st_bak_l.st_dev, st_bak_l.st_ino):
+                        sys.stderr.write("[ERROR] COMMITTED recovery failed: legacy lock hard-link inode mismatch.\n")
+                        sys.exit(1)
         shutil.rmtree(j_backup, ignore_errors=True)
     if j_sudoers_bak and j_sudoers_bak.is_file() and not j_sudoers_bak.is_symlink():
         j_sudoers_bak.unlink()
@@ -1485,7 +1810,12 @@ sys.exit(0)
 
 recover_prior_transaction
 
-# If crash recovery removed a partial fresh installation directory, release its transient FD 201
+# If crash recovery removed a partial fresh installation directory, release its transient FDs
+if [[ "${VERIFY_DNS_LOCK_HELD:-0}" -eq 1 && ! -e "${TARGET_DIR}" ]]; then
+    flock -u 203 2>/dev/null || true
+    exec 203>&- 2>/dev/null || true
+    VERIFY_DNS_LOCK_HELD=0
+fi
 if [[ "${LEGACY_LOCK_HELD:-0}" -eq 1 && ! -e "${TARGET_DIR}" ]]; then
     flock -u 201 2>/dev/null || true
     exec 201>&- 2>/dev/null || true
@@ -1942,6 +2272,67 @@ if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid
         echo "[INFO] Acquired exclusive hold on legacy lab lock (FD 201) for replacement transaction."
     fi
 
+    VERIFY_DNS_LOCK_PATH="${TARGET_DIR}/lab/.verify_dns.lock"
+    if [[ "${DRY_RUN}" -eq 0 && "${VERIFY_DNS_LOCK_HELD:-0}" -eq 0 && ( -e "${VERIFY_DNS_LOCK_PATH}" || -L "${VERIFY_DNS_LOCK_PATH}" ) ]]; then
+        if [[ -L "${VERIFY_DNS_LOCK_PATH}" || ! -f "${VERIFY_DNS_LOCK_PATH}" ]]; then
+            echo "[ERROR] Legacy runtime artifact is a symlink or non-regular file: lab/.verify_dns.lock" >&2
+            exit 1
+        fi
+        exec 203<"${VERIFY_DNS_LOCK_PATH}"
+        python3 -B -c '
+import os, sys, stat, pwd
+lock_p = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+st203 = os.fstat(203)
+if not stat.S_ISREG(st203.st_mode):
+    sys.stderr.write("[ERROR] Legacy runtime artifact lab/.verify_dns.lock is not a regular file.\n")
+    sys.exit(1)
+if st203.st_nlink != 1:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock has invalid hardlink count (st_nlink={st203.st_nlink}).\n")
+    sys.exit(1)
+try:
+    fd_nf = os.open(lock_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    st_nf = os.fstat(fd_nf)
+    os.close(fd_nf)
+    if (st203.st_dev, st203.st_ino) != (st_nf.st_dev, st_nf.st_ino):
+        sys.stderr.write("[ERROR] Legacy DNS lock inode mismatch (symlink race detected).\n")
+        sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Legacy DNS lock O_NOFOLLOW verification failed: {exc}\n")
+    sys.exit(1)
+if st203.st_mode & 0o022:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock is group- or world-writable: {oct(st203.st_mode & 0o777)}\n")
+    sys.exit(1)
+if st203.st_mode & 0o7000:
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock has special bits set: {oct(st203.st_mode)}\n")
+    sys.exit(1)
+if (st203.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+    sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock unsafe mode: {oct(st203.st_mode & 0o777)}\n")
+    sys.exit(1)
+chk_uid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_UID") if (is_test and not audit_root) else None
+chk_gid = os.environ.get("PS028_TEST_LEGACY_ARTIFACT_GID") if (is_test and not audit_root) else None
+if audit_root or (is_test and not audit_root and chk_uid is not None and chk_gid is not None):
+    u = st203.st_uid if (audit_root or not is_test or chk_uid is None) else int(chk_uid)
+    g = st203.st_gid if (audit_root or not is_test or chk_gid is None) else int(chk_gid)
+    allowed = {(0, 0)}
+    try:
+        sv_pw = pwd.getpwnam("ps028-sv")
+        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+    except Exception:
+        pass
+    if (u, g) not in allowed:
+        sys.stderr.write(f"[ERROR] Legacy runtime artifact lab/.verify_dns.lock unexpected ownership UID={u}, GID={g}\n")
+        sys.exit(1)
+' "${VERIFY_DNS_LOCK_PATH}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
+        if ! flock -n 203; then
+            echo "[ERROR] Legacy DNS lock lab/.verify_dns.lock is actively held by a running process. Refusing deployment." >&2
+            exit 1
+        fi
+        VERIFY_DNS_LOCK_HELD=1
+        echo "[INFO] Acquired exclusive hold on legacy DNS lock (FD 203) for replacement transaction."
+    fi
+
     python3 -B -c '
 import sys, json, hashlib, os, subprocess, importlib.util, marshal, stat, fcntl, pwd
 from pathlib import Path
@@ -1953,6 +2344,7 @@ repo_root = Path(sys.argv[4])
 legacy_baseline_commit = sys.argv[5].strip() if len(sys.argv) > 5 else ""
 legacy_lock_held = (sys.argv[6] == "1") if len(sys.argv) > 6 else False
 is_test = (sys.argv[7] == "1") if len(sys.argv) > 7 else False
+verify_dns_lock_held = (sys.argv[8] == "1") if len(sys.argv) > 8 else False
 
 proc_root = Path(os.environ["PS028_TEST_PROC_DIR"]) if (is_test and os.environ.get("PS028_TEST_PROC_DIR")) else Path("/proc")
 netns_root = Path(os.environ["PS028_TEST_NETNS_DIR"]) if (is_test and os.environ.get("PS028_TEST_NETNS_DIR")) else None
@@ -2029,6 +2421,7 @@ def _std_verify_process_cmdline_and_netns(pid, expected_cmd="nginx", expected_ne
 
 LEGACY_RUNTIME_ARTIFACTS = {
     "lab/.lab.lock",
+    "lab/.verify_dns.lock",
     "lab/access.log",
     "lab/error.log",
     "lab/nginx.pid",
@@ -2131,24 +2524,33 @@ def audit_legacy_artifact(rel_path, f_path, st_stat):
     _check_artifact_security(rel_path, f_path, st_stat, allowed_modes=(0o644, 0o640, 0o600), allow_sv=True)
 
     # 1. Lock file probe
-    if rel_path == "lab/.lab.lock":
-        if legacy_lock_held:
-            print(f"[INFO] Audited legacy runtime artifact: {rel_path} (lock probe: HELD BY DEPLOY TRANSACTION, mode: {oct(st_stat.st_mode & 0o777)})")
-            return
+    if rel_path in ("lab/.lab.lock", "lab/.verify_dns.lock"):
+        if st_stat.st_nlink != 1:
+            sys.stderr.write(f"[ERROR] Legacy runtime artifact {rel_path} has invalid hardlink count (st_nlink={st_stat.st_nlink}).\n")
+            sys.exit(1)
+        is_held = legacy_lock_held if rel_path == "lab/.lab.lock" else verify_dns_lock_held
         try:
-            probe_fd = os.open(str(f_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            probe_fd = os.open(str(f_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
         except OSError as exc:
             sys.stderr.write(f"[ERROR] Cannot probe legacy lock file {rel_path}: {exc}\n")
             sys.exit(1)
 
         try:
-            fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            st_probe = os.fstat(probe_fd)
+            if not stat.S_ISREG(st_probe.st_mode) or (st_probe.st_dev, st_probe.st_ino) != (st_stat.st_dev, st_stat.st_ino):
+                sys.stderr.write(f"[ERROR] Legacy lock file {rel_path} inode mismatch during audit.\n")
+                sys.exit(1)
+            if is_held:
+                print(f"[INFO] Audited legacy runtime artifact: {rel_path} (lock probe: HELD BY DEPLOY TRANSACTION, mode: {oct(st_stat.st_mode & 0o777)})")
+                return
+            try:
+                fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            except (BlockingIOError, OSError):
+                sys.stderr.write(f"[ERROR] Legacy lab lock {rel_path} is actively held by a running process. Refusing deployment.\n")
+                sys.exit(1)
+        finally:
             os.close(probe_fd)
-        except (BlockingIOError, OSError):
-            os.close(probe_fd)
-            sys.stderr.write(f"[ERROR] Legacy lab lock {rel_path} is actively held by a running process. Refusing deployment.\n")
-            sys.exit(1)
         print(f"[INFO] Audited legacy runtime artifact: {rel_path} (lock probe: NOT HELD, mode: {oct(st_stat.st_mode & 0o777)})")
         return
 
@@ -2614,7 +3016,7 @@ else:
 
     matched_commit = matching_commits[0]
     print(f"[OK] Legacy unmanifested installation verified against authentic Git commit {matched_commit}.")
-' "${TARGET_DIR}" "${AUDIT_ROOT_FLAG}" "${MIGRATE_UNMANIFESTED}" "${REPO_ROOT}" "${LEGACY_BASELINE_COMMIT}" "${LEGACY_LOCK_HELD}" "${IS_TEST_FIXTURE}"
+' "${TARGET_DIR}" "${AUDIT_ROOT_FLAG}" "${MIGRATE_UNMANIFESTED}" "${REPO_ROOT}" "${LEGACY_BASELINE_COMMIT}" "${LEGACY_LOCK_HELD}" "${IS_TEST_FIXTURE}" "${VERIFY_DNS_LOCK_HELD:-0}"
 
     if [[ -f "${TARGET_SUDOERS}" ]]; then
         if [[ -L "${TARGET_SUDOERS}" ]]; then
@@ -3329,8 +3731,13 @@ for item in sys.argv[1].split():
 ' "${tracked_temps}" 2>/dev/null || true
     fi
 
-    # Release FD 202 (external lock) only after TARGET_DIR/TARGET_SUDOERS restoration;
-    # preserve the external coordination inode so concurrent helpers never observe a gap.
+    # Release FD 203 (verify_dns lock) and FD 202 (external lock) only after TARGET_DIR/TARGET_SUDOERS restoration;
+    # preserve the coordination inodes so concurrent helpers never observe a gap.
+    if [[ "${VERIFY_DNS_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 203 2>/dev/null || true
+        exec 203>&- 2>/dev/null || true
+        VERIFY_DNS_LOCK_HELD=0
+    fi
     if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
         flock -u 202 2>/dev/null || true
         exec 202>&- 2>/dev/null || true
@@ -3366,6 +3773,11 @@ on_exit_cleanup() {
             exit_code=1
         fi
         cleanup_and_rollback "EXIT" "${exit_code}"
+    fi
+    if [[ "${VERIFY_DNS_LOCK_HELD:-0}" -eq 1 ]]; then
+        flock -u 203 2>/dev/null || true
+        exec 203>&- 2>/dev/null || true
+        VERIFY_DNS_LOCK_HELD=0
     fi
     if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
         flock -u 202 2>/dev/null || true
@@ -4174,76 +4586,85 @@ fi
 # ------------------------------------------------------------------------------
 # Same-Inode Legacy Lock Handoff into Staging (Before TARGET_DIR -> BACKUP_DIR)
 # ------------------------------------------------------------------------------
-if [[ "${IS_UPGRADE}" -eq 1 && -e "${TARGET_DIR}/lab/.lab.lock" ]]; then
+if [[ "${IS_UPGRADE}" -eq 1 && ( -e "${TARGET_DIR}/lab/.lab.lock" || -e "${TARGET_DIR}/lab/.verify_dns.lock" ) ]]; then
     python3 -B -c '
 import errno, os, pwd, stat, sys
 from pathlib import Path
 
-src_lock = Path(sys.argv[1]) / "lab" / ".lab.lock"
+target_dir = Path(sys.argv[1])
 dst_lab = Path(sys.argv[2]) / "lab"
-dst_lock = dst_lab / ".lab.lock"
 audit_root = (sys.argv[3] == "1")
 legacy_held = (sys.argv[4] == "1")
+verify_dns_held = (sys.argv[5] == "1")
 nofollow = getattr(os, "O_NOFOLLOW", 0)
 
-if os.path.islink(str(src_lock)):
-    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is symlink ({src_lock})\n")
-    sys.exit(1)
-try:
-    st_src = os.lstat(str(src_lock))
-except OSError as exc:
-    sys.stderr.write(f"[ERROR] Legacy lock handoff stat failed on {src_lock}: {exc}\n")
-    sys.exit(1)
-if stat.S_ISLNK(st_src.st_mode) or not stat.S_ISREG(st_src.st_mode):
-    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is not regular file ({src_lock})\n")
-    sys.exit(1)
-if (st_src.st_mode & 0o022) or (st_src.st_mode & 0o7000) or (st_src.st_mode & 0o777) not in (0o644, 0o640, 0o600):
-    sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unsafe mode {oct(st_src.st_mode & 0o7777)} on {src_lock}\n")
-    sys.exit(1)
-if audit_root:
-    allowed = {(0, 0)}
+for lock_name, lock_fd, is_held in ((".lab.lock", 201, legacy_held), (".verify_dns.lock", 203, verify_dns_held)):
+    src_lock = target_dir / "lab" / lock_name
+    dst_lock = dst_lab / lock_name
+    if not os.path.lexists(str(src_lock)):
+        continue
+    if os.path.islink(str(src_lock)):
+        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is symlink ({src_lock})\n")
+        sys.exit(1)
     try:
-        sv_pw = pwd.getpwnam("ps028-sv")
-        allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
-    except Exception:
-        pass
-    if (st_src.st_uid, st_src.st_gid) not in allowed:
-        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unexpected owner UID={st_src.st_uid}, GID={st_src.st_gid}\n")
+        st_src = os.lstat(str(src_lock))
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Legacy lock handoff stat failed on {src_lock}: {exc}\n")
         sys.exit(1)
-if legacy_held:
-    st201 = os.fstat(201)
-    if (st201.st_dev, st201.st_ino) != (st_src.st_dev, st_src.st_ino):
-        sys.stderr.write("[ERROR] Legacy lock handoff refused: source lock inode differs from FD 201.\n")
+    if stat.S_ISLNK(st_src.st_mode) or not stat.S_ISREG(st_src.st_mode):
+        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source is not regular file ({src_lock})\n")
+        sys.exit(1)
+    if st_src.st_nlink != 1:
+        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: invalid hardlink count {st_src.st_nlink} on {src_lock}\n")
+        sys.exit(1)
+    if (st_src.st_mode & 0o022) or (st_src.st_mode & 0o7000) or (st_src.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+        sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unsafe mode {oct(st_src.st_mode & 0o7777)} on {src_lock}\n")
+        sys.exit(1)
+    if audit_root:
+        allowed = {(0, 0)}
+        try:
+            sv_pw = pwd.getpwnam("ps028-sv")
+            allowed.add((sv_pw.pw_uid, sv_pw.pw_gid))
+        except Exception:
+            pass
+        if (st_src.st_uid, st_src.st_gid) not in allowed:
+            sys.stderr.write(f"[ERROR] Legacy lock handoff refused: unexpected owner UID={st_src.st_uid}, GID={st_src.st_gid}\n")
+            sys.exit(1)
+    if is_held:
+        st_fd = os.fstat(lock_fd)
+        if (st_fd.st_dev, st_fd.st_ino) != (st_src.st_dev, st_src.st_ino):
+            sys.stderr.write(f"[ERROR] Legacy lock handoff refused: source lock inode differs from FD {lock_fd}.\n")
+            sys.exit(1)
+
+    if os.path.lexists(str(dst_lock)):
+        sys.stderr.write(f"[ERROR] Unexpected pre-existing file at staging legacy lock path: {dst_lock}\n")
+        sys.exit(1)
+    st_dst_lab = os.lstat(str(dst_lab))
+    if stat.S_ISLNK(st_dst_lab.st_mode) or not stat.S_ISDIR(st_dst_lab.st_mode):
+        sys.stderr.write(f"[ERROR] Staging lab directory invalid for legacy lock handoff: {dst_lab}\n")
+        sys.exit(1)
+    if st_src.st_dev != st_dst_lab.st_dev:
+        sys.stderr.write("[ERROR] Legacy lock handoff requires TARGET_DIR and STAGING_DIR on same filesystem.\n")
         sys.exit(1)
 
-if os.path.lexists(str(dst_lock)):
-    sys.stderr.write(f"[ERROR] Unexpected pre-existing file at staging legacy lock path: {dst_lock}\n")
-    sys.exit(1)
-st_dst_lab = os.lstat(str(dst_lab))
-if stat.S_ISLNK(st_dst_lab.st_mode) or not stat.S_ISDIR(st_dst_lab.st_mode):
-    sys.stderr.write(f"[ERROR] Staging lab directory invalid for legacy lock handoff: {dst_lab}\n")
-    sys.exit(1)
-if st_src.st_dev != st_dst_lab.st_dev:
-    sys.stderr.write("[ERROR] Legacy lock handoff requires TARGET_DIR and STAGING_DIR on same filesystem.\n")
-    sys.exit(1)
+    os.link(str(src_lock), str(dst_lock))
 
-os.link(str(src_lock), str(dst_lock))
-
-st_src_post = os.lstat(str(src_lock))
-st_dst_post = os.lstat(str(dst_lock))
-if (
-    stat.S_ISLNK(st_dst_post.st_mode)
-    or not stat.S_ISREG(st_dst_post.st_mode)
-    or stat.S_ISLNK(st_src_post.st_mode)
-    or not stat.S_ISREG(st_src_post.st_mode)
-    or (st_dst_post.st_dev, st_dst_post.st_ino) != (st_src.st_dev, st_src.st_ino)
-    or (st_src_post.st_dev, st_src_post.st_ino) != (st_src.st_dev, st_src.st_ino)
-    or (st_dst_post.st_mode & 0o7777) != (st_src.st_mode & 0o7777)
-    or st_dst_post.st_uid != st_src.st_uid
-    or st_dst_post.st_gid != st_src.st_gid
-):
-    sys.stderr.write("[ERROR] Legacy lock handoff post-link validation failed.\n")
-    sys.exit(1)
+    st_src_post = os.lstat(str(src_lock))
+    st_dst_post = os.lstat(str(dst_lock))
+    if (
+        stat.S_ISLNK(st_dst_post.st_mode)
+        or not stat.S_ISREG(st_dst_post.st_mode)
+        or stat.S_ISLNK(st_src_post.st_mode)
+        or not stat.S_ISREG(st_src_post.st_mode)
+        or (st_dst_post.st_dev, st_dst_post.st_ino) != (st_src.st_dev, st_src.st_ino)
+        or (st_src_post.st_dev, st_src_post.st_ino) != (st_src.st_dev, st_src.st_ino)
+        or (st_dst_post.st_mode & 0o7777) != (st_src.st_mode & 0o7777)
+        or st_dst_post.st_uid != st_src.st_uid
+        or st_dst_post.st_gid != st_src.st_gid
+    ):
+        sys.stderr.write(f"[ERROR] Legacy lock handoff post-link validation failed for {lock_name}.\n")
+        sys.exit(1)
+    print(f"[INFO] Preserved legacy lock {lock_name} inode ({st_dst_post.st_dev}:{st_dst_post.st_ino}) into staging via no-clobber link.")
 
 dfd = os.open(str(dst_lab), os.O_RDONLY | nofollow)
 try:
@@ -4253,8 +4674,7 @@ except OSError as exc:
         raise
 finally:
     os.close(dfd)
-print(f"[INFO] Preserved legacy lab lock inode ({st_dst_post.st_dev}:{st_dst_post.st_ino}) into staging via no-clobber link.")
-' "${TARGET_DIR}" "${STAGING_DIR}" "${AUDIT_ROOT_FLAG}" "${LEGACY_LOCK_HELD}"
+' "${TARGET_DIR}" "${STAGING_DIR}" "${AUDIT_ROOT_FLAG}" "${LEGACY_LOCK_HELD}" "${VERIFY_DNS_LOCK_HELD:-0}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -4293,6 +4713,7 @@ if [[ "${IS_UPGRADE}" -eq 1 ]]; then
         mv "${BACKUP_DIR}" "${TARGET_DIR}"
         exit 1
     fi
+    check_test_kill_boundary "AFTER_STAGING_TO_TARGET_RENAME"
     if ! sync "${TARGET_DIR}"; then
         echo "[ERROR] Checked synchronization failed on target directory: ${TARGET_DIR}" >&2
         exit 1
@@ -4503,22 +4924,24 @@ if prod_lock_str:
     finally:
         os.close(fd_l)
 
-# Verify preserved legacy lock inode inside activated target if present
-tgt_legacy_lock = target_dir / "lab" / ".lab.lock"
-if os.path.lexists(str(tgt_legacy_lock)):
-    if os.path.islink(str(tgt_legacy_lock)):
-        sys.stderr.write(f"[ERROR] Legacy lock in activated target is a symlink: {tgt_legacy_lock}\n")
-        sys.exit(1)
-    st_tl = os.lstat(str(tgt_legacy_lock))
-    if not stat.S_ISREG(st_tl.st_mode) or (st_tl.st_mode & 0o022) or (st_tl.st_mode & 0o7000) or (st_tl.st_mode & 0o777) not in (0o644, 0o640, 0o600):
-        sys.stderr.write(f"[ERROR] Legacy lock in activated target has unsafe type/mode: {tgt_legacy_lock}\n")
-        sys.exit(1)
-    if legacy_held:
-        st201_v = os.fstat(201)
-        if (st_tl.st_dev, st_tl.st_ino) != (st201_v.st_dev, st201_v.st_ino):
-            sys.stderr.write(f"[ERROR] Legacy lock in activated target inode mismatch vs FD 201: {tgt_legacy_lock}\n")
+# Verify preserved legacy lock inodes inside activated target if present
+verify_dns_held = (len(sys.argv) > 8 and sys.argv[8] == "1")
+for lock_name, lock_fd, is_held in ((".lab.lock", 201, legacy_held), (".verify_dns.lock", 203, verify_dns_held)):
+    tgt_legacy_lock = target_dir / "lab" / lock_name
+    if os.path.lexists(str(tgt_legacy_lock)):
+        if os.path.islink(str(tgt_legacy_lock)):
+            sys.stderr.write(f"[ERROR] Legacy lock in activated target is a symlink: {tgt_legacy_lock}\n")
             sys.exit(1)
-' "${TARGET_DIR}" "${VERIFY_ROOT_FLAG}" "${TARGET_SUDOERS}" "${NEW_SUDOERS_SHA256}" "${PROD_LOCK_ARG}" "${IS_TEST_FIXTURE}" "${LEGACY_LOCK_HELD}"; then
+        st_tl = os.lstat(str(tgt_legacy_lock))
+        if not stat.S_ISREG(st_tl.st_mode) or (st_tl.st_mode & 0o022) or (st_tl.st_mode & 0o7000) or (st_tl.st_mode & 0o777) not in (0o644, 0o640, 0o600):
+            sys.stderr.write(f"[ERROR] Legacy lock in activated target has unsafe type/mode: {tgt_legacy_lock}\n")
+            sys.exit(1)
+        if is_held:
+            st_fd_v = os.fstat(lock_fd)
+            if (st_tl.st_dev, st_tl.st_ino) != (st_fd_v.st_dev, st_fd_v.st_ino):
+                sys.stderr.write(f"[ERROR] Legacy lock in activated target inode mismatch vs FD {lock_fd}: {tgt_legacy_lock}\n")
+                sys.exit(1)
+' "${TARGET_DIR}" "${VERIFY_ROOT_FLAG}" "${TARGET_SUDOERS}" "${NEW_SUDOERS_SHA256}" "${PROD_LOCK_ARG}" "${IS_TEST_FIXTURE}" "${LEGACY_LOCK_HELD}" "${VERIFY_DNS_LOCK_HELD:-0}"; then
     POST_VERIFY_SUCCESS=0
 fi
 
@@ -4570,6 +4993,11 @@ fi
 rm -f "${STATE_FILE}"
 
 # Release exclusive external and legacy lab lock holds ONLY after successful COMMITTED completion and cleanup
+if [[ "${VERIFY_DNS_LOCK_HELD:-0}" -eq 1 ]]; then
+    flock -u 203 2>/dev/null || true
+    exec 203>&- 2>/dev/null || true
+    VERIFY_DNS_LOCK_HELD=0
+fi
 if [[ "${EXTERNAL_LOCK_HELD:-0}" -eq 1 ]]; then
     flock -u 202 2>/dev/null || true
     exec 202>&- 2>/dev/null || true
