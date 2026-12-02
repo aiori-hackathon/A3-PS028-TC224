@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 
+from lab.test_concurrency import provision_fixture_lock
 import lab.impair as impair
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -497,6 +498,7 @@ class TestControllerLifecycle(unittest.TestCase):
         self.dns_bak_a4 = Path(self.temp_dir) / "dns_config.json.impair_bak"
         self.lock_file = Path(self.temp_dir) / ".lab.lock"
         shutil.copy2(impair.DNS_CONFIG_FILE, self.dns_config)
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -513,7 +515,7 @@ class TestControllerLifecycle(unittest.TestCase):
              patch("lab.impair.is_root", return_value=True):
 
             # Apply S1
-            impair.apply_scenario("S1", scenarios_path=SCENARIOS_YAML, dry_run=False)
+            impair.apply_scenario("S1", scenarios_path=SCENARIOS_YAML, dry_run=False, lock_file=self.lock_file)
 
             # Verify nftables rule applied
             mock_nft_app.assert_called_once()
@@ -527,7 +529,7 @@ class TestControllerLifecycle(unittest.TestCase):
             self.assertEqual(st["active_scenario"], "S1")
 
             # Clear
-            impair.clear_impairments(dry_run=False)
+            impair.clear_impairments(dry_run=False, lock_file=self.lock_file)
             mock_nft_clr.assert_called()
             mock_del_res.assert_called()
             mock_dns_res.assert_called()
@@ -547,7 +549,7 @@ class TestControllerLifecycle(unittest.TestCase):
              patch("lab.impair.is_root", return_value=True):
 
             with self.assertRaises(RuntimeError):
-                impair.apply_scenario("S1", scenarios_path=SCENARIOS_YAML, dry_run=False)
+                impair.apply_scenario("S1", scenarios_path=SCENARIOS_YAML, dry_run=False, lock_file=self.lock_file)
 
             # Clear impairments must have been called during rollback
             self.assertTrue(mock_del_res.called)
@@ -564,7 +566,7 @@ class TestControllerLifecycle(unittest.TestCase):
              patch.object(impair, "DNS_BACKUP_A3", self.dns_bak_a3), \
              patch("lab.impair.is_root", return_value=True):
 
-            impair.apply_scenario("S6", scenarios_path=SCENARIOS_YAML, dry_run=False)
+            impair.apply_scenario("S6", scenarios_path=SCENARIOS_YAML, dry_run=False, lock_file=self.lock_file)
 
             mock_netem.assert_called()
             with open(self.dns_config, "r", encoding="utf-8") as f:

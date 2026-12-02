@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, call, patch
 
+from lab.test_concurrency import provision_fixture_lock
 import lab.impair as impair
 import lab.self_test_scenarios as sts
 
@@ -846,6 +847,14 @@ class TestScenarioVerifiers(unittest.TestCase):
 class TestHarnessLifecycleAndSafety(unittest.TestCase):
     """Test mandatory lifecycle: apply -> verify -> clear -> self-test-baseline."""
 
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_sts_lifecycle_"))
+        self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
     @patch("lab.self_test_scenarios.verify_s1")
     @patch("lab.impair.self_test_baseline")
     @patch("lab.impair.clear_impairments")
@@ -854,16 +863,16 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_verify.return_value = {"status": "ok"}
         mock_baseline.return_value = True
 
-        res = sts.run_scenario_self_test("S1", dry_run=False)
+        res = sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         # 1. apply_scenario must be called first
-        mock_apply.assert_called_once_with("S1", scenarios_path=impair.DEFAULT_SCENARIOS_PATH, dry_run=False)
+        mock_apply.assert_called_once_with("S1", scenarios_path=impair.DEFAULT_SCENARIOS_PATH, dry_run=False, lock_file=self.lock_file)
         # 2. verify must be called
         mock_verify.assert_called_once_with(dry_run=False)
         # 3. clear_impairments must be called in finally
-        mock_clear.assert_called_once_with(dry_run=False)
+        mock_clear.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
         # 4. self_test_baseline must be called in finally
-        mock_baseline.assert_called_once_with(dry_run=False)
+        mock_baseline.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
         self.assertTrue(res["passed"])
         self.assertTrue(res["post_baseline_verified"])
 
@@ -876,12 +885,12 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.return_value = True
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         self.assertIn("Simulated scenario check failure", str(ctx.exception))
         # STRICT SAFETY: Ensure cleanup and baseline verification were STILL called
-        mock_clear.assert_called_once_with(dry_run=False)
-        mock_baseline.assert_called_once_with(dry_run=False)
+        mock_clear.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
+        mock_baseline.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
 
     @patch("lab.self_test_scenarios.verify_s1")
     @patch("lab.impair.self_test_baseline")
@@ -892,7 +901,7 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.return_value = False  # Baseline check failed!
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         self.assertIn("Baseline self-test failed following scenario S1", str(ctx.exception))
 
@@ -909,12 +918,12 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.return_value = True
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         self.assertIn("Cleanup error", str(ctx.exception))
         self.assertIn("Simulated cleanup lock failure", str(ctx.exception))
         # STRICT SAFETY: Baseline verification must still be attempted
-        mock_baseline.assert_called_once_with(dry_run=False)
+        mock_baseline.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
 
     @patch("lab.self_test_scenarios.verify_s1")
     @patch("lab.impair.self_test_baseline")
@@ -928,11 +937,11 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.side_effect = RuntimeError("Baseline verification probe crashed")
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         self.assertIn("Baseline error", str(ctx.exception))
         self.assertIn("Baseline verification probe crashed", str(ctx.exception))
-        mock_clear.assert_called_once_with(dry_run=False)
+        mock_clear.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
 
     @patch("lab.self_test_scenarios.verify_s1")
     @patch("lab.impair.self_test_baseline")
@@ -947,14 +956,14 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.return_value = True
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         exc_msg = str(ctx.exception)
         self.assertIn("Scenario verification error", exc_msg)
         self.assertIn("Original verification check failed", exc_msg)
         self.assertIn("Cleanup error", exc_msg)
         self.assertIn("Simulated cleanup lock failure", exc_msg)
-        mock_baseline.assert_called_once_with(dry_run=False)
+        mock_baseline.assert_called_once_with(dry_run=False, lock_file=self.lock_file)
 
     @patch("lab.self_test_scenarios.verify_s1")
     @patch("lab.impair.self_test_baseline")
@@ -969,7 +978,7 @@ class TestHarnessLifecycleAndSafety(unittest.TestCase):
         mock_baseline.side_effect = RuntimeError("Baseline check probe crashed")
 
         with self.assertRaises(impair.ImpairmentError) as ctx:
-            sts.run_scenario_self_test("S1", dry_run=False)
+            sts.run_scenario_self_test("S1", dry_run=False, lock_file=self.lock_file)
 
         exc_msg = str(ctx.exception)
         self.assertIn("Scenario verification error", exc_msg)

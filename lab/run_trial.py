@@ -251,10 +251,15 @@ def find_browser_runtime(preferred: Optional[str] = None) -> Tuple[str, str, str
                     v_str = _query_browser_version(chrome_cand)
                     return "chromium", chrome_cand, v_str
             if not is_explicit_snap_path and bname in ("firefox",):
-                opt_firefox = Path.home() / "opt" / "firefox-measurement" / "firefox"
-                if opt_firefox.is_file() and os.access(opt_firefox, os.X_OK) and not is_snap_browser(opt_firefox):
-                    v_str = _query_browser_version(str(opt_firefox))
-                    return "firefox", str(opt_firefox), v_str
+                for firefox_cand in (
+                    Path("/opt/ps028-firefox-159.0/firefox"),
+                    Path("/usr/bin/firefox"),
+                    Path("/opt/firefox/firefox"),
+                    Path.home() / "opt" / "firefox-measurement" / "firefox",
+                ):
+                    if firefox_cand.is_file() and os.access(firefox_cand, os.X_OK) and not is_snap_browser(firefox_cand):
+                        v_str = _query_browser_version(str(firefox_cand))
+                        return "firefox", str(firefox_cand), v_str
             raise BrowserPreflightError(
                 f"Requested browser runtime '{preferred}' ({path}) is a Snap package. "
                 "Reliable per-trial DNS isolation is not possible with Snap on WSL2 because snap-confine "
@@ -313,7 +318,8 @@ def validate_lab_readiness(
     skip_baseline: bool = False,
     browser_pref: Optional[str] = None,
     dns_pid_file: Optional[Path] = None,
-    nginx_pid_file: Optional[Path] = None
+    nginx_pid_file: Optional[Path] = None,
+    lock_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Validates that the lab environment is ready for a measurement trial.
@@ -380,13 +386,21 @@ def validate_lab_readiness(
                 "Recreate topology and start services before running live measurement."
             )
 
-        # Check runtime directory
+        # Check runtime directory and production coordination lock
         if not Path("/run/ps028").is_dir():
             report["status"] = "FAIL"
             report["errors"].append(
                 "Production runtime directory /run/ps028 is missing. "
                 "Execute 'sudo ./lab/deploy_privileged_helper.sh' to initialize runtime directories before running trials."
             )
+
+        try:
+            resolved_lock = concurrency.validate_production_lock_file(lock_file)
+            report["checks"]["lab_lock"] = {"valid": True, "path": str(resolved_lock)}
+        except concurrency.LabLockError as lock_err:
+            report["status"] = "FAIL"
+            report["errors"].append(str(lock_err))
+            report["checks"]["lab_lock"] = {"valid": False, "path": str(lock_file or concurrency.PRODUCTION_LAB_LOCK_FILE), "error": str(lock_err)}
 
         # 4. Check DNS Server
         dns_running = False
@@ -426,17 +440,23 @@ def validate_lab_readiness(
 
     # 7. Check baseline state
     if not skip_baseline:
-        try:
-            baseline_ok = impair.self_test_baseline(dry_run=is_simulation)
-            report["checks"]["baseline"] = {"valid": baseline_ok}
-            if not baseline_ok and not is_simulation:
-                report["status"] = "FAIL"
-                report["errors"].append("Lab is not at clean baseline state before trial execution")
-        except Exception as e:
-            report["checks"]["baseline"] = {"valid": False, "error": str(e)}
-            if not is_simulation:
-                report["status"] = "FAIL"
-                report["errors"].append(f"Baseline self-test failed: {e}")
+        if not is_simulation and report["checks"].get("lab_lock", {}).get("valid") is False:
+            report["checks"]["baseline"] = {
+                "valid": False,
+                "error": "Skipped live baseline verification because production coordination lock validation failed"
+            }
+        else:
+            try:
+                baseline_ok = impair.self_test_baseline(dry_run=is_simulation, lock_file=lock_file)
+                report["checks"]["baseline"] = {"valid": baseline_ok}
+                if not baseline_ok and not is_simulation:
+                    report["status"] = "FAIL"
+                    report["errors"].append("Lab is not at clean baseline state before trial execution")
+            except Exception as e:
+                report["checks"]["baseline"] = {"valid": False, "error": str(e)}
+                if not is_simulation:
+                    report["status"] = "FAIL"
+                    report["errors"].append(f"Baseline self-test failed: {e}")
 
     return report
 
@@ -612,7 +632,6 @@ def is_safe_capture_process(
     if expected_pcap is not None:
         pcap_str = str(Path(expected_pcap).resolve())
         pcap_raw = str(expected_pcap)
-        pcap_name = Path(expected_pcap).name
         pcap_matched = False
         for i, a in enumerate(args):
             if a == "-w" and i + 1 < len(args):
@@ -625,14 +644,13 @@ def is_safe_capture_process(
                         if (
                             target == pcap_str
                             or target == pcap_raw
-                            or Path(target).name == pcap_name
                             or Path(target).resolve() == Path(expected_pcap).resolve()
                         ):
                             pcap_matched = True
                             break
                     except Exception:
                         pass
-                elif val == pcap_str or val == pcap_raw or Path(val).name == pcap_name:
+                elif val == pcap_str or val == pcap_raw:
                     pcap_matched = True
                     break
             elif a.startswith("-w") and len(a) > 2:
@@ -644,17 +662,16 @@ def is_safe_capture_process(
                         if (
                             target == pcap_str
                             or target == pcap_raw
-                            or Path(target).name == pcap_name
                             or Path(target).resolve() == Path(expected_pcap).resolve()
                         ):
                             pcap_matched = True
                             break
                     except Exception:
                         pass
-                elif val == pcap_str or val == pcap_raw or Path(val).name == pcap_name:
+                elif val == pcap_str or val == pcap_raw:
                     pcap_matched = True
                     break
-            elif a == pcap_str or a == pcap_raw or (a.endswith(".pcap") and Path(a).name == pcap_name):
+            elif a == pcap_str or a == pcap_raw:
                 pcap_matched = True
                 break
         if not pcap_matched:
@@ -5331,45 +5348,13 @@ def run_browser(
 
         # Construct browser command per browser family
         is_snap = is_snap_browser(browser_path)
-        if is_snap:
-            cmd = []
-            if os.geteuid() != 0:
-                cmd.extend(["sudo", "-n"])
-            cmd.extend(["ip", "netns", "exec", netns])
-            cmd.extend(["unshare", "--mount", "--propagation", "private"])
-            cmd.extend([
-                sys.executable,
-                str(SCRIPT_DIR / "privileged_helper.py"),
-                "launch-snap-browser",
-                f"--reuid={target_uid}",
-                f"--regid={target_gid}",
-                f"--snap-name={browser_name}",
-                "--",
-                browser_path
-            ])
-        else:
-            cmd = []
-            if os.geteuid() != 0:
-                cmd.extend(["sudo", "-n"])
-            cmd.extend(["ip", "netns", "exec", netns])
-
-            if shutil.which("setpriv"):
-                cmd.extend(["setpriv", f"--reuid={target_uid}", f"--regid={target_gid}", "--init-groups"])
-            else:
-                try:
-                    ident = identity.resolve_user_by_uid(target_uid)
-                    user_name = ident.username
-                except identity.IdentityResolutionError as exc:
-                    raise BrowserPreflightError(
-                        f"Failed to resolve username for UID {target_uid}: {exc}"
-                    ) from exc
-                cmd.extend(["sudo", "-u", user_name, "--"])
-
-            cmd.extend(["env", "-i"])
-            for env_k, env_v in browser_env.items():
-                cmd.append(f"{env_k}={env_v}")
-
-            cmd.append(browser_path)
+        cmd = ["sudo", "-n"] if os.geteuid() != 0 else []
+        cmd.extend(["/usr/bin/python3", "-I", "/usr/local/libexec/ps028/privileged_helper.py",
+                    "launch-snap-browser", f"--reuid={target_uid}", f"--regid={target_gid}",
+                    f"--snap-name={browser_name}"])
+        if not is_snap:
+            cmd.append("--native")
+        cmd.extend(["--", browser_path])
 
         netlog_path = profile_dir / "netlog.json"
         if "chromium" in bname or "chrome" in bname:
@@ -5759,7 +5744,8 @@ def run_trial(
     capture_buffer_kb: Optional[int] = None,
     caller_manages_signals: bool = False,
     coordinator: Optional[Any] = None,
-    raw_cmd_override: Optional[List[str]] = None
+    raw_cmd_override: Optional[List[str]] = None,
+    cleanup_outcome: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one complete integrated measurement trial:
@@ -5775,6 +5761,10 @@ def run_trial(
     10. Dissection: parses PCAP and classifies fallback.
     11. Artifact output: writes versioned result.json and referenced evidence.
     """
+    outcome = cleanup_outcome if cleanup_outcome is not None else {}
+    outcome.update(restoration_required=False, restoration_attempted=False, scenario_restored=None,
+                   baseline_verification_attempted=False, baseline_verified=None, profile_cleaned=None,
+                   capture_stopped=None, errors=[])
     sc_clean = scenario_id.upper()
     if sc_clean not in ALLOWED_SCENARIOS:
         raise ValueError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
@@ -5782,11 +5772,14 @@ def run_trial(
     start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t_start = time.time()
 
+    target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not is_simulation)
+
     # 1. Preflight Verification (Strict: fails if browser missing; refuses curl)
     preflight = validate_lab_readiness(
         is_simulation=is_simulation,
-        skip_baseline=skip_baseline_check,
-        browser_pref=browser_pref
+        skip_baseline=skip_baseline_check and is_simulation,
+        browser_pref=browser_pref,
+        lock_file=lock_file,
     )
     if preflight["status"] != "PASS":
         err_msg = "; ".join(preflight["errors"])
@@ -5799,7 +5792,6 @@ def run_trial(
     bver = preflight["checks"]["browser"].get("version", "unknown")
 
     # 2. Acquire Shared Lab Lock
-    target_lock = lock_file or concurrency.DEFAULT_LAB_LOCK_FILE
     with concurrency.acquire_lab_lock(timeout=lock_timeout, lock_path=target_lock):
 
         tid = trial_id or generate_trial_id()
@@ -5818,7 +5810,7 @@ def run_trial(
         profile_dir = Path(tempfile.mkdtemp(prefix=f"ps028_profile_{tid}_"))
 
         tcpdump_proc = None
-        cleanup_errors: List[str] = []
+        cleanup_errors = outcome["errors"]
         scenario_restored = False
         baseline_verified = False
         profile_cleaned = False
@@ -5865,6 +5857,7 @@ def run_trial(
                     env=browser_env
                 )
 
+            outcome["restoration_required"] = True
             # 3. Apply scenario in-process
             impair.apply_scenario(
                 sc_clean,
@@ -5931,6 +5924,7 @@ def run_trial(
                         cleanup_errors.append(f"Capture shutdown unconfirmed: {cse}")
                     finally:
                         tcpdump_proc = None
+                        outcome["capture_stopped"] = not capture_shutdown_unconfirmed
                         capture_stop_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
                 http_outcome = {
@@ -5960,9 +5954,8 @@ def run_trial(
                 encoding="utf-8"
             )
 
-        except (Exception, KeyboardInterrupt) as e:
-            if not isinstance(e, KeyboardInterrupt):
-                cleanup_errors.append(f"Trial execution error: {e}")
+        except Exception as exc:
+            cleanup_errors.extend(getattr(exc, "cleanup_errors", []))
             raise
         finally:
             cleanup_crit_ctx = coordinator.critical_section("trial_cleanup") if coordinator else contextlib.nullcontext()
@@ -5990,26 +5983,33 @@ def run_trial(
                             caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
                             lock_file=target_lock
                         )
+                        outcome["capture_stopped"] = True
                     except Exception as ce:
+                        outcome["capture_stopped"] = False
                         cleanup_errors.append(f"tcpdump stop error: {ce}")
                     finally:
                         if coordinator and tcpdump_proc is not None:
                             coordinator.unregister_process(tcpdump_proc)
 
-                try:
-                    impair.clear_impairments(
-                        dry_run=is_simulation,
-                        lock_file=target_lock,
-                        lock_timeout=lock_timeout
-                    )
-                    scenario_restored = True
-                    baseline_restored_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-                except Exception as ce:
-                    scenario_restored = False
-                    cleanup_errors.append(f"Impairment clear error: {ce}")
+                if outcome["restoration_required"]:
+                    outcome["restoration_attempted"] = True
+                    try:
+                        impair.clear_impairments(
+                            dry_run=is_simulation,
+                            lock_file=target_lock,
+                            lock_timeout=lock_timeout
+                        )
+                        scenario_restored = True
+                        baseline_restored_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    except Exception as ce:
+                        scenario_restored = False
+                        cleanup_errors.append(f"Impairment clear error: {ce}")
 
+                    outcome["scenario_restored"] = scenario_restored
+
+                outcome["baseline_verification_attempted"] = True
                 try:
-                    baseline_verified = bool(impair.self_test_baseline(dry_run=is_simulation))
+                    baseline_verified = bool(impair.self_test_baseline(dry_run=is_simulation, lock_file=target_lock))
                     if not baseline_verified:
                         cleanup_errors.append("Baseline self-test failed live verification")
                 except Exception as ce:
@@ -6052,7 +6052,7 @@ def run_trial(
 
                 if profile_dir.is_dir():
                     try:
-                        shutil.rmtree(profile_dir, ignore_errors=True)
+                        shutil.rmtree(profile_dir)
                         profile_cleaned = True
                     except Exception as ce:
                         cleanup_errors.append(f"Profile cleanup error: {ce}")
@@ -6067,6 +6067,10 @@ def run_trial(
                         temp_resolv.unlink(missing_ok=True)
                     except OSError:
                         pass
+
+                outcome.update(profile_cleaned=profile_cleaned, baseline_verified=baseline_verified)
+                if cleanup_errors:
+                    print("Cleanup failure: " + "; ".join(cleanup_errors), file=sys.stderr)
 
                 # Restore signal handlers if managed by this trial
                 if not caller_manages_signals:
@@ -6521,7 +6525,7 @@ def main() -> int:
             print(f"Cleanup Status:   restored={res['cleanup_status']['scenario_restored']}, verified={res['cleanup_status']['baseline_verified']}")
             print("=" * 60)
 
-        return 0
+        return int(bool(res["cleanup_status"]["errors"]))
     except (LabReadinessError, BrowserPreflightError) as pre_err:
         print(f"\033[1;31m[PREFLIGHT FAILED]\033[0m {pre_err}", file=sys.stderr)
         return 2

@@ -26,7 +26,7 @@ To establish external reproducibility and cross-platform scientific validity, th
 The partner replication manifest adheres strictly to the applicable project protocol amendments:
 
 * **Amendment A2 (Sample Size Rigor)**: Exactly $n=20$ valid live trials per browser per scenario ($7 \times 2 \times 20 = 280$ trials total). Exploratory or pilot runs with $n < 20$ are strictly barred from final claims.
-* **Amendment A4 (Controlled DNS Responder Integrity)**: Controlled DNS responder with wildcard `*.he.test.`, immediate NOERROR/NODATA for HTTPS Type 65 queries, and fail-closed lock reload via SIGHUP.
+* **Amendment A4 (Controlled DNS Responder Integrity)**: The manifest specifies `*.he.test.`. The implemented responder accepts `he.test.` and `trial-<id>.he.test.`. Maintainer adjudication of the wider wildcard requirement is pending. The responder provides immediate NOERROR/NODATA for HTTPS Type 65 queries, and fail-closed lock reload via SIGHUP.
 * **Amendment A8 (Browser DNS Controls & Metric Isolation)**: Effective browser-level DoH/TRR disablement, isolated ephemeral user profiles, and separation of DNS transaction metrics from TCP connection setup timing (`t_setup_total_ms`).
 * **Amendment A10 (Specification of Record Integrity)**: Pinned specification revision of record remains `draft-ietf-happy-happyeyeballs-v3-04` (published 1 July 2026; dated status check: 2026-11-13).
 * **Amendment A13 (Deterministic Ordering & Provenance Sidecars)**: Pre-persisted random seeds, Schema 1.1.0 ledgers, and `.provenance.json` cryptographic sidecars for all derived outputs.
@@ -121,11 +121,16 @@ cat /usr/local/libexec/ps028/deployment_manifest.json
 > Do NOT provision network namespaces without explicit authorization on a dedicated testbed.
 
 ```bash
+# Complete authorized helper deployment first to provision /run/ps028/lab.lock.
 # Provision isolated network namespaces, veth interfaces, and baseline 10ms delays
 sudo ./lab/setup_topology.sh setup
 
 # Verify topology status and routing
 sudo ./lab/setup_topology.sh status
+helper=/usr/local/libexec/ps028/privileged_helper.py
+sudo -n /usr/bin/python3 -I "$helper" start-dns --lock-file /run/ps028/lab.lock
+sudo -n /usr/bin/python3 -I "$helper" start-nginx --lock-file /run/ps028/lab.lock
+sudo -n /usr/bin/python3 -I "$helper" verify-baseline --lock-file /run/ps028/lab.lock
 ```
 
 ### Step 2: Initialize Canonical 280-Trial Campaign
@@ -151,7 +156,7 @@ Verify that the campaign finishes with status `COMPLETED` and execution mode `LI
 - `--strict-partner` guarantees that only live trials are executed, exactly canonical scenarios S0–S6 and pinned browsers Google Chrome 156.0.8078.73 and Mozilla Firefox 159.0 are used, and 280 slots are planned.
 - The output manifest `${PARTNER_EVIDENCE_DIR}/campaign_manifest.json` tracks exactly 280 unique matrix slots (`matrix_slots`).
 - Every planned matrix slot records status `COMPLETED` and contains a successful attempt with validity `VALID_LIVE`.
-- If any retry occurred due to transient measurement or cleanup anomalies, failed-attempt history is preserved (`status: "FAILED"`, validity `MEASUREMENT_FAILURE` or `CLEANUP_FAILURE`) with its corresponding `failed_attempt_record.json` preserved under `trials/<trial_id>/`.
+- A cleanup failure halts the campaign and blocks resume. Preserve that directory, recover the lab and verify baseline before starting a new campaign. For measurement retries, failed-attempt history is preserved (`status: "FAILED"`, validity `MEASUREMENT_FAILURE` or `CLEANUP_FAILURE`) with its corresponding `failed_attempt_record.json` preserved under `trials/<trial_id>/`.
 - Live trial outputs are structured under `trials/<trial_id>/result.json` and `trials/<trial_id>/capture.pcap`.
 - Storing campaign outputs in `${PARTNER_EVIDENCE_DIR}` outside the source repository ensures that the Git working tree remains completely clean (`git_dirty: false`, `git_status: "VERIFIED"`), allowing downstream provenance sidecars to achieve `provenance_status: "VERIFIED"`.
 
@@ -177,6 +182,8 @@ sudo ./lab/setup_topology.sh check-host-invariance "${BASELINE_FILE}"
 ### Step 5: Cryptographic Package, Handover Archive & Local Verification
 Compute the cryptographic integrity manifest and package the campaign evidence outside the campaign directory:
 ```bash
+# Remember the checkout for the verifier.
+PS028_REPO_ROOT="$PWD"
 # 1. Compute checksums of campaign contents (excluding checksum manifests and archives)
 cd "${PARTNER_EVIDENCE_DIR}"
 find . -type f ! -name "*.sha256" ! -name "*.tar.gz" -exec sha256sum {} + | sort -k2 > partner_evidence.sha256
@@ -187,7 +194,7 @@ tar -czvf "${PARTNER_CAMPAIGN}.tar.gz" "${PARTNER_CAMPAIGN}"
 
 # 3. Compute mandatory SHA-256 digest sidecar of the final handover archive
 sha256sum "${PARTNER_CAMPAIGN}.tar.gz" > "${PARTNER_CAMPAIGN}.tar.gz.sha256"
-cd - > /dev/null
+cd "${PS028_REPO_ROOT}"
 
 # 4. Verify handover package against all PS-028 criteria before submission
 python3 lab/verify_partner_handover.py \

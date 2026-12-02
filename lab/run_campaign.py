@@ -874,6 +874,12 @@ def reconcile_manifest_for_resume(
                 f"manifest has '{manifest_op}'"
             )
 
+    if any(attempt.validity == "CLEANUP_FAILURE" for slot in manifest.matrix_slots for attempt in slot.attempts):
+        raise CampaignResumeError("Cleanup failure requires operator recovery and a new campaign")
+    for record in (manifest.output_dir / "trials").glob("*/failed_attempt_record.json"):
+        if json.loads(record.read_text())["validity"] == "CLEANUP_FAILURE":
+            raise CampaignResumeError(f"Cleanup fail-stop recorded in {record}")
+
     verified_completed = 0
     for slot in manifest.matrix_slots:
         if slot.status == "COMPLETED":
@@ -1203,7 +1209,7 @@ class CampaignRunner:
         self.trial_timeout = trial_timeout
         self.browser_timeout = browser_timeout
         self.fail_fast_on_measurement = fail_fast_on_measurement
-        self.lab_lock_file = lab_lock_file or concurrency.DEFAULT_LAB_LOCK_FILE
+        self.lab_lock_file = concurrency.resolve_lab_lock_file(lab_lock_file, is_live=not is_simulation)
         self.lock_timeout = lock_timeout
         self.exit_on_interruption = exit_on_interruption
         self.browser_cmd_override = browser_cmd_override
@@ -1433,6 +1439,7 @@ class CampaignRunner:
         start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         trial_result: Optional[Dict[str, Any]] = None
+        cleanup_outcome = {}
         exec_error: Optional[str] = None
 
         self._active_slot = slot
@@ -1460,6 +1467,7 @@ class CampaignRunner:
                 skip_baseline_check=False,
                 lock_file=self.lab_lock_file,
                 lock_timeout=self.lock_timeout,
+                cleanup_outcome=cleanup_outcome,
                 caller_manages_signals=True,
                 coordinator=self.coordinator,
                 raw_cmd_override=self.browser_cmd_override
@@ -1489,31 +1497,9 @@ class CampaignRunner:
             if trial_result:
                 cleanup_status = trial_result.get("cleanup_status", {})
             else:
-                # Trial failed before writing result: check whether baseline is clean
-                baseline_ok = False
-                baseline_errs: List[str] = []
-                try:
-                    baseline_ok = impair.self_test_baseline(dry_run=self.is_simulation)
-                    if not baseline_ok:
-                        baseline_errs.append("Post-interruption baseline verification failed")
-                except Exception as b_exc:
-                    baseline_errs.append(f"baseline check error: {b_exc}")
-
-                if not baseline_ok:
-                    try:
-                        impair.clear_impairments(dry_run=self.is_simulation)
-                        baseline_ok = impair.self_test_baseline(dry_run=self.is_simulation)
-                        if not baseline_ok:
-                            baseline_errs.append("Baseline not clean after clear_impairments")
-                    except Exception as c_err:
-                        baseline_errs.append(f"impairment clear error: {c_err}")
-
-                cleanup_status = {
-                    "scenario_restored": baseline_ok,
-                    "baseline_verified": baseline_ok,
-                    "profile_cleaned": True,
-                    "lock_released": True,
-                    "errors": baseline_errs
+                cleanup_status = cleanup_outcome or {
+                    "restoration_required": False, "restoration_attempted": False,
+                    "scenario_restored": None, "baseline_verified": None, "errors": [],
                 }
 
             scenario_restored = cleanup_status.get("scenario_restored", False)
@@ -1528,7 +1514,10 @@ class CampaignRunner:
 
             # Extra verification of baseline state using impair.self_test_baseline
             try:
-                post_baseline_ok = impair.self_test_baseline(dry_run=self.is_simulation)
+                post_baseline_ok = impair.self_test_baseline(dry_run=self.is_simulation, lock_file=self.lab_lock_file)
+                cleanup_status["post_trial_baseline_verified"] = bool(post_baseline_ok)
+                if baseline_verified is None:
+                    baseline_verified = bool(post_baseline_ok)
                 if not post_baseline_ok:
                     baseline_verified = False
                     cleanup_errors.append("Post-trial self_test_baseline returned False")
@@ -1552,7 +1541,8 @@ class CampaignRunner:
                 }
 
             # Check for cleanup/baseline failure
-            if not scenario_restored or not baseline_verified or len(cleanup_errors) > 0:
+            restoration_failed = cleanup_status.get("restoration_required", True) and not scenario_restored
+            if restoration_failed or not baseline_verified or cleanup_errors:
                 err_details = "; ".join(cleanup_errors) if cleanup_errors else "Baseline not verified"
                 timestamps = (
                     trial_result.get("timestamps", {})
@@ -1585,7 +1575,7 @@ class CampaignRunner:
                     http_outcome=http_outcome,
                     network_observations=network_observations,
                     cleanup_status=cleanup_status,
-                    error_message=f"CLEANUP OR BASELINE FAILURE: {err_details}",
+                    error_message=f"CLEANUP OR BASELINE FAILURE: {err_details}" + (f" (trial: {exec_error})" if exec_error else ""),
                     slot_id=slot.slot_id,
                     scenario_id=slot.scenario_id,
                     browser=slot.browser,

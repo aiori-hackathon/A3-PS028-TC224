@@ -35,6 +35,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, call, patch
 
+from lab.test_concurrency import provision_fixture_lock
 import lab.concurrency as concurrency
 import lab.impair as impair
 import lab.teardown as teardown
@@ -68,6 +69,7 @@ class TestSafeTeardown(unittest.TestCase):
         self.resolv_source = self.temp_dir / "cl_resolv.conf"
         self.resolv_source.write_text("nameserver 10.0.1.1\n", encoding="utf-8")
         self.live_namespaces = list(teardown.PROJECT_NAMESPACES)
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)

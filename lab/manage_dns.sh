@@ -32,7 +32,7 @@ fi
 CONFIG_BAK="${CONFIG_FILE}.bak"
 
 RESOLV_CONF_SOURCE="${SCRIPT_DIR}/cl_resolv.conf"
-LOCK_FILE="${SCRIPT_DIR}/.verify_dns.lock"
+LOCK_FILE="${INSTALLED_LIBEXEC}/lab/.verify_dns.lock"
 
 NS_RT="ps028-rt"
 NS_CL="ps028-cl"
@@ -518,7 +518,7 @@ start_dns() {
         --port "$BIND_PORT" \
         --config "$CONFIG_FILE" \
         --log-file "$LOG_FILE" \
-        --pid-file "$PID_FILE" >> "$STDERR_LOG" 2>&1 &
+        --pid-file "$PID_FILE" >> "$STDERR_LOG" 2>&1 198<&- 200<&- &
 
     # Poll for socket readiness
     local count=0
@@ -754,6 +754,16 @@ usage() {
 # ------------------------------------------------------------------------------
 # Entry Point
 # ------------------------------------------------------------------------------
+case "${1:-}" in
+    start|stop|reload|setup-resolver|cleanup-resolver|recover-config)
+        check_root
+        if [[ "${PS028_SHELL_LOCK_OWNER:-}" == 1 ]]; then
+            /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" verify
+        else
+            exec /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" /bin/bash "$0" "$@"
+        fi
+        ;;
+esac
 case "${1:-}" in
     start)
         start_dns

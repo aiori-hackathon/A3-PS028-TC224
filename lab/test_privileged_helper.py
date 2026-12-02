@@ -35,6 +35,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import pwd
@@ -57,6 +58,7 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from lab.test_concurrency import provision_fixture_lock
 import lab.concurrency as concurrency
 import lab.identity as identity
 from lab.identity import UserIdentity
@@ -65,6 +67,7 @@ import lab.preflight as preflight
 import lab.privileged_helper as priv_helper
 import lab.run_campaign as run_campaign
 import lab.run_trial as run_trial
+import lab.teardown as teardown
 
 
 @contextlib.contextmanager
@@ -184,6 +187,7 @@ class TestLockCoordinationAndDeadlockPrevention(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_lock_coord_"))
         self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -255,7 +259,7 @@ class TestLockCoordinationAndDeadlockPrevention(unittest.TestCase):
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertNotIn("unrecognized arguments: --caller-holds-lock", res.stderr)
-        self.assertIn("Refusing to silently bypass lock", res.stderr)
+        self.assertIn("canonical production lab.lock", res.stderr)
 
     def test_start_capture_cli_verifies_parent_lock_and_avoids_deadlock(self):
         """
@@ -360,13 +364,8 @@ class TestBrowserIdentityAndPrivilegeDropping(unittest.TestCase):
         mock_exec.assert_called_once()
         cmd_called = mock_exec.call_args[1].get("cmd") or mock_exec.call_args[0][0]
 
-        # Sudo for network namespace entry
-        self.assertEqual(cmd_called[0], "sudo")
-        self.assertEqual(cmd_called[1], "-n")
-        self.assertEqual(cmd_called[2], "ip")
-        self.assertEqual(cmd_called[3], "netns")
-        self.assertEqual(cmd_called[4], "exec")
-        self.assertEqual(cmd_called[5], "ps028-cl")
+        self.assertEqual(cmd_called[:6], ["sudo", "-n", "/usr/bin/python3", "-I",
+                                             str(priv_helper.INSTALLED_HELPER_PATH), "launch-snap-browser"])
 
         # Privilege dropping to UID 1000
         cmd_str = " ".join(cmd_called)
@@ -375,6 +374,49 @@ class TestBrowserIdentityAndPrivilegeDropping(unittest.TestCase):
             f"Command must drop privileges to UID 1000: {cmd_str}"
         )
         self.assertIn("/snap/bin/chromium", cmd_called)
+
+    def test_native_firefox_uses_authenticated_namespace_and_operator_environment(self):
+        profile = self.temp_dir / "profile"
+        profile.mkdir()
+        args = priv_helper.build_parser().parse_args([
+            "launch-snap-browser", "--native", "--reuid=1000", "--regid=1000",
+            "--snap-name=firefox", "--", "/usr/bin/firefox", "--profile", str(profile),
+            "http://trial-unit.he.test/",
+        ])
+        with authorized_invoking_identity(), patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "validate_browser_executable", return_value=Path("/usr/bin/firefox")), \
+             patch.object(priv_helper, "is_snap_browser", return_value=False), \
+             patch.object(priv_helper, "verify_caller_holds_lock") as verify, patch("os.execve") as execute:
+            priv_helper.launch_snap_browser_main(args)
+        verify.assert_called_once_with(concurrency.PRODUCTION_LAB_LOCK_FILE)
+        program, argv, env = execute.call_args.args
+        self.assertEqual(argv[:9], [program, "netns", "exec", "ps028-cl", "/usr/bin/setpriv",
+                                   "--reuid=1000", "--regid=1000", "--init-groups", "/usr/bin/env"])
+        self.assertIn(f"MOZ_LOG_FILE={profile}/moz_telemetry.log", argv)
+        self.assertLess(argv.index("-i"), argv.index("/usr/bin/firefox"))
+        self.assertEqual(set(env), {"PATH"})
+
+    def test_native_firefox_passes_validated_resolved_executable_consistently(self):
+        profile = self.temp_dir / "profile"
+        profile.mkdir()
+        resolved_ff = Path("/opt/ps028-firefox-159.0/firefox")
+        args = priv_helper.build_parser().parse_args([
+            "launch-snap-browser", "--native", "--reuid=1000", "--regid=1000",
+            "--snap-name=firefox", "--", "/usr/bin/firefox", "--profile", str(profile),
+            "http://trial-unit.he.test/",
+        ])
+        with authorized_invoking_identity(), patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "validate_browser_executable", return_value=resolved_ff) as val_exe, \
+             patch.object(priv_helper, "is_snap_browser", return_value=False), \
+             patch.object(priv_helper, "verify_caller_holds_lock") as verify, patch("os.execve") as execute:
+            priv_helper.launch_snap_browser_main(args)
+        val_exe.assert_called_once_with("/usr/bin/firefox", is_test_fixture=False)
+        verify.assert_called_once_with(concurrency.PRODUCTION_LAB_LOCK_FILE)
+        program, argv, env = execute.call_args.args
+        self.assertEqual(program, "/usr/sbin/ip")
+        self.assertIn(str(resolved_ff), argv)
+        self.assertNotIn("/usr/bin/firefox", argv)
+        self.assertEqual(set(env), {"PATH"})
 
     def test_strict_refusal_to_substitute_curl_for_browser(self):
         """Must strictly refuse to substitute curl for real browser."""
@@ -615,17 +657,10 @@ class TestSnapBrowserNamespaceMountsAndLaunch(unittest.TestCase):
         mock_exec.assert_called_once()
         cmd = mock_exec.call_args[1].get("cmd") or mock_exec.call_args[0][0]
 
-        # Verify command does NOT contain unshare or launch-snap-browser
+        self.assertEqual(cmd[:6], ["sudo", "-n", "/usr/bin/python3", "-I",
+                                   str(priv_helper.INSTALLED_HELPER_PATH), "launch-snap-browser"])
+        self.assertIn("--native", cmd)
         self.assertNotIn("unshare", cmd)
-        self.assertNotIn("launch-snap-browser", cmd)
-
-        # Verify netns exec and privilege drop
-        self.assertEqual(cmd[0], "sudo")
-        self.assertEqual(cmd[1], "-n")
-        self.assertEqual(cmd[2], "ip")
-        self.assertEqual(cmd[3], "netns")
-        self.assertEqual(cmd[4], "exec")
-        self.assertEqual(cmd[5], "ps028-cl")
         cmd_str = " ".join(cmd)
         self.assertTrue("--reuid=1000" in cmd_str or "sudo -u" in cmd_str)
         self.assertIn("/usr/bin/google-chrome", cmd)
@@ -651,23 +686,9 @@ class TestSnapBrowserNamespaceMountsAndLaunch(unittest.TestCase):
         mock_exec.assert_called_once()
         cmd = mock_exec.call_args[1].get("cmd") or mock_exec.call_args[0][0]
 
-        # Enters client netns
-        self.assertEqual(cmd[0], "sudo")
-        self.assertEqual(cmd[1], "-n")
-        self.assertEqual(cmd[2], "ip")
-        self.assertEqual(cmd[3], "netns")
-        self.assertEqual(cmd[4], "exec")
-        self.assertEqual(cmd[5], "ps028-cl")
-
-        # Creates private mount namespace
-        self.assertEqual(cmd[6], "unshare")
-        self.assertEqual(cmd[7], "--mount")
-        self.assertEqual(cmd[8], "--propagation")
-        self.assertEqual(cmd[9], "private")
-
-        # Invokes launch-snap-browser helper with dropped UID/GID
-        self.assertEqual(cmd[10], sys.executable)
-        self.assertEqual(cmd[12], "launch-snap-browser")
+        self.assertEqual(cmd[:6], ["sudo", "-n", "/usr/bin/python3", "-I",
+                                   str(priv_helper.INSTALLED_HELPER_PATH), "launch-snap-browser"])
+        self.assertNotIn("--native", cmd)
         self.assertIn("--reuid=1000", cmd)
         self.assertIn("--regid=1000", cmd)
         self.assertIn("--snap-name=chromium", cmd)
@@ -1306,6 +1327,7 @@ class TestCaptureLifecycleAndSafety(unittest.TestCase):
     """Tests for packet capture lifecycle, graceful SIGINT shutdown, and safety."""
 
     def setUp(self):
+        self.enterContext(patch("os.fchown"))
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_cap_lifecycle_"))
         self.pcap_file = self.temp_dir / "test.pcap"
         self.log_file = self.temp_dir / "tcpdump.log"
@@ -1983,6 +2005,7 @@ class TestTruthfulCleanupAndFailStopSafety(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_truth_clean_"))
+        provision_fixture_lock(self, self.temp_dir / ".lab.lock")
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -2050,7 +2073,7 @@ class TestTruthfulCleanupAndFailStopSafety(unittest.TestCase):
         clear_impairments must fail when helper fails, and must never report success.
         """
         with self.assertRaises(priv_helper.PrivilegedHelperError):
-            impair.clear_impairments(dry_run=False)
+            impair.clear_impairments(dry_run=False, lock_file=self.temp_dir / ".lab.lock")
 
     @patch("lab.impair.save_dns_config_atomically", side_effect=PermissionError("Permission denied: dns_config.json"))
     @patch("lab.impair.is_root", return_value=True)
@@ -2146,6 +2169,7 @@ class TestS6PrivilegeBoundaryAndLifecycle(unittest.TestCase):
         shutil.copy2(impair.DNS_CONFIG_FILE, self.dns_config_file)
         shutil.copy2(impair.DEFAULT_SCENARIOS_PATH, self.scenarios_file)
         self.dns_pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        provision_fixture_lock(self, self.lab_lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -2243,7 +2267,7 @@ class TestS6PrivilegeBoundaryAndLifecycle(unittest.TestCase):
             config_file=self.dns_config_file,
             backup_file_a3=self.dns_bak_a3,
             backup_file_a4=self.dns_bak_a4,
-            lock_file=self.dns_lock_file
+            lock_file=self.lab_lock_file
         )
 
         mock_helper.assert_called_once()
@@ -2582,6 +2606,7 @@ class TestPrivilegedHelperS5Commands(unittest.TestCase):
                     output_jsonl=jsonl_path,
                     caller_holds_lock=False,
                     lock_file=temp_dir / "test.lock",
+                    is_test_fixture=True,
                     in_netns=True,
                     allow_loopback=True
                 )
@@ -3436,7 +3461,7 @@ class TestPrivilegedHelperSecurityHardenings(unittest.TestCase):
         self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "s.json", priv_helper.FileOperationType.STATE_FILE).suffix, ".json")
         self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "cfg.json", priv_helper.FileOperationType.CONFIG_FILE).suffix, ".json")
         self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "b.bak", priv_helper.FileOperationType.BACKUP_FILE).suffix, ".bak")
-        self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "k.lock", priv_helper.FileOperationType.LOCK_FILE).suffix, ".lock")
+        self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "k.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=True).suffix, ".lock")
         self.assertEqual(priv_helper.validate_operation_path(self.temp_dir / "d.jsonl", priv_helper.FileOperationType.DATA_FILE).suffix, ".jsonl")
 
     def test_verify_trusted_parent_directory_root_execution_requires_root_ownership(self):
@@ -3698,10 +3723,10 @@ class TestPrivilegedHelperSecurityHardenings(unittest.TestCase):
                 priv_helper.validate_operation_path("/run/test.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
             with self.assertRaises(priv_helper.PrivilegedHelperError):
                 priv_helper.validate_operation_path("/var/run/test.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
-            res_lock1 = priv_helper.validate_operation_path("/run/ps028/test.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
-            self.assertEqual(str(res_lock1), "/run/ps028/test.lock")
-            res_lock2 = priv_helper.validate_operation_path("/var/run/ps028/test.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
-            self.assertIn(str(res_lock2), ("/run/ps028/test.lock", "/var/run/ps028/test.lock"))
+            res_lock1 = priv_helper.validate_operation_path("/run/ps028/lab.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
+            self.assertEqual(str(res_lock1), "/run/ps028/lab.lock")
+            res_lock2 = priv_helper.validate_operation_path("/var/run/ps028/lab.lock", priv_helper.FileOperationType.LOCK_FILE, is_test_fixture=False)
+            self.assertIn(str(res_lock2), ("/run/ps028/lab.lock", "/var/run/ps028/lab.lock"))
 
             # STATE_FILE: broad /run and /var/run rejected, dedicated /run/ps028, /var/run/ps028, /var/lib/ps028 accepted
             with self.assertRaises(priv_helper.PrivilegedHelperError):
@@ -4253,6 +4278,7 @@ class TestDedicatedNginxWorkerIdentity(unittest.TestCase):
             "}\n",
             encoding="utf-8"
         )
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -4828,6 +4854,106 @@ class TestBrowserExecutableHardening(unittest.TestCase):
                 priv_helper.validate_browser_executable(unapproved_link, is_test_fixture=False)
             self.assertIn("unauthorized", str(cm.exception).lower())
 
+    def test_pinned_partner_firefox_in_approved_browser_paths_and_symlink_resolution(self):
+        """Exact pinned Firefox path /opt/ps028-firefox-159.0/firefox is allowlisted and validated securely."""
+        pinned = "/opt/ps028-firefox-159.0/firefox"
+        self.assertIn(pinned, priv_helper.APPROVED_BROWSER_PATHS)
+        self.assertIn("/usr/bin/firefox", priv_helper.APPROVED_BROWSER_PATHS)
+        self.assertFalse(any("firefox-measurement" in p or p.startswith("/home") for p in priv_helper.APPROVED_BROWSER_PATHS))
+
+        import stat as _stat
+        raw_ff = Path("/usr/bin/firefox")
+        resolved_ff = Path(pinned)
+        ancestors = {Path("/"), Path("/opt"), Path("/opt/ps028-firefox-159.0"), Path("/usr"), Path("/usr/bin")}
+        overrides = {}
+
+        def make_stat(is_dir, uid=0, mode=0o755):
+            st_mode = (_stat.S_IFDIR if is_dir else _stat.S_IFREG) | mode
+            return os.stat_result((st_mode, 100, 1, 1, uid, uid, 0, 0, 0, 0))
+
+        orig_exists = Path.exists
+        orig_resolve = Path.resolve
+        orig_is_file = Path.is_file
+        orig_stat = Path.stat
+        orig_access = os.access
+
+        def fake_exists(p):
+            if p in (raw_ff, resolved_ff) or p in ancestors or p in overrides:
+                return True
+            return orig_exists(p)
+
+        def fake_resolve(p, strict=False):
+            if p == raw_ff:
+                return overrides.get("resolved_target", resolved_ff)
+            if p == resolved_ff:
+                return resolved_ff
+            return orig_resolve(p, strict=strict)
+
+        def fake_is_file(p):
+            if p in (resolved_ff, raw_ff) or p == overrides.get("resolved_target"):
+                return True
+            return orig_is_file(p)
+
+        def fake_stat(p, *args, **kwargs):
+            if p in overrides:
+                return overrides[p]
+            if p in (resolved_ff, raw_ff):
+                return make_stat(False, uid=0, mode=0o755)
+            if p in ancestors:
+                return make_stat(True, uid=0, mode=0o755)
+            return orig_stat(p, *args, **kwargs)
+
+        def fake_access(p, mode):
+            if Path(p) in (resolved_ff, raw_ff) or Path(p) == overrides.get("resolved_target"):
+                return True
+            return orig_access(p, mode)
+
+        with patch.object(Path, "exists", fake_exists), \
+             patch.object(Path, "resolve", fake_resolve), \
+             patch.object(Path, "is_file", fake_is_file), \
+             patch.object(Path, "stat", fake_stat), \
+             patch("os.access", fake_access):
+            self.assertEqual(priv_helper.validate_browser_executable("/usr/bin/firefox", is_test_fixture=False), resolved_ff)
+            self.assertEqual(priv_helper.validate_browser_executable(pinned, is_test_fixture=False), resolved_ff)
+
+            # Non-root binary owner rejected
+            overrides[resolved_ff] = make_stat(False, uid=1000, mode=0o755)
+            with self.assertRaises(priv_helper.BrowserValidationError):
+                priv_helper.validate_browser_executable("/usr/bin/firefox", is_test_fixture=False)
+
+            # Group-writable / world-writable binary rejected
+            for bad_mode in (0o775, 0o777):
+                overrides[resolved_ff] = make_stat(False, uid=0, mode=bad_mode)
+                with self.assertRaises(priv_helper.BrowserValidationError):
+                    priv_helper.validate_browser_executable(pinned, is_test_fixture=False)
+            del overrides[resolved_ff]
+
+            # Non-root or writable ancestor rejected
+            overrides[Path("/opt/ps028-firefox-159.0")] = make_stat(True, uid=1000, mode=0o755)
+            with self.assertRaises(priv_helper.BrowserValidationError):
+                priv_helper.validate_browser_executable(pinned, is_test_fixture=False)
+            overrides[Path("/opt/ps028-firefox-159.0")] = make_stat(True, uid=0, mode=0o775)
+            with self.assertRaises(priv_helper.BrowserValidationError):
+                priv_helper.validate_browser_executable(pinned, is_test_fixture=False)
+            del overrides[Path("/opt/ps028-firefox-159.0")]
+
+            # Symlink resolving to unapproved alternative target rejected
+            alt_target = self.temp_dir / "firefox"
+            alt_target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            alt_target.chmod(0o755)
+            overrides["resolved_target"] = alt_target
+            with self.assertRaises(priv_helper.BrowserValidationError):
+                priv_helper.validate_browser_executable("/usr/bin/firefox", is_test_fixture=False)
+
+        # Arbitrary / home-directory Firefox locations remain rejected
+        for unapproved in (
+            "/opt/other-firefox/firefox",
+            "/home/indrani/opt/firefox-measurement/firefox",
+            str(alt_target),
+        ):
+            with self.assertRaises(priv_helper.BrowserValidationError):
+                priv_helper.validate_browser_executable(unapproved, is_test_fixture=False)
+
 
 class TestStatusNonDestructiveObservation(unittest.TestCase):
     """
@@ -4920,6 +5046,7 @@ class TestProcessLifecycleAndSignalingSecurity(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_proc_test_"))
+        provision_fixture_lock(self, self.temp_dir / "nginx.lock")
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -5099,7 +5226,7 @@ class TestProcessLifecycleAndSignalingSecurity(unittest.TestCase):
         mock_proc_locks.write_text(f"1: FLOCK  ADVISORY  WRITE 99999 {dev_ino} 0 EOF\n", encoding="utf-8")
 
         with patch("fcntl.flock", side_effect=BlockingIOError), \
-             patch("lab.privileged_helper.get_process_ancestors", return_value={os.getpid(), 1}):
+             patch("lab.concurrency.get_process_ancestors", return_value={os.getpid(), 1}):
             with self.assertRaises(concurrency.LabLockError) as ctx:
                 priv_helper.verify_caller_holds_lock(lock_file, proc_locks_path=mock_proc_locks)
             self.assertIn("unrelated", str(ctx.exception).lower())
@@ -5601,6 +5728,7 @@ class TestInstalledScenarioConfigLayout(unittest.TestCase):
         (self.installed_lab / "__init__.py").write_text("", encoding="utf-8")
         shutil.copy2(REPO_ROOT / "lab" / "scenarios.yaml", self.installed_lab / "scenarios.yaml")
         (self.installed_lab / "dns_config.json").write_text("{}\n", encoding="utf-8")
+        provision_fixture_lock(self, self.temp_dir / ".lab.lock")
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -5877,6 +6005,7 @@ class TestInstalledScenarioConfigLayout(unittest.TestCase):
         )
         canonical = layout["scenarios_path"]
         allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.LOCK_FILE] = [self.temp_dir]
         allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
         file_stat = self._stat_result(stat.S_IFREG | 0o644, uid=0, gid=0, ino=20)
         real_open = os.open
@@ -6085,7 +6214,7 @@ class TestCaptureRuntimePidLifecycle(unittest.TestCase):
              patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_roots_with_runtime()), \
              patch("lab.privileged_helper.verify_trusted_parent_directory", return_value=None), \
              patch("os.fchown"), \
-             patch("lab.privileged_helper._chown_file", side_effect=RuntimeError("post-pid-write failure")), \
+             patch("lab.privileged_helper.safe_write_pid_file", side_effect=RuntimeError("pid-write failure")), \
              patch("subprocess.Popen", side_effect=_popen_side), \
              patch("os.kill"):
             with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
@@ -6418,6 +6547,399 @@ class TestCaptureRuntimePidLifecycle(unittest.TestCase):
         self.assertFalse(runtime_pid.exists())
         probed = [c.args[0] for c in spy_lexists.call_args_list]
         self.assertEqual(probed, [str(runtime_pid), str(sidecar_pid)])
+
+
+class TestProductionRuntimeLockIntegration(unittest.TestCase):
+    """
+    End-to-end regression coverage for the JARVIS Chrome S0 lock-path mismatch and
+    production runtime lock integration across run_trial, run_campaign, impair,
+    teardown, and privileged_helper.
+    """
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_prod_lock_integ_"))
+        self.prod_runtime_dir = self.temp_dir / "run_ps028"
+        self.prod_runtime_dir.mkdir(mode=0o755)
+        self.prod_lock_file = self.prod_runtime_dir / "lab.lock"
+        self.prod_lock_file.write_text("", encoding="utf-8")
+        self.prod_lock_file.chmod(0o644)
+        self.installed_root = self.temp_dir / "installed_ps028"
+        self.installed_lab = self.installed_root / "lab"
+        self.installed_lab.mkdir(parents=True)
+        shutil.copy2(impair.DEFAULT_SCENARIOS_PATH, self.installed_lab / "scenarios.yaml")
+        self.repo_lock_file = priv_helper.SCRIPT_DIR / ".lab.lock"
+        provision_fixture_lock(self, self.prod_lock_file)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _allowed_lock_roots(self):
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.LOCK_FILE] = [self.prod_runtime_dir]
+        allowed[priv_helper.FileOperationType.CONFIG_FILE] = [self.installed_root]
+        return allowed
+
+    def test_01_privileged_helper_rejects_repo_local_lock_across_actions(self):
+        """
+        Reproduces the JARVIS rejection boundary: under root non-fixture execution,
+        repo-local lab/.lab.lock is strictly rejected by restore-baseline, apply-scenario,
+        verify-baseline, apply-dns, restore-dns, start-nginx, and stop-nginx.
+        """
+        repo_lock = Path(os.path.abspath(str(priv_helper.SCRIPT_DIR / ".lab.lock")))
+        with patch("os.geteuid", return_value=0), \
+             patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+             patch.object(priv_helper, "SOURCE_REPO_ROOT", None):
+            for fn, kwargs in [
+                (priv_helper.restore_baseline_privileged, {"caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.apply_scenario_privileged, {"scenario_id": "S0", "scenarios_path": self.installed_lab / "scenarios.yaml", "caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.verify_baseline_privileged, {"caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.apply_dns_delays_privileged, {"a_delay_ms": 0, "aaaa_delay_ms": 0, "caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.restore_dns_privileged, {"caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.start_nginx_privileged, {"caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+                (priv_helper.stop_nginx_privileged, {"caller_holds_lock": True, "lock_file": repo_lock, "is_test_fixture": False}),
+            ]:
+                with self.subTest(func=fn.__name__):
+                    with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                        fn(**kwargs)
+                    self.assertIn("outside approved directories", str(ctx.exception))
+
+    def test_02_standalone_live_trial_cli_selects_and_propagates_production_lock_via_readonly_flock(self):
+        """
+        Simulates the exact JARVIS operator invocation:
+        `python3 lab/run_trial.py --scenario S0 --browser google-chrome ...`
+        from the repo checkout without PS028_PRODUCTION_MODE set, with a 0o644 runtime lock
+        whose O_RDWR raises PermissionError (forcing O_RDONLY flock).
+        Verifies the same production lock path propagates through validate_lab_readiness,
+        acquire_lab_lock, apply_scenario -> clear_impairments -> restore-baseline,
+        apply-scenario, start-capture, stop-capture, and finally cleanup + self_test_baseline,
+        and passes privileged helper path confinement & /proc/locks verification.
+        """
+        out_dir = self.temp_dir / "pilot_trial_out"
+        state_file = self.temp_dir / ".impair_state.json"
+        helper_calls = []
+        real_open = os.open
+
+        def ro_only_prod_lock_open(path, flags, *args, **kwargs):
+            if os.path.abspath(str(path)) == str(self.prod_lock_file.resolve()) and (flags & os.O_RDWR):
+                raise PermissionError(13, "Permission denied (root:root 0644)")
+            return real_open(path, flags, *args, **kwargs)
+
+        def fake_run_helper(action, extra_args=None, caller_holds_lock=True, lock_file=None, **kwargs):
+            helper_calls.append((action, caller_holds_lock, Path(lock_file) if lock_file else None))
+            # Verify against the REAL privileged_helper lock path confinement & lock ownership check!
+            with patch("os.geteuid", return_value=0), \
+                 patch.object(priv_helper, "IS_INSTALLED_LAYOUT", True), \
+                 patch.object(priv_helper, "SOURCE_REPO_ROOT", None), \
+                 patch.object(priv_helper, "PRIVILEGED_OPERATION_ALLOWED_ROOTS", self._allowed_lock_roots()):
+                validated_lock = priv_helper.validate_operation_path(
+                    lock_file,
+                    priv_helper.FileOperationType.LOCK_FILE,
+                    "lock_file",
+                    allow_symlinks=False,
+                    is_test_fixture=False,
+                )
+                with priv_helper.coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=validated_lock):
+                    pass
+
+            if action == "verify-baseline":
+                return {"status": "OK", "all_passed": True, "errors": []}
+            if action == "start-capture":
+                pcap_idx = extra_args.index("--output-pcap") + 1
+                pcap_p = Path(extra_args[pcap_idx])
+                log_idx = extra_args.index("--log-file") + 1
+                log_p = Path(extra_args[log_idx])
+                pcap_p.write_bytes(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+                log_p.write_text("tcpdump: listening on ps028-cl-rt\n", encoding="utf-8")
+                return {
+                    "status": "OK",
+                    "parent_pid": 44100,
+                    "tcpdump_pid": 44100,
+                    "pcap_path": str(pcap_p),
+                    "log_path": str(log_p),
+                    "start_time": "2026-12-02T12:39:38Z",
+                }
+            if action == "stop-capture":
+                return {"status": "OK"}
+            return {"status": "OK"}
+
+        readiness_ok = {
+            "status": "PASS",
+            "is_simulation": False,
+            "checks": {
+                "browser": {"name": "google-chrome", "path": "/usr/bin/google-chrome", "version": "156.0.8078.73", "valid": True},
+                "lab_lock": {"valid": True, "path": str(self.prod_lock_file)},
+            },
+            "errors": [],
+        }
+        browser_ok = {
+            "name": "google-chrome",
+            "executable": "/usr/bin/google-chrome",
+            "exit_code": 0,
+            "timed_out": False,
+            "duration_ms": 50.0,
+            "stdout": "<html>OK</html>",
+            "stderr": "",
+            "http_status": 200,
+            "success": True,
+            "winning_family": "IPv6",
+        }
+
+        dns_pid = self.temp_dir / "dns.pid"
+        dns_pid.write_text(str(os.getpid()))
+        self.enterContext(patch.object(impair, "resolve_dns_pid_file", return_value=dns_pid))
+        self.enterContext(patch.object(impair, "verify_dns_process_identity", return_value=os.getpid()))
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+             patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+             patch("os.open", side_effect=ro_only_prod_lock_open), \
+             patch("lab.impair.is_root", return_value=False), \
+             patch("lab.impair.STATE_FILE", state_file), \
+             patch("lab.privileged_helper.run_helper_action", side_effect=fake_run_helper), \
+             patch("lab.run_trial.validate_lab_readiness", return_value=readiness_ok) as mock_ready, \
+             patch("lab.run_trial.get_browser_uid_gid", return_value=(1000, 1000)), \
+             patch("lab.run_trial.get_browser_env", return_value={}), \
+             patch("lab.run_trial.verify_browser_paths_writable"), \
+             patch("lab.run_trial.confirm_capture_ready", return_value=True), \
+             patch("lab.run_trial.run_browser", return_value=browser_ok), \
+             patch("sys.argv", [
+                 "run_trial.py",
+                 "--scenario", "S0",
+                 "--browser", "google-chrome",
+                 "--trial-id", "trial-pilot-chrome-20261202123937",
+                 "--output-dir", str(out_dir),
+                 "--json",
+             ]):
+            rc = run_trial.main()
+
+        self.assertEqual(rc, 0)
+        self.assertTrue((out_dir / "result.json").is_file())
+        mock_ready.assert_called_once()
+        # Every single helper action received the exact production lock path and proper caller_holds_lock!
+        expected_actions = [c[0] for c in helper_calls]
+        self.assertIn("restore-baseline", expected_actions)
+        self.assertIn("apply-scenario", expected_actions)
+        self.assertIn("start-capture", expected_actions)
+        self.assertIn("stop-capture", expected_actions)
+        self.assertIn("verify-baseline", expected_actions)
+        for action, held, lpath in helper_calls:
+            self.assertTrue(held, f"Expected caller_holds_lock=True for action '{action}' inside trial lock")
+            self.assertEqual(lpath, self.prod_lock_file, f"Action '{action}' received wrong lock path: {lpath}")
+
+    def test_03_real_subprocess_helper_verifies_readonly_flock_via_proc_locks(self):
+        """
+        Real process/kernel test: parent acquires 0o644 lock via O_RDONLY fallback (no write permission),
+        and spawns a real privileged_helper.py subprocess with --caller-holds-lock --lock-file.
+        Verifies real /proc/locks ancestor ownership succeeds without deadlocking.
+        """
+        with concurrency.acquire_lab_lock(lock_path=self.prod_lock_file):
+            command = [sys.executable, "-c",
+                       "import sys; from pathlib import Path; from lab.concurrency import verify_caller_holds_lock; "
+                       "verify_caller_holds_lock(Path(sys.argv[1]))", str(self.prod_lock_file)]
+            # The intermediate shell stays alive while its child verifies the ancestor.
+            subprocess.run(["bash", "-c", '"$@"; exit $?', "bash", *command], check=True)
+
+    def test_04_strict_partner_campaign_defaults_to_production_lock_and_propagates_to_recovery(self):
+        """
+        CampaignRunner(..., strict_partner=True) resolves self.lab_lock_file to /run/ps028/lab.lock
+        even from a local repo checkout without PS028_PRODUCTION_MODE=1, and propagates it to
+        run_trial and failure-recovery self_test_baseline / clear_impairments.
+        """
+        mock_browsers = {
+            "all_exact_match": True,
+            "browsers": {
+                "google-chrome": {"status": "READY", "pinned_expected": "156.0.8078.73"},
+                "firefox": {"status": "READY", "pinned_expected": "159.0"},
+            },
+        }
+        camp_dir = self.temp_dir / "partner_camp"
+        with patch.dict(os.environ, {}, clear=True), \
+             patch("lab.partner_preflight.get_browser_runtimes", return_value=mock_browsers):
+            runner = run_campaign.CampaignRunner(
+                scenarios=["S0", "S1", "S2", "S3", "S4", "S5", "S6"],
+                browsers=["google-chrome", "firefox"],
+                repetitions=20,
+                output_dir=camp_dir,
+                is_simulation=False,
+                strict_partner=True,
+                partner_institution="JARVIS Partner Lab",
+                operator_id="indrani",
+            )
+        self.assertEqual(runner.lab_lock_file, concurrency.PRODUCTION_LAB_LOCK_FILE)
+
+        # Verify propagation during failed slot attempt (Workstream C + B)
+        slot = run_campaign.MatrixSlot("S0_google-chrome_r1", 0, "S0", "google-chrome", 1)
+        runner.trials_dir.mkdir(parents=True, exist_ok=True)
+        readiness = {"status": "PASS", "checks": {"browser": {"name": "google-chrome",
+                     "path": "/usr/bin/google-chrome", "version": "fixture"}}}
+
+        def initial_check(**kwargs):
+            self.assertTrue(impair.self_test_baseline(dry_run=False, lock_file=self.prod_lock_file))
+            return readiness
+
+        with patch("lab.partner_preflight.get_browser_runtimes", return_value=mock_browsers), \
+             patch.object(run_trial, "validate_lab_readiness", side_effect=initial_check), \
+             patch.object(run_trial, "get_browser_uid_gid", return_value=(1000, 1000)), \
+             patch.object(run_trial, "get_browser_env", return_value={}), \
+             patch.object(run_trial, "verify_browser_paths_writable"), \
+             patch.object(impair, "apply_scenario", side_effect=RuntimeError("initialization failed")) as apply, \
+             patch.object(impair, "clear_impairments", side_effect=RuntimeError("restore rejected")), \
+             patch.object(impair, "self_test_baseline", return_value=True):
+            with self.assertRaises(run_campaign.CampaignHaltedError):
+                runner.run()
+        apply.assert_called_once()
+        records = list(runner.trials_dir.glob("*/failed_attempt_record.json"))
+        self.assertEqual(len(records), 1)
+        record = json.loads(records[0].read_text())
+        self.assertEqual(record["validity"], "CLEANUP_FAILURE")
+        self.assertFalse(record["cleanup_status"]["scenario_restored"])
+        self.assertTrue(record["cleanup_status"]["baseline_verified"])
+        self.assertIn("restore rejected", record["error_message"])
+        from lab.verify_partner_handover import _verify_trial_evidence
+        _verify_trial_evidence(camp_dir, slot.slot_id, "S0", "google-chrome", record, False)
+        self.assertEqual(json.loads(runner.manifest_path.read_text())["status"], "HALTED_ON_FAILURE")
+        self.assertFalse(records[0].with_name("capture.pcap").exists())
+        self.assertFalse(records[0].with_name("result.json").exists())
+
+    def test_05_standalone_pre_measurement_exception_produces_no_fabricated_result_json(self):
+        """
+        Reproduces Workstream C standalone failure semantics: when apply_scenario fails
+        before measurement initialization, run_trial propagates the exception, runs cleanup
+        with the exact target_lock, and never writes a fabricated result.json or capture.pcap.
+        """
+        out_dir = self.temp_dir / "standalone_fail_out"
+        readiness_ok = {
+            "status": "PASS",
+            "is_simulation": False,
+            "checks": {"browser": {"name": "google-chrome", "path": "/usr/bin/google-chrome", "version": "156.0.8078.73", "valid": True}},
+            "errors": [],
+        }
+        with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+             patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+             patch("lab.run_trial.validate_lab_readiness", return_value=readiness_ok), \
+             patch("lab.run_trial.get_browser_uid_gid", return_value=(1000, 1000)), \
+             patch("lab.run_trial.get_browser_env", return_value={}), \
+             patch("lab.run_trial.verify_browser_paths_writable"), \
+             patch("lab.impair.apply_scenario", side_effect=priv_helper.PrivilegedHelperError("simulated restore-baseline failure")), \
+             patch("lab.impair.clear_impairments", side_effect=priv_helper.PrivilegedHelperError("simulated cleanup failure")) as mock_clear, \
+             patch("lab.impair.self_test_baseline", return_value=True) as mock_base:
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                run_trial.run_trial(
+                    scenario_id="S0",
+                    browser_pref="google-chrome",
+                    trial_id="trial-pilot-chrome-fail",
+                    output_dir=out_dir,
+                    is_simulation=False,
+                )
+
+        self.assertFalse((out_dir / "result.json").exists())
+        self.assertFalse((out_dir / "capture.pcap").exists())
+        mock_clear.assert_called_once()
+        self.assertEqual(mock_clear.call_args.kwargs["lock_file"], self.prod_lock_file)
+        mock_base.assert_called_once()
+        self.assertEqual(mock_base.call_args.kwargs["lock_file"], self.prod_lock_file)
+
+    def test_06_self_test_baseline_does_not_claim_lock_when_unrelated_process_holds_it(self):
+        """
+        impair.self_test_baseline must use is_lock_held_by_current_thread(target_lock),
+        never is_lock_active(LAB_LOCK_FILE), so an unrelated process holding the lock
+        does not cause caller_holds_lock=True to be sent to verify-baseline.
+        """
+        q = multiprocessing.Queue()
+
+        def hold_briefly(lp, queue):
+            with concurrency.acquire_lab_lock(lock_path=Path(lp)):
+                queue.put("HELD")
+                time.sleep(0.4)
+
+        p = multiprocessing.Process(target=hold_briefly, args=(str(self.prod_lock_file), q))
+        p.start()
+        try:
+            self.assertEqual(q.get(timeout=3.0), "HELD")
+            with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+                 patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+                 patch("lab.impair.is_root", return_value=False), \
+                 patch("lab.impair.get_current_state", return_value=None), \
+                 patch("lab.impair.DNS_BACKUP_A4", self.temp_dir / "no_bak"), \
+                 patch("lab.impair.resolve_dns_pid_file", return_value=self.temp_dir / "dns.pid"), \
+                 patch("lab.privileged_helper.run_helper_action", return_value={"all_passed": True}) as mock_helper:
+                # Create dummy dns.pid pointing to current process for check 4
+                dns_pid = self.temp_dir / "dns.pid"
+                dns_pid.write_text(str(os.getpid()), encoding="utf-8")
+                with patch("lab.impair.verify_dns_process_identity", return_value=os.getpid()):
+                    impair.self_test_baseline(dry_run=False)
+            mock_helper.assert_called_once()
+            self.assertFalse(mock_helper.call_args.kwargs["caller_holds_lock"])
+            self.assertEqual(mock_helper.call_args.kwargs["lock_file"], self.prod_lock_file)
+        finally:
+            p.join(timeout=3.0)
+
+    def test_07_dns_unprivileged_delegation_uses_production_lab_lock_and_preserves_dns_lock(self):
+        """
+        Unprivileged apply_dns_delays / restore_dns_baseline without explicit lock_file
+        delegate with production lab lock (/run/ps028/lab.lock) instead of repo-local .verify_dns.lock,
+        while root execution still acquires LOCK_FILE (.verify_dns.lock).
+        """
+        with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+             patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+             patch("lab.impair.is_root", return_value=False), \
+             patch("lab.privileged_helper.run_helper_action", return_value={"status": "OK"}) as mock_helper:
+            impair.apply_dns_delays(a_delay_ms=0, aaaa_delay_ms=500, dry_run=False)
+            impair.restore_dns_baseline(dry_run=False)
+
+        self.assertEqual(mock_helper.call_count, 2)
+        self.assertEqual(mock_helper.call_args_list[0].kwargs["lock_file"], self.prod_lock_file)
+        self.assertEqual(mock_helper.call_args_list[1].kwargs["lock_file"], self.prod_lock_file)
+
+    def test_08_teardown_live_coordinates_on_production_lock_and_contends_with_live_trial(self):
+        """
+        teardown_lab(dry_run=False) without explicit lock_file acquires PRODUCTION_LAB_LOCK_FILE
+        and fails with LabLockError if a live trial process holds it.
+        """
+        q = multiprocessing.Queue()
+
+        def hold_prod_lock(lp, queue):
+            with concurrency.acquire_lab_lock(lock_path=Path(lp)):
+                queue.put("LOCKED")
+                time.sleep(0.4)
+
+        p = multiprocessing.Process(target=hold_prod_lock, args=(str(self.prod_lock_file), q))
+        p.start()
+        try:
+            self.assertEqual(q.get(timeout=3.0), "LOCKED")
+            with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+                 patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file):
+                with self.assertRaises(concurrency.LabLockError):
+                    teardown.teardown_lab(dry_run=False, lock_timeout=0.15)
+        finally:
+            p.join(timeout=3.0)
+
+    def test_09_readiness_fails_closed_when_production_lock_missing_or_symlink(self):
+        """
+        validate_lab_readiness(is_simulation=False) fails closed when production lock is missing
+        or replaced by a symlink, without falling back to lab/.lab.lock.
+        """
+        self.prod_lock_file.unlink()
+        with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+             patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+             patch("lab.teardown.get_topology_status", return_value=("ABSENT", [], ["ps028-cl"])), \
+             patch("shutil.which", return_value=None):
+            rep_missing = run_trial.validate_lab_readiness(is_simulation=False, skip_baseline=True)
+        self.assertEqual(rep_missing["status"], "FAIL")
+        self.assertFalse(rep_missing["checks"]["lab_lock"]["valid"])
+        self.assertEqual(rep_missing["checks"]["lab_lock"]["path"], str(self.prod_lock_file))
+
+        # Symlink at production lock path
+        real_target = self.temp_dir / "other.lock"
+        real_target.touch()
+        os.symlink(real_target, self.prod_lock_file)
+        with patch.object(concurrency, "PRODUCTION_RUNTIME_DIR", self.prod_runtime_dir), \
+             patch.object(concurrency, "PRODUCTION_LAB_LOCK_FILE", self.prod_lock_file), \
+             patch("lab.teardown.get_topology_status", return_value=("ABSENT", [], ["ps028-cl"])), \
+             patch("shutil.which", return_value=None):
+            rep_sym = run_trial.validate_lab_readiness(is_simulation=False, skip_baseline=True)
+        self.assertEqual(rep_sym["status"], "FAIL")
+        self.assertFalse(rep_sym["checks"]["lab_lock"]["valid"])
+        self.assertIn("symlink", rep_sym["checks"]["lab_lock"]["error"].lower())
 
 
 if __name__ == "__main__":

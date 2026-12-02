@@ -688,7 +688,10 @@ def reload_dns_server(
     initial_offset = target_log_file.stat().st_size if target_log_file.is_file() else 0
 
     # Stage 3: SIGHUP Signal Delivery
-    from lab.privileged_helper import safe_signal_process
+    if SCRIPT_DIR == Path("/usr/local/libexec/ps028/lab"):
+        from privileged_helper import safe_signal_process
+    else:
+        from lab.privileged_helper import safe_signal_process
     success, reason = safe_signal_process(
         pid,
         signal.SIGHUP,
@@ -774,6 +777,7 @@ def apply_dns_delays(
 
     if not is_root():
         import lab.privileged_helper as priv_helper
+        helper_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=True)
         extra = [
             "--a-delay", str(a_delay_ms),
             "--aaaa-delay", str(aaaa_delay_ms)
@@ -787,8 +791,8 @@ def apply_dns_delays(
         priv_helper.run_helper_action(
             "apply-dns",
             extra_args=extra,
-            caller_holds_lock=concurrency.is_lock_held_by_current_thread(lock_path),
-            lock_file=lock_path
+            caller_holds_lock=concurrency.is_lock_held_by_current_thread(helper_lock),
+            lock_file=helper_lock
         )
         return
 
@@ -841,6 +845,7 @@ def restore_dns_baseline(
 
     if not is_root():
         import lab.privileged_helper as priv_helper
+        helper_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=True)
         extra = []
         if config_file:
             extra.extend(["--config-file", str(config_file)])
@@ -849,8 +854,8 @@ def restore_dns_baseline(
         priv_helper.run_helper_action(
             "restore-dns",
             extra_args=extra if extra else None,
-            caller_holds_lock=concurrency.is_lock_held_by_current_thread(lock_path),
-            lock_file=lock_path
+            caller_holds_lock=concurrency.is_lock_held_by_current_thread(helper_lock),
+            lock_file=helper_lock
         )
         return
 
@@ -893,7 +898,12 @@ def restore_dns_baseline(
 # nftables Impairment Management (Project Table Invariance)
 # ==============================================================================
 
-def apply_nftables_rules(rules: List[str], dry_run: bool = False, scenario_id: Optional[str] = None) -> None:
+def apply_nftables_rules(
+    rules: List[str],
+    dry_run: bool = False,
+    scenario_id: Optional[str] = None,
+    lock_file: Optional[Path] = None,
+) -> None:
     """
     Apply nftables rules within dedicated project-owned table 'inet ps028_impair'.
     STRICT SAFETY: Validates rule structures before execution, never flushes entire ruleset,
@@ -912,11 +922,12 @@ def apply_nftables_rules(rules: List[str], dry_run: bool = False, scenario_id: O
     if not is_root():
         if scenario_id and scenario_id in ALLOWED_SCENARIOS:
             import lab.privileged_helper as priv_helper
+            target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=True)
             priv_helper.run_helper_action(
                 "apply-scenario",
                 extra_args=["--scenario", scenario_id],
-                caller_holds_lock=True,
-                lock_file=LAB_LOCK_FILE
+                caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock
             )
             return
         raise ImpairmentError(
@@ -970,7 +981,7 @@ def clear_nftables_rules(dry_run: bool = False) -> None:
 # Traffic Control / Netem Delay Management
 # ==============================================================================
 
-def apply_netem_delays(delays: Dict[str, str], dry_run: bool = False) -> None:
+def apply_netem_delays(delays: Dict[str, str], dry_run: bool = False, lock_file: Optional[Path] = None) -> None:
     """
     Configure tc netem delay on specified interfaces using 'replace'.
     STRICT SAFETY: Never runs 'tc qdisc del dev <iface> root' to prevent removing baseline delays.
@@ -985,10 +996,11 @@ def apply_netem_delays(delays: Dict[str, str], dry_run: bool = False) -> None:
     if not is_root():
         if delays == BASELINE_DELAYS:
             import lab.privileged_helper as priv_helper
+            target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=True)
             priv_helper.run_helper_action(
                 "restore-baseline",
-                caller_holds_lock=True,
-                lock_file=LAB_LOCK_FILE
+                caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock
             )
             return
         raise ImpairmentError(
@@ -1083,7 +1095,7 @@ def apply_scenario(
     Cleans any existing impairment first, applies configuration atomically,
     and rolls back cleanly on any unexpected failure.
     """
-    target_lock = lock_file or LAB_LOCK_FILE
+    target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
     with acquire_lab_lock(timeout=lock_timeout, lock_path=target_lock):
         scenarios_data = load_scenarios_config(scenarios_path)
         scenarios = scenarios_data["scenarios"]
@@ -1096,7 +1108,11 @@ def apply_scenario(
         log_info(f"Applying Scenario {scenario_key}: {scenario['name']} — {scenario['description']}")
 
         # Clean existing impairment state first
-        clear_impairments(dry_run=dry_run, lock_file=target_lock, lock_timeout=lock_timeout)
+        try:
+            clear_impairments(dry_run=dry_run, lock_file=target_lock, lock_timeout=lock_timeout)
+        except Exception as exc:
+            exc.cleanup_errors = [f"Initial restoration failed: {exc}"]
+            raise
 
         try:
             dns_cfg = scenario.get("dns", {})
@@ -1138,7 +1154,8 @@ def apply_scenario(
             try:
                 clear_impairments(dry_run=dry_run, lock_file=target_lock, lock_timeout=lock_timeout)
             except Exception as rb_err:
-                log_error(f"Rollback encountered error: {rb_err}")
+                e.cleanup_errors = [*getattr(e, "cleanup_errors", []), f"Scenario rollback failed: {rb_err}"]
+                log_error(e.cleanup_errors[-1])
             raise
 
 
@@ -1150,7 +1167,7 @@ def clear_impairments(dry_run: bool = False, lock_file: Optional[Path] = None, l
     - Restore DNS delays to 0ms and reload DNS server
     - Remove scenario state file
     """
-    target_lock = lock_file or LAB_LOCK_FILE
+    target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
     with acquire_lab_lock(timeout=lock_timeout, lock_path=target_lock):
         log_info("Clearing impairments and restoring clean baseline...")
         if dry_run:
@@ -1175,7 +1192,11 @@ def clear_impairments(dry_run: bool = False, lock_file: Optional[Path] = None, l
         log_ok("System restored to baseline.")
 
 
-def self_test_baseline(dry_run: bool = False, dns_pid_file: Optional[Path] = None) -> bool:
+def self_test_baseline(
+    dry_run: bool = False,
+    dns_pid_file: Optional[Path] = None,
+    lock_file: Optional[Path] = None,
+) -> bool:
     """
     Verify that the environment is in the pristine healthy baseline state:
     - No project nftables rules exist
@@ -1252,10 +1273,11 @@ def self_test_baseline(dry_run: bool = False, dns_pid_file: Optional[Path] = Non
         # Truthful live verification: must perform full live netns checks via privileged helper!
         try:
             import lab.privileged_helper as priv_helper
+            target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=True)
             res = priv_helper.run_helper_action(
                 "verify-baseline",
-                caller_holds_lock=concurrency.is_lock_active(LAB_LOCK_FILE),
-                lock_file=LAB_LOCK_FILE
+                caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock
             )
             if not res.get("all_passed", False):
                 all_passed = False
