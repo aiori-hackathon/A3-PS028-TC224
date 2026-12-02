@@ -23,6 +23,7 @@ import hmac
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -4423,6 +4424,488 @@ def measure_s5_privileged(
     return summary
 
 
+# ==============================================================================
+# Constrained Scenario Self-Test Probes (Executed in Client Namespace)
+# ==============================================================================
+
+ALLOWED_PROBE_NETNS = frozenset({CLIENT_NETNS})
+ALLOWED_PROBE_QTYPES = frozenset({"A", "AAAA"})
+ALLOWED_PROBE_DNS_SERVERS = frozenset({"10.0.1.1"})
+PROBE_DOMAIN_REGEX = re.compile(r"^(?:he\.test\.?|trial-[a-zA-Z0-9_-]+\.he\.test\.?)$", re.IGNORECASE)
+_PROBE_BAD_SHELL_CHARS = set(";&|`$><\n\r\0 \t")
+
+
+def _validate_probe_netns(netns: str) -> str:
+    if not isinstance(netns, str) or netns not in ALLOWED_PROBE_NETNS:
+        raise PrivilegedHelperError(
+            f"Unauthorized probe namespace '{netns}'. Allowed: {sorted(ALLOWED_PROBE_NETNS)}"
+        )
+    return netns
+
+
+def _validate_finite_float(val: Any, name: str, min_val: float, max_val: float) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        raise PrivilegedHelperError(f"Invalid {name} {val!r}: must be a finite number")
+    fval = float(val)
+    if not (min_val <= fval <= max_val):
+        raise PrivilegedHelperError(f"Invalid {name} {fval}: must be between {min_val} and {max_val}")
+    return fval
+
+
+def _validate_probe_domain(domain: str) -> str:
+    if not isinstance(domain, str):
+        raise PrivilegedHelperError("Invalid DNS domain type")
+    d = domain.strip()
+    if not d or len(d) > 253 or any(c in d for c in _PROBE_BAD_SHELL_CHARS) or not PROBE_DOMAIN_REGEX.fullmatch(d):
+        raise PrivilegedHelperError(
+            f"Unauthorized probe DNS domain '{domain}': must be 'he.test' or 'trial-<id>.he.test'"
+        )
+    return d
+
+
+def _validate_probe_http_url(url: str) -> str:
+    if not isinstance(url, str):
+        raise PrivilegedHelperError("Invalid HTTP probe URL type")
+    u = url.strip()
+    if not u or len(u) > 512 or any(c in u for c in _PROBE_BAD_SHELL_CHARS):
+        raise PrivilegedHelperError(f"Invalid or unsafe HTTP probe URL '{url}'")
+    try:
+        parsed = urllib.parse.urlsplit(u)
+    except Exception as exc:
+        raise PrivilegedHelperError(f"Malformed HTTP probe URL '{url}': {exc}") from exc
+    if (parsed.scheme or "").lower() != "http":
+        raise PrivilegedHelperError(f"Unauthorized URL scheme in '{url}': only http:// is permitted")
+    if parsed.username is not None or parsed.password is not None:
+        raise PrivilegedHelperError(f"Credentials are prohibited in probe URL '{url}'")
+    if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise PrivilegedHelperError(f"Unsupported path/query/fragment in probe URL '{url}'")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise PrivilegedHelperError(f"Invalid port in probe URL '{url}': {exc}") from exc
+    if port is not None and port != 80:
+        raise PrivilegedHelperError(f"Unauthorized port {port} in probe URL '{url}': only port 80 is permitted")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise PrivilegedHelperError(f"Missing hostname in probe URL '{url}'")
+    if host not in ALLOWED_PS028_TARGET_IPS and not PROBE_DOMAIN_REGEX.fullmatch(host):
+        raise PrivilegedHelperError(
+            f"Unauthorized probe HTTP target '{host}': must be canonical server IP or he.test domain"
+        )
+    return u
+
+
+def _resolve_probe_unprivileged_uid_gid() -> Tuple[int, int]:
+    try:
+        ident = identity.resolve_invoking_identity()
+        if ident.uid > 0:
+            return ident.uid, ident.gid
+    except Exception:
+        pass
+    try:
+        nobody = pwd.getpwnam("nobody")
+        return nobody.pw_uid, nobody.pw_gid
+    except KeyError as exc:
+        raise PrivilegedHelperError("Cannot resolve unprivileged UID/GID for probe execution") from exc
+
+
+def _build_netns_probe_prefix(
+    netns: str,
+    *,
+    drop_privileges: bool = True,
+    is_test_fixture: bool = False,
+) -> List[str]:
+    _validate_probe_netns(netns)
+    use_fixed = (os.geteuid() == 0 and not is_test_fixture)
+    ip_bin = "/usr/sbin/ip" if use_fixed else "ip"
+    prefix = [ip_bin, "netns", "exec", netns]
+    if drop_privileges and use_fixed:
+        uid, gid = _resolve_probe_unprivileged_uid_gid()
+        prefix.extend([
+            "/usr/bin/setpriv",
+            f"--reuid={uid}",
+            f"--regid={gid}",
+            "--init-groups",
+            "--no-new-privs",
+            "--inh-caps=-all",
+            "/usr/bin/env",
+            "-i",
+            "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        ])
+    return prefix
+
+
+def _run_probe_subprocess(
+    cmd: List[str],
+    *,
+    timeout: float,
+    probe_name: str,
+) -> subprocess.CompletedProcess[str]:
+    """Execute a constrained probe subprocess with uniform exception wrapping and FD isolation."""
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            close_fds=True,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PrivilegedHelperError(
+            f"{probe_name} subprocess timed out after {timeout:.1f}s"
+        ) from exc
+    except FileNotFoundError as exc:
+        raise PrivilegedHelperError(
+            f"{probe_name} executable not found: {exc.filename or cmd[0]}"
+        ) from exc
+    except PermissionError as exc:
+        raise PrivilegedHelperError(
+            f"{probe_name} permission denied executing '{exc.filename or cmd[0]}': {exc}"
+        ) from exc
+    except OSError as exc:
+        raise PrivilegedHelperError(
+            f"{probe_name} OS error executing '{cmd[0]}': {exc}"
+        ) from exc
+
+
+_FIXED_TCP_CONNECT_PROBE_SCRIPT = """
+import json, os, socket, sys, time
+ip = sys.argv[1]
+port = int(sys.argv[2])
+timeout = float(sys.argv[3])
+expected_ns = sys.argv[4]
+require_non_root = sys.argv[5] == "1"
+if require_non_root and (os.geteuid() == 0 or os.getuid() == 0):
+    sys.stderr.write("TCP probe child refused to run as root\\n")
+    sys.exit(2)
+if expected_ns != "-":
+    st = os.stat("/proc/self/ns/net")
+    actual_ns = f"{st.st_dev}:{st.st_ino}"
+    if actual_ns != expected_ns:
+        sys.stderr.write(f"Namespace containment verification failed: {actual_ns} != {expected_ns}\\n")
+        sys.exit(3)
+af = socket.AF_INET6 if ":" in ip else socket.AF_INET
+s = socket.socket(af, socket.SOCK_STREAM)
+s.settimeout(timeout)
+t0 = time.perf_counter()
+try:
+    s.connect((ip, port))
+    elapsed = time.perf_counter() - t0
+    outcome = "connected"
+except (socket.timeout, TimeoutError):
+    elapsed = time.perf_counter() - t0
+    outcome = "timeout"
+except ConnectionRefusedError:
+    elapsed = time.perf_counter() - t0
+    outcome = "refused"
+except Exception as exc:
+    elapsed = time.perf_counter() - t0
+    outcome = f"error:{exc}"
+finally:
+    try:
+        s.close()
+    except OSError:
+        pass
+print(json.dumps({
+    "status": "OK",
+    "action": "probe-tcp-connect",
+    "target_ip": ip,
+    "port": port,
+    "outcome": outcome,
+    "elapsed_sec": elapsed,
+}, sort_keys=True))
+""".strip()
+
+
+def probe_dns_privileged(
+    qtype: str,
+    domain: str = "he.test",
+    server_ip: str = "10.0.1.1",
+    port: int = 53,
+    timeout: float = 2.0,
+    netns: str = CLIENT_NETNS,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """Execute a constrained DNS A/AAAA timing query inside ps028-cl."""
+    if not isinstance(qtype, str) or qtype.upper() not in ALLOWED_PROBE_QTYPES:
+        raise PrivilegedHelperError(f"Unsupported DNS qtype '{qtype}': must be A or AAAA")
+    qtype_u = qtype.upper()
+    domain_s = _validate_probe_domain(domain)
+    srv_obj = validate_ip_endpoint(server_ip, "server_ip", ALLOWED_PROBE_DNS_SERVERS)
+    if isinstance(port, bool) or not isinstance(port, int) or port != 53:
+        raise PrivilegedHelperError(f"Unauthorized DNS port {port}: must be 53")
+    t_val = _validate_finite_float(timeout, "timeout", 0.5, 10.0)
+    _validate_probe_netns(netns)
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        dig_bin = "/usr/bin/dig" if (os.geteuid() == 0 and not is_test_fixture) else "dig"
+        dig_timeout_s = max(1, math.ceil(t_val))
+        cmd = _build_netns_probe_prefix(netns, drop_privileges=True, is_test_fixture=is_test_fixture) + [
+            dig_bin,
+            "-r",
+            f"@{srv_obj}",
+            "-p", "53",
+            domain_s,
+            qtype_u,
+            f"+time={dig_timeout_s}",
+            "+tries=1",
+            "+stats",
+        ]
+        proc = _run_probe_subprocess(cmd, timeout=float(dig_timeout_s) + 5.0, probe_name="DNS probe")
+        if proc.returncode != 0:
+            raise PrivilegedHelperError(
+                f"DNS query {qtype_u} failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+            )
+
+        address = None
+        for line in proc.stdout.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(";") or stripped.startswith("#"):
+                continue
+            parts = stripped.split()
+            if len(parts) >= 5 and parts[3] == qtype_u:
+                address = parts[4]
+                break
+        if not address:
+            raise PrivilegedHelperError(f"No {qtype_u} record found in DNS response:\n{proc.stdout}")
+
+        time_match = re.search(r";;\s*Query time:(.*)$", proc.stdout, re.IGNORECASE | re.MULTILINE)
+        if not time_match:
+            raise PrivilegedHelperError(f"Missing query time in dig output:\n{proc.stdout}")
+        val_str = time_match.group(1).strip()
+        msec_match = re.match(r"^(\d+(?:\.\d+)?)\s*msec$", val_str, re.IGNORECASE)
+        if not msec_match:
+            raise PrivilegedHelperError(f"Malformed query time '{val_str}' in dig output:\n{proc.stdout}")
+
+        elapsed_ms = float(msec_match.group(1))
+        return {
+            "status": "OK",
+            "action": "probe-dns",
+            "qtype": qtype_u,
+            "domain": domain_s,
+            "address": address,
+            "elapsed_ms": elapsed_ms,
+            "stdout": proc.stdout,
+        }
+
+
+def probe_ping_privileged(
+    target_ip: str,
+    is_ipv6: bool = False,
+    count: int = 4,
+    timeout: float = 2.0,
+    interval: float = 0.2,
+    netns: str = CLIENT_NETNS,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """Execute a constrained ICMP/ICMPv6 RTT probe inside ps028-cl."""
+    ip_obj = validate_ip_endpoint(target_ip, "target_ip", ALLOWED_PS028_TARGET_IPS)
+    use_v6 = bool(is_ipv6) or (ip_obj.version == 6)
+    if use_v6 and ip_obj.version != 6:
+        raise PrivilegedHelperError(f"Address family mismatch: is_ipv6=True with IPv4 target '{target_ip}'")
+    if isinstance(count, bool) or not isinstance(count, int) or not (1 <= count <= 20):
+        raise PrivilegedHelperError(f"Invalid ping count {count}: must be integer between 1 and 20")
+    t_val = _validate_finite_float(timeout, "timeout", 0.5, 10.0)
+    i_val = _validate_finite_float(interval, "interval", 0.1, 2.0)
+    _validate_probe_netns(netns)
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        ping_bin = "/usr/bin/ping" if (os.geteuid() == 0 and not is_test_fixture) else "ping"
+        cmd = _build_netns_probe_prefix(netns, drop_privileges=False, is_test_fixture=is_test_fixture) + [ping_bin]
+        if use_v6:
+            cmd.append("-6")
+        cmd.extend(["-c", str(count), "-i", str(i_val), "-W", str(max(1, int(t_val))), str(ip_obj)])
+
+        proc = _run_probe_subprocess(
+            cmd, timeout=(count * i_val) + t_val + 5.0, probe_name="Ping probe"
+        )
+        if proc.returncode != 0:
+            raise PrivilegedHelperError(
+                f"Ping to {ip_obj} in {netns} failed (exit code {proc.returncode}): "
+                f"{proc.stderr.strip() or proc.stdout.strip()}"
+            )
+
+        match = re.search(
+            r"(?:rtt|round-trip)\s+min/avg/max/(?:mdev|stddev)\s*=\s*([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+)",
+            proc.stdout,
+        )
+        if not match:
+            match = re.search(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", proc.stdout)
+        if not match:
+            raise PrivilegedHelperError(f"Could not parse ping summary from stdout: {proc.stdout.strip()}")
+
+        mean_rtt = float(match.group(2))
+        return {
+            "status": "OK",
+            "action": "probe-ping",
+            "target_ip": str(ip_obj),
+            "is_ipv6": use_v6,
+            "mean_rtt_ms": mean_rtt,
+            "stdout": proc.stdout,
+        }
+
+
+def probe_http_privileged(
+    url: str,
+    timeout: float = 3.0,
+    netns: str = CLIENT_NETNS,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """Execute a constrained HTTP GET status probe inside ps028-cl."""
+    url_s = _validate_probe_http_url(url)
+    t_val = _validate_finite_float(timeout, "timeout", 0.5, 15.0)
+    _validate_probe_netns(netns)
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        curl_bin = "/usr/bin/curl" if (os.geteuid() == 0 and not is_test_fixture) else "curl"
+        cmd = _build_netns_probe_prefix(netns, drop_privileges=True, is_test_fixture=is_test_fixture) + [
+            curl_bin,
+            "-q",
+            "--noproxy", "*",
+            "--max-redirs", "0",
+            "--proto", "=http",
+            "--globoff",
+            "-s", "-S", "-o", "/dev/null", "-w", "%{http_code}",
+            "--connect-timeout", str(t_val),
+            "-m", str(t_val + 2.0),
+            "--",
+            url_s,
+        ]
+        t_start = time.perf_counter()
+        proc = _run_probe_subprocess(cmd, timeout=t_val + 5.0, probe_name="HTTP probe")
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        if proc.returncode != 0:
+            raise PrivilegedHelperError(
+                f"HTTP GET {url_s} failed (curl rc={proc.returncode}): {proc.stderr.strip()}"
+            )
+        status_str = proc.stdout.strip()
+        try:
+            status_code = int(status_str)
+        except ValueError as exc:
+            raise PrivilegedHelperError(f"Invalid HTTP status code returned: '{status_str}'") from exc
+        return {
+            "status": "OK",
+            "action": "probe-http",
+            "url": url_s,
+            "status_code": status_code,
+            "elapsed_ms": elapsed_ms,
+        }
+
+
+def probe_tcp_connect_privileged(
+    target_ip: str,
+    port: int = 80,
+    timeout: float = 2.0,
+    netns: str = CLIENT_NETNS,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """Execute a constrained single TCP connect() outcome probe inside ps028-cl."""
+    ip_obj = validate_ip_endpoint(target_ip, "target_ip", ALLOWED_PS028_TARGET_IPS)
+    if isinstance(port, bool) or not isinstance(port, int) or port != 80:
+        raise PrivilegedHelperError(f"Unauthorized TCP probe port {port}: must be 80")
+    t_val = _validate_finite_float(timeout, "timeout", 0.1, 10.0)
+    _validate_probe_netns(netns)
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    use_fixed = (os.geteuid() == 0 and not is_test_fixture)
+    if use_fixed:
+        target_dev_ino = get_netns_inode(netns)
+        if target_dev_ino is None:
+            raise PrivilegedHelperError(
+                f"Target network namespace '{netns}' is missing or invalid"
+            )
+        expected_ns_arg = f"{target_dev_ino[0]}:{target_dev_ino[1]}"
+        require_non_root_arg = "1"
+    else:
+        expected_ns_arg = "-"
+        require_non_root_arg = "0"
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        python_bin = str(INSTALLED_PYTHON_PATH) if not is_test_fixture else sys.executable
+        cmd = _build_netns_probe_prefix(netns, drop_privileges=True, is_test_fixture=is_test_fixture) + [
+            python_bin,
+            "-I",
+            "-c",
+            _FIXED_TCP_CONNECT_PROBE_SCRIPT,
+            str(ip_obj),
+            str(port),
+            str(t_val),
+            expected_ns_arg,
+            require_non_root_arg,
+        ]
+        proc = _run_probe_subprocess(cmd, timeout=t_val + 5.0, probe_name="TCP probe")
+        if proc.returncode != 0:
+            raise PrivilegedHelperError(
+                f"TCP probe execution failed (rc={proc.returncode}): "
+                f"{proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise PrivilegedHelperError("TCP probe returned empty output")
+        try:
+            res = json.loads(lines[-1])
+        except ValueError as exc:
+            raise PrivilegedHelperError(f"TCP probe returned malformed JSON: {lines[-1]}") from exc
+        if not isinstance(res, dict) or res.get("status") != "OK" or res.get("action") != "probe-tcp-connect":
+            raise PrivilegedHelperError(f"TCP probe returned unexpected payload: {res!r}")
+        if res.get("target_ip") != str(ip_obj) or isinstance(res.get("port"), bool) or res.get("port") != port:
+            raise PrivilegedHelperError(f"TCP probe returned mismatched endpoint: {res!r}")
+        outcome = res.get("outcome")
+        if not isinstance(outcome, str) or (
+            outcome not in ("connected", "timeout", "refused")
+            and not (outcome.startswith("error:") and len(outcome) > len("error:"))
+        ):
+            raise PrivilegedHelperError(f"TCP probe returned invalid outcome: {outcome!r}")
+        elapsed_sec = res.get("elapsed_sec")
+        if (
+            isinstance(elapsed_sec, bool)
+            or not isinstance(elapsed_sec, (int, float))
+            or not math.isfinite(float(elapsed_sec))
+            or float(elapsed_sec) < 0.0
+        ):
+            raise PrivilegedHelperError(f"TCP probe returned invalid elapsed_sec: {elapsed_sec!r}")
+        return {
+            "status": "OK",
+            "action": "probe-tcp-connect",
+            "target_ip": str(ip_obj),
+            "port": port,
+            "outcome": outcome,
+            "elapsed_sec": float(elapsed_sec),
+        }
+
+
 def _verify_process_cmdline_and_netns(
     pid: int,
     expected_cmd_substring: str,
@@ -5974,6 +6457,49 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             in_netns=True,
             is_test_fixture=is_test_fixture
         )
+    elif args.action == "probe-dns":
+        return probe_dns_privileged(
+            qtype=args.qtype,
+            domain=args.domain,
+            server_ip=args.server_ip,
+            port=args.port,
+            timeout=args.timeout,
+            netns=args.netns,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
+    elif args.action == "probe-ping":
+        return probe_ping_privileged(
+            target_ip=args.target_ip,
+            is_ipv6=args.ipv6,
+            count=args.count,
+            timeout=args.timeout,
+            interval=args.interval,
+            netns=args.netns,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
+    elif args.action == "probe-http":
+        return probe_http_privileged(
+            url=args.url,
+            timeout=args.timeout,
+            netns=args.netns,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
+    elif args.action == "probe-tcp-connect":
+        return probe_tcp_connect_privileged(
+            target_ip=args.target_ip,
+            port=args.port,
+            timeout=args.timeout,
+            netns=args.netns,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
     elif args.action == "launch-snap-browser":
         setattr(args, "is_test_fixture", is_test_fixture)
         launch_snap_browser_main(args)
@@ -6318,6 +6844,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_meas_s5_worker.add_argument("--owner-group", default=None, help="Owner group for output file")
     p_meas_s5_worker.add_argument("--auth-fd", type=int, default=None, help="Inherited authentication pipe descriptor")
     p_meas_s5_worker.add_argument("--expected-token-hash", default=None, help="Cryptographic SHA-256 hash of expected authentication token")
+
+    # probe-dns
+    p_probe_dns = subparsers.add_parser("probe-dns", help="Execute constrained DNS query inside ps028-cl")
+    p_probe_dns.add_argument("--qtype", required=True, choices=["A", "AAAA"], help="DNS record type")
+    p_probe_dns.add_argument("--domain", default="he.test", help="Target domain under he.test")
+    p_probe_dns.add_argument("--server-ip", default="10.0.1.1", help="Authoritative lab DNS IP")
+    p_probe_dns.add_argument("--port", type=int, default=53, help="DNS port (53)")
+    p_probe_dns.add_argument("--timeout", type=float, default=2.0, help="Query timeout in seconds (0.5-10.0)")
+    p_probe_dns.add_argument("--netns", default="ps028-cl", choices=["ps028-cl"], help="Client network namespace")
+    p_probe_dns.add_argument("--caller-holds-lock", action="store_true")
+    p_probe_dns.add_argument("--lock-file", default=None)
+
+    # probe-ping
+    p_probe_ping = subparsers.add_parser("probe-ping", help="Execute constrained ICMP ping RTT probe inside ps028-cl")
+    p_probe_ping.add_argument("--target-ip", required=True, help="Target server IP")
+    p_probe_ping.add_argument("--ipv6", action="store_true", help="Use IPv6 ping (-6)")
+    p_probe_ping.add_argument("--count", type=int, default=4, help="Ping packet count (1-20)")
+    p_probe_ping.add_argument("--timeout", type=float, default=2.0, help="Per-packet timeout in seconds (0.5-10.0)")
+    p_probe_ping.add_argument("--interval", type=float, default=0.2, help="Interval in seconds (0.1-2.0)")
+    p_probe_ping.add_argument("--netns", default="ps028-cl", choices=["ps028-cl"], help="Client network namespace")
+    p_probe_ping.add_argument("--caller-holds-lock", action="store_true")
+    p_probe_ping.add_argument("--lock-file", default=None)
+
+    # probe-http
+    p_probe_http = subparsers.add_parser("probe-http", help="Execute constrained HTTP GET status probe inside ps028-cl")
+    p_probe_http.add_argument("--url", required=True, help="Target http:// URL")
+    p_probe_http.add_argument("--timeout", type=float, default=3.0, help="Connect timeout in seconds (0.5-15.0)")
+    p_probe_http.add_argument("--netns", default="ps028-cl", choices=["ps028-cl"], help="Client network namespace")
+    p_probe_http.add_argument("--caller-holds-lock", action="store_true")
+    p_probe_http.add_argument("--lock-file", default=None)
+
+    # probe-tcp-connect
+    p_probe_tcp = subparsers.add_parser("probe-tcp-connect", help="Execute constrained TCP connect outcome probe inside ps028-cl")
+    p_probe_tcp.add_argument("--target-ip", required=True, help="Target server IP")
+    p_probe_tcp.add_argument("--port", type=int, default=80, help="Target TCP port (80)")
+    p_probe_tcp.add_argument("--timeout", type=float, default=2.0, help="Connect timeout in seconds (0.1-10.0)")
+    p_probe_tcp.add_argument("--netns", default="ps028-cl", choices=["ps028-cl"], help="Client network namespace")
+    p_probe_tcp.add_argument("--caller-holds-lock", action="store_true")
+    p_probe_tcp.add_argument("--lock-file", default=None)
 
     # launch-snap-browser
     p_snap = subparsers.add_parser("launch-snap-browser", help="Setup mounts and launch Snap browser")

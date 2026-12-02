@@ -28,7 +28,12 @@ REPO_ROOT = SCRIPT_DIR.parent
 
 
 class TestNetworkProbeParsing(unittest.TestCase):
-    """Test stdout/stderr parsing and calculation in network measurement probes."""
+    """Test stdout/stderr parsing and calculation in network measurement probes (root path)."""
+
+    def setUp(self):
+        p = patch("lab.impair.is_root", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
 
     @patch("lab.impair.execute_netns_cmd")
     def test_measure_ping_rtt_parsing_success(self, mock_cmd):
@@ -1179,6 +1184,70 @@ class TestHarnessPrivilegeDecoupling(unittest.TestCase):
             self.assertIn("Simulated Scenario Failure", bundle["scenarios"][0]["error"])
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+class TestUnprivilegedScenarioProbeDelegation(unittest.TestCase):
+    """Verify ordinary-user probe delegation, lock propagation, and error preservation."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_sts_deleg_"))
+        self.lock_file = self.temp_dir / "lab.lock"
+        provision_fixture_lock(self, self.lock_file)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @patch("lab.impair.is_root", return_value=False)
+    @patch("lab.privileged_helper.run_helper_action")
+    def test_ordinary_user_probes_delegate_with_parent_held_lock(self, mock_helper, mock_root):
+        mock_helper.side_effect = [
+            {"status": "OK", "address": "10.0.2.10", "elapsed_ms": 2.4},
+            {"status": "OK", "mean_rtt_ms": 20.15},
+            {"status": "OK", "status_code": 200, "elapsed_ms": 11.2},
+            {"status": "OK", "outcome": "timeout", "elapsed_sec": 1.501},
+        ]
+        with sts.lab_concurrency.acquire_lab_lock(lock_path=self.lock_file):
+            addr, delay = sts.query_dns_with_timing("A", dry_run=False, lock_file=self.lock_file)
+            rtt = sts.measure_ping_rtt("10.0.2.10", dry_run=False, lock_file=self.lock_file)
+            code, _ = sts.probe_http("http://10.0.2.10/", dry_run=False, lock_file=self.lock_file)
+            outcome, el = sts.probe_tcp_connect("2001:db8:2::10", port=80, timeout=1.5, dry_run=False, lock_file=self.lock_file)
+
+        self.assertEqual((addr, delay), ("10.0.2.10", 2.4))
+        self.assertAlmostEqual(rtt, 20.15)
+        self.assertEqual(code, 200)
+        self.assertEqual((outcome, el), ("timeout", 1.501))
+        self.assertEqual(
+            [c.args[0] for c in mock_helper.call_args_list],
+            ["probe-dns", "probe-ping", "probe-http", "probe-tcp-connect"],
+        )
+        for c in mock_helper.call_args_list:
+            self.assertTrue(c.kwargs["caller_holds_lock"])
+            self.assertEqual(c.kwargs["lock_file"], self.lock_file)
+
+    @patch("lab.impair.is_root", return_value=False)
+    @patch("lab.privileged_helper.run_helper_action")
+    def test_probe_auth_and_malformed_failures_raise_and_restore_baseline(self, mock_helper, mock_root):
+        import lab.privileged_helper as priv_helper
+        mock_helper.side_effect = priv_helper.PrivilegedHelperError("sudo -n failed: Operation not permitted")
+        with self.assertRaises(impair.ImpairmentError) as ctx:
+            sts.probe_tcp_connect("2001:db8:2::10", port=80, dry_run=False, lock_file=self.lock_file)
+        self.assertIn("Operation not permitted", str(ctx.exception))
+
+        mock_helper.side_effect = None
+        mock_helper.return_value = {"status": "OK", "mean_rtt_ms": "not-a-float"}
+        with self.assertRaises(impair.ImpairmentError):
+            sts.measure_ping_rtt("10.0.2.10", dry_run=False, lock_file=self.lock_file)
+
+        # Probe failure during S0 triggers mandatory cleanup + baseline verification
+        with patch("lab.impair.apply_scenario"), \
+             patch("lab.impair.clear_impairments") as mock_clear, \
+             patch("lab.impair.self_test_baseline", return_value=True) as mock_base, \
+             patch("lab.self_test_scenarios.query_dns_with_timing", side_effect=impair.ImpairmentError("auth error")):
+            with self.assertRaises(impair.ImpairmentError) as s_ctx:
+                sts.run_scenario_self_test("S0", dry_run=False, lock_file=self.lock_file)
+        self.assertIn("Scenario verification error", str(s_ctx.exception))
+        mock_clear.assert_called_once()
+        mock_base.assert_called_once()
 
 
 if __name__ == "__main__":
