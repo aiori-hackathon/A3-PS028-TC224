@@ -566,6 +566,7 @@ class TestEvidenceSeparationRigor(unittest.TestCase):
             output_jsonl=jsonl_path,
             caller_holds_lock=True,
             lock_file=self.lock_file,
+            is_test_fixture=True,
             in_netns=True,
             allow_loopback=True
         )

@@ -744,7 +744,7 @@ class TestSafeResume(unittest.TestCase):
 
     @patch("lab.impair.self_test_baseline", return_value=True)
     @patch("lab.run_trial.run_trial")
-    def test_resume_from_halted_on_failure_completes_and_updates_manifest(self, mock_run, mock_base):
+    def test_resume_refuses_unresolved_cleanup_failure(self, mock_run, mock_base):
         # Manifest was previously HALTED_ON_FAILURE at slot 1
         scenarios = ["S0", "S1"]
         slots = run_campaign.build_matrix_slots(scenarios, ["chrome"], 1)
@@ -811,22 +811,9 @@ class TestSafeResume(unittest.TestCase):
             is_simulation=True,
             resume=True
         )
-        res = runner.run()
-
-        # Verify campaign completed successfully
-        self.assertEqual(res["status"], "COMPLETED")
-        self.assertIsNotNone(res["completed_at"])
-        self.assertIsNone(res["summary"]["halt_reason"])
-        self.assertEqual(res["summary"]["completed_slots"], 2)
-        self.assertEqual(res["summary"]["failed_attempts"], 1)
-        self.assertEqual(res["summary"]["total_attempts"], 3)
-
-        # Verify historical failure was preserved in slot 1 attempts
-        slot1_attempts = res["matrix_slots"][1]["attempts"]
-        self.assertEqual(len(slot1_attempts), 2)
-        self.assertEqual(slot1_attempts[0]["validity"], "CLEANUP_FAILURE")
-        self.assertEqual(slot1_attempts[0]["error_message"], "CLEANUP OR BASELINE FAILURE: Root error")
-        self.assertEqual(slot1_attempts[1]["validity"], "SIMULATION")
+        with self.assertRaisesRegex(run_campaign.CampaignResumeError, "Cleanup failure"):
+            runner.run()
+        mock_run.assert_not_called()
 
     def test_finalize_campaign_manifest_success_and_preserves_history(self):
         scenarios = ["S0"]

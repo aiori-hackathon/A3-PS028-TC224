@@ -308,6 +308,15 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+if [[ "${PS028_SHELL_LOCK_OWNER:-}" == 1 ]]; then
+    /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" verify
+else
+    exec /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" /bin/bash "$0" "$@"
+fi
+CONFIG_FILE=/usr/local/libexec/ps028/lab/dns_config.json
+CONFIG_BAK="${CONFIG_FILE}.bak"
+LOG_FILE=/var/log/ps028/dns.log
+LOCK_FILE=/usr/local/libexec/ps028/lab/.verify_dns.lock
 log_info "Acquiring exclusive verification lock on $LOCK_FILE..."
 exec 200>"$LOCK_FILE"
 if ! flock -n 200; then
@@ -421,7 +430,7 @@ create_safe_backup() {
     fi
 
     # Step 1: Create unique temporary file in lab directory
-    tmp_bak=$(mktemp "${SCRIPT_DIR}/dns_config.json.bak.tmp.XXXXXX" 2>/dev/null || true)
+    tmp_bak=$(mktemp "${CONFIG_FILE}.bak.tmp.XXXXXX" 2>/dev/null || true)
     if [[ -z "$tmp_bak" || ! -f "$tmp_bak" ]]; then
         log_error "Failed to create unique temporary backup file in ${SCRIPT_DIR}."
         return 1
@@ -468,7 +477,7 @@ execute_transactional_recovery() {
 
     # Step 1: Create unique temporary file in the same directory
     local tmp_restore
-    tmp_restore=$(mktemp "${SCRIPT_DIR}/dns_config.json.tmp.XXXXXX" 2>/dev/null || true)
+    tmp_restore=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX" 2>/dev/null || true)
     if [[ -z "$tmp_restore" || ! -f "$tmp_restore" ]]; then
         log_error "Recovery Step 1 failed: Could not create unique temporary file! Backup retained at $bak."
         return 1

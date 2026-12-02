@@ -309,7 +309,7 @@ def sanitize_privileged_sys_path() -> None:
     """
     if os.geteuid() == 0:
         safe_paths = []
-        is_test = bool(os.environ.get("PS028_TEST_SUITE"))
+        is_test = (not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_SUITE")))
         for p in list(sys.path):
             if is_trusted_sys_path_dir(p, allow_repo=is_test):
                 safe_paths.append(str(Path(p).resolve()))
@@ -338,7 +338,7 @@ import lab.identity as identity
 import lab.impair as impair
 import lab.run_trial as run_trial
 
-verify_privileged_import_closure(allow_repo=bool(os.environ.get("PS028_TEST_SUITE")))
+verify_privileged_import_closure(allow_repo=(not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_SUITE"))))
 
 DEFAULT_SCENARIOS_PATH: Path = _HELPER_LAYOUT["scenarios_path"]
 STATE_FILE: Path = _HELPER_LAYOUT["state_file"]
@@ -418,6 +418,7 @@ APPROVED_BROWSER_PATHS = frozenset({
     "/snap/bin/firefox",
     "/snap/firefox/current/usr/lib/firefox/firefox",
     "/opt/firefox/firefox",
+    "/opt/ps028-firefox-159.0/firefox",
     "/usr/lib/firefox/firefox",
 })
 
@@ -791,6 +792,11 @@ def validate_operation_path(
     3. Enforces root confinement and symlink restrictions via validate_secure_path.
     """
     p = Path(path)
+    if op_type == FileOperationType.LOCK_FILE and not is_test_fixture:
+        try:
+            path = concurrency.resolve_lab_lock_file(p, is_live=True)
+        except concurrency.LabLockError as exc:
+            raise PrivilegedHelperError(str(exc)) from exc
     allowed_exts = OPERATION_ALLOWED_EXTENSIONS.get(op_type)
     if allowed_exts:
         full_suffix = "".join(p.suffixes).lower()
@@ -889,9 +895,9 @@ def verify_trusted_parent_directory(
         )
 
     if is_evidence and expected_uid is not None:
-        if not is_test_fixture and st.st_uid not in (0, expected_uid):
+        if not is_test_fixture and st.st_uid != expected_uid:
             raise PrivilegedHelperError(
-                f"Security error: evidence directory '{dir_path}' for '{param_name}' must be owned by target user (UID {expected_uid}) or root, "
+                f"Security error: evidence directory '{dir_path}' for '{param_name}' must be owned by target user (UID {expected_uid}), "
                 f"but is owned by UID {st.st_uid}."
             )
         return
@@ -2053,9 +2059,9 @@ def launch_snap_browser_main(args: argparse.Namespace) -> None:
     5. Replaces process image with the browser executable.
     """
     is_test_fixture = (
-        getattr(args, "is_test_fixture", False) or
-        bool(os.environ.get("PS028_TEST_SUITE")) or
-        bool(os.environ.get("PS028_TEST_FIXTURE"))
+        (not IS_INSTALLED_LAYOUT and getattr(args, "is_test_fixture", False)) or
+        (not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_SUITE"))) or
+        (not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_FIXTURE")))
     )
     target_uid = getattr(args, "reuid", 0)
     target_gid = getattr(args, "regid", 0)
@@ -2151,7 +2157,7 @@ def launch_snap_browser_main(args: argparse.Namespace) -> None:
         profile_path_str = None
         if arg.startswith("--user-data-dir="):
             profile_path_str = arg.split("=", 1)[1]
-        elif arg == "-profile" and i < len(cmd) - 1:
+        elif arg in ("-profile", "--profile") and i < len(cmd) - 1:
             profile_path_str = cmd[i + 1]
 
         if profile_path_str:
@@ -2161,9 +2167,9 @@ def launch_snap_browser_main(args: argparse.Namespace) -> None:
             if not is_test_fixture:
                 try:
                     inv_user = identity.resolve_invoking_identity()
-                    allowed_prefixes.append(inv_user.home)
+                    allowed_prefixes.append(str(inv_user.home_dir))
                 except Exception:
-                    allowed_prefixes.append("/home")
+                    raise PrivilegedHelperError("Cannot verify operator home directory")
             else:
                 allowed_prefixes.extend(["/home", str(REPO_ROOT)])
 
@@ -2244,6 +2250,25 @@ def launch_snap_browser_main(args: argparse.Namespace) -> None:
             sys.stderr.write(f"Security error: unauthorized host_proc_root '{host_proc}'. Must be strictly '/proc/1/root'\n")
             sys.stderr.flush()
             sys.exit(74)
+
+    if IS_INSTALLED_LAYOUT or getattr(args, "native", False):
+        if not getattr(args, "native", False) or is_snap_browser(validated_exe):
+            raise PrivilegedHelperError("Production measurements require a non-Snap browser for DNS isolation")
+        verify_caller_holds_lock(concurrency.PRODUCTION_LAB_LOCK_FILE)
+        # ip netns exec binds the namespace resolver. Only fixed system tools
+        # run as root. Browser arguments reach the executable after setpriv.
+        browser_env = run_trial.get_browser_env(target_uid, target_gid)
+        if snap_name == "firefox":
+            if "--profile" not in cmd or cmd.index("--profile") + 1 >= len(cmd):
+                raise PrivilegedHelperError("Firefox requires an isolated trial profile")
+            profile = Path(cmd[cmd.index("--profile") + 1])
+            browser_env.update(MOZ_LOG="sync,timestamp,nsHttp:5,nsSocketTransport:5",
+                               MOZ_LOG_FILE=str(profile / "moz_telemetry.log"))
+        argv = ["/usr/sbin/ip", "netns", "exec", CLIENT_NETNS, "/usr/bin/setpriv",
+                f"--reuid={target_uid}", f"--regid={target_gid}", "--init-groups",
+                "/usr/bin/env", "-i", *(f"{k}={v}" for k, v in browser_env.items()), *cmd]
+        os.execve(argv[0], argv, {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+        return
 
     # 2. Mount setup
     try:
@@ -2402,118 +2427,10 @@ def is_sudo_available() -> bool:
 # Lock Coordination & Deadlock Prevention
 # ==============================================================================
 
-def get_process_ancestors(pid: Optional[int] = None) -> Set[int]:
-    """
-    Returns the set of PIDs including the given process (default: current process)
-    and all its ancestor processes up to PID 1.
-    """
-    curr = pid if pid is not None else os.getpid()
-    ancestors = {curr}
-    while curr > 1:
-        try:
-            status_file = Path(f"/proc/{curr}/status")
-            if not status_file.is_file():
-                break
-            ppid = None
-            with open(status_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.startswith("PPid:"):
-                        ppid = int(line.split()[1])
-                        break
-            if ppid is None or ppid in ancestors or ppid <= 0:
-                break
-            ancestors.add(ppid)
-            curr = ppid
-        except Exception:
-            break
-    return ancestors
-
-
-def find_lock_holder_pids(target_path: Path, proc_locks_path: Path = Path("/proc/locks")) -> Set[int]:
-    """
-    Finds PIDs of processes holding a lock on target_path by inspecting /proc/locks.
-    """
-    try:
-        st = target_path.stat()
-    except OSError:
-        return set()
-
-    expected_id = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
-    holder_pids = set()
-    if not proc_locks_path.is_file():
-        return holder_pids
-
-    try:
-        with open(proc_locks_path, "r", encoding="utf-8") as f:
-            for line in f:
-                parts = line.strip().split()
-                # Line format: <idx>: <TYPE> <ADVISORY/MANDATORY> <WRITE/READ> <PID> <DEV_INO> <START> <END>
-                if len(parts) >= 6:
-                    dev_ino = parts[5].lower()
-                    if dev_ino == expected_id:
-                        try:
-                            holder_pid = int(parts[4])
-                            holder_pids.add(holder_pid)
-                        except ValueError:
-                            pass
-    except Exception:
-        pass
-    return holder_pids
-
-
-def verify_caller_holds_lock(lock_path: Path, proc_locks_path: Path = Path("/proc/locks")) -> None:
-    """
-    Verifies that the caller process actively holds an exclusive flock on lock_path.
-    Fails closed if the lock is not held: NEVER silently bypasses locks.
-    Also inspects /proc/locks to ensure the lock is held by the caller process
-    or an ancestor process in its process hierarchy, and not by an unrelated process.
-    """
-    target = Path(lock_path).resolve()
-    if not target.exists():
-        raise concurrency.LabLockError(
-            f"Lock verification failed: lock file {target} does not exist. Refusing to bypass active lock."
-        )
-
-    try:
-        fd = os.open(
-            str(target),
-            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-        )
-    except PermissionError:
-        fd = os.open(
-            str(target),
-            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-        )
-
-    try:
-        # Non-blocking exclusive lock probe:
-        # If flock SUCCEEDS, the lock was NOT held by any process!
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Immediately release our probe lock and fail closed
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-        raise concurrency.LabLockError(
-            f"Lock verification failed: caller claimed to hold lock on {target}, "
-            "but lock was not held by any process. Refusing to silently bypass lock."
-        )
-    except (BlockingIOError, OSError) as exc:
-        if isinstance(exc, concurrency.LabLockError):
-            raise
-        # EWOULDBLOCK / EAGAIN indicates lock IS held by caller (or another process).
-        # Close probe fd cleanly before checking ownership in /proc/locks.
-        os.close(fd)
-
-    # Positively verify that the lock is held by caller or ancestor via /proc/locks
-    if proc_locks_path.is_file():
-        holders = find_lock_holder_pids(target, proc_locks_path=proc_locks_path)
-        if holders:
-            ancestors = get_process_ancestors()
-            if not (holders & ancestors):
-                raise concurrency.LabLockError(
-                    f"Lock verification failed: lock on {target} is held by unrelated PID(s) "
-                    f"{sorted(holders)}, not caller or any ancestor in process tree. "
-                    "Refusing to bypass active lock."
-                )
+# Shared with live shell lifecycle supervision.
+get_process_ancestors = concurrency.get_process_ancestors
+find_lock_holder_pids = concurrency.find_lock_holder_pids
+verify_caller_holds_lock = concurrency.verify_caller_holds_lock
 
 
 @contextlib.contextmanager
@@ -2532,7 +2449,8 @@ def coordinate_lock(
     target = Path(target_raw)
     if target.is_symlink() or os.path.islink(str(target)):
         raise concurrency.LabLockError(f"Refusing to coordinate lock on symlink: {target}")
-    target = target.resolve()
+    if target != concurrency.PRODUCTION_LAB_LOCK_FILE:
+        target = target.resolve()
     if caller_holds_lock:
         verify_caller_holds_lock(target)
         yield
@@ -2670,12 +2588,16 @@ def apply_scenario_privileged(
         scenario = data["scenarios"][sc_clean]
 
         # Reset baseline first
-        restore_baseline_privileged(
-            caller_holds_lock=True,
-            lock_file=lock_file,
-            lock_timeout=lock_timeout,
-            is_test_fixture=is_test_fixture
-        )
+        try:
+            restore_baseline_privileged(
+                caller_holds_lock=True,
+                lock_file=lock_file,
+                lock_timeout=lock_timeout,
+                is_test_fixture=is_test_fixture
+            )
+        except Exception as exc:
+            exc.cleanup_errors = [f"Initial helper restoration failed: {exc}"]
+            raise
 
         try:
             # 1. Apply netem delays
@@ -2720,10 +2642,12 @@ def apply_scenario_privileged(
         except Exception as exc:
             # Rollback to baseline on any failure
             try:
-                restore_baseline_privileged(caller_holds_lock=True, lock_file=lock_file)
-            except Exception:
-                pass
-            raise PrivilegedHelperError(f"Failed to apply scenario {sc_clean}: {exc}")
+                restore_baseline_privileged(caller_holds_lock=True, lock_file=lock_file, is_test_fixture=is_test_fixture)
+            except Exception as rollback:
+                error = PrivilegedHelperError(f"Failed to apply scenario {sc_clean}: {exc}")
+                error.cleanup_errors = [f"Helper rollback failed: {rollback}"]
+                raise error from exc
+            raise PrivilegedHelperError(f"Failed to apply scenario {sc_clean}: {exc}") from exc
 
 
 def restore_baseline_privileged(
@@ -2895,7 +2819,8 @@ def restore_dns_privileged(
 def verify_baseline_privileged(
     caller_holds_lock: bool = False,
     lock_file: Optional[Path] = None,
-    lock_timeout: float = 5.0
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False
 ) -> Dict[str, Any]:
     """
     Executes full live baseline verification requiring root privileges:
@@ -2909,6 +2834,9 @@ def verify_baseline_privileged(
     8. Verifies live DNS resolution from ps028-cl for A and AAAA records.
     Never reports success if any check fails.
     """
+    if lock_file:
+        lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
+
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
         errors: List[str] = []
         checks: Dict[str, Any] = {}
@@ -3205,8 +3133,9 @@ def start_capture_privileged(
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
         output_pcap = Path(output_pcap)
         log_file = Path(log_file)
-        output_pcap.parent.mkdir(parents=True, exist_ok=True)
-        log_file.parent.mkdir(parents=True, exist_ok=True)
+        if is_test_fixture:
+            output_pcap.parent.mkdir(parents=True, exist_ok=True)
+            log_file.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = [
             "ip", "netns", "exec", netns,
@@ -3232,14 +3161,13 @@ def start_capture_privileged(
             try:
                 import pwd
                 target_uid = pwd.getpwnam(target_user).pw_uid
-            except Exception:
-                pass
+            except KeyError as exc:
+                raise PrivilegedHelperError("Capture owner disappeared before startup") from exc
 
         pcap_name = output_pcap.name
         if "/" in pcap_name or "\\" in pcap_name or pcap_name in (".", "..") or "\0" in pcap_name:
             raise PrivilegedHelperError(f"Security error: invalid capture filename '{pcap_name}'")
         pcap_dir = output_pcap.parent
-        pcap_dir.mkdir(parents=True, exist_ok=True)
         try:
             pcap_dir_fd = os.open(str(pcap_dir), os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
         except OSError as err:
@@ -3273,10 +3201,7 @@ def start_capture_privileged(
                     raise PrivilegedHelperError(f"Security error: newly created capture output '{output_pcap}' has unexpected link count {pcap_created_st.st_nlink}")
 
                 if os.geteuid() == 0 and target_uid is not None:
-                    try:
-                        os.fchown(pcap_created_fd, target_uid, target_gid if target_gid is not None else -1)
-                    except OSError:
-                        pass
+                    os.fchown(pcap_created_fd, target_uid, target_gid)
 
                 pcap_fp = open(pcap_created_fd, "wb", closefd=True)
                 pcap_created_fd = -1
@@ -3292,7 +3217,6 @@ def start_capture_privileged(
             if "/" in log_name or "\\" in log_name or log_name in (".", "..") or "\0" in log_name:
                 raise PrivilegedHelperError(f"Security error: invalid log filename '{log_name}'")
             log_dir = log_file.parent
-            log_dir.mkdir(parents=True, exist_ok=True)
             try:
                 log_dir_fd = os.open(str(log_dir), os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
             except OSError as err:
@@ -3329,10 +3253,7 @@ def start_capture_privileged(
                     raise PrivilegedHelperError(f"Security error: staging log file '{tmp_log_name}' has unexpected link count {log_st.st_nlink}")
 
                 if os.geteuid() == 0 and target_uid is not None:
-                    try:
-                        os.fchown(log_fd, target_uid, target_gid if target_gid is not None else -1)
-                    except OSError:
-                        pass
+                    os.fchown(log_fd, target_uid, target_gid)
 
                 _safe_renameat(
                     log_dir_fd,
@@ -3426,10 +3347,6 @@ def start_capture_privileged(
 
             # Save PID file safely for tracking (single PID format, backward-compatible with legacy parent:child)
             safe_write_pid_file(pid_file, f"{capture_pid}\n", owner_user=target_user, owner_group=target_gid, is_test_fixture=is_test_fixture)
-
-            # Set file ownership if requested or running as root
-            if target_user:
-                _chown_file(log_file, target_user, target_gid)
 
             # Close open log file handle in parent process
             try:
@@ -3864,17 +3781,8 @@ def stop_capture_privileged(
                 is_parent=(p == pid)
             )
 
-        # Step 5: Fix file ownership and permissions for normal user
-        target_user, target_gid = _resolve_and_validate_capture_owner(owner_user, owner_group)
-
-        if pcap_file and pcap_file.is_file():
-            _chown_file(pcap_file, target_user, target_gid)
-            try:
-                pcap_file.chmod(0o664)
-            except OSError as exc:
-                raise PrivilegedHelperError(
-                    f"Failed to set permissions on capture file {pcap_file}: {exc}"
-                ) from exc
+        # Evidence ownership and permissions were set on the creation descriptor.
+        _resolve_and_validate_capture_owner(owner_user, owner_group)
 
         # Step 6: Validate PCAP
         if verify_pcap and pcap_file:
@@ -5113,7 +5021,7 @@ def start_nginx_privileged(
     if config_file:
         config_file = validate_secure_path(config_file, "config_file", allow_symlinks=False)
     if lock_file:
-        lock_file = validate_secure_path(lock_file, "lock_file", allow_symlinks=False)
+        lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file):
         deployed_prefix = Path("/usr/local/libexec/ps028")
@@ -5391,7 +5299,7 @@ def stop_nginx_privileged(
     if config_file:
         config_file = validate_secure_path(config_file, "config_file", allow_symlinks=False)
     if lock_file:
-        lock_file = validate_secure_path(lock_file, "lock_file", allow_symlinks=False)
+        lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file):
         deployed_prefix = Path("/usr/local/libexec/ps028")
@@ -5860,45 +5768,46 @@ def reload_dns_privileged(
     if lock_file:
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
-    target_pid = pid_file or (Path("/run/ps028/dns.pid") if not is_test_fixture else (REPO_ROOT / "lab" / "dns.pid"))
-    if not target_pid or not target_pid.is_file():
-        raise PrivilegedHelperError("Cannot reload: DNS server PID file does not exist")
+    with coordinate_lock(caller_holds_lock, lock_path=lock_file):
+        target_pid = pid_file or (Path("/run/ps028/dns.pid") if not is_test_fixture else (REPO_ROOT / "lab" / "dns.pid"))
+        if not target_pid or not target_pid.is_file():
+            raise PrivilegedHelperError("Cannot reload: DNS server PID file does not exist")
 
-    try:
-        pid = int(target_pid.read_text(encoding="utf-8").strip())
-    except Exception as exc:
-        raise PrivilegedHelperError(f"Cannot reload: corrupted PID file {target_pid}: {exc}")
-
-    # Validate replacement configuration schema BEFORE signaling
-    target_conf = config_file
-    if target_conf is None:
-        deployed_conf = Path("/usr/local/libexec/ps028/lab/dns_config.json")
-        if deployed_conf.is_file():
-            target_conf = deployed_conf
-        elif is_test_fixture:
-            target_conf = REPO_ROOT / "lab" / "dns_config.json"
-
-    if target_conf is not None:
-        conf_p = Path(target_conf).resolve()
-        if not conf_p.is_file():
-            raise PrivilegedHelperError(f"DNS config file for reload not found: {conf_p}")
         try:
-            cfg_data = json.loads(conf_p.read_text(encoding="utf-8"))
-            impair.validate_dns_dict(cfg_data)
+            pid = int(target_pid.read_text(encoding="utf-8").strip())
         except Exception as exc:
-            raise PrivilegedHelperError(f"DNS configuration schema validation failed for reload: {exc}")
+            raise PrivilegedHelperError(f"Cannot reload: corrupted PID file {target_pid}: {exc}")
 
-    success, reason = safe_signal_process(
-        pid,
-        signal.SIGHUP,
-        expected_cmd_substring="dns_server.py",
-        expected_netns=ROUTER_NETNS,
-        proc_dir=proc_dir
-    )
-    if not success:
-        raise PrivilegedHelperError(f"Cannot reload: DNS server PID {pid} verification failed: {reason}")
+        # Validate replacement configuration schema BEFORE signaling
+        target_conf = config_file
+        if target_conf is None:
+            deployed_conf = Path("/usr/local/libexec/ps028/lab/dns_config.json")
+            if deployed_conf.is_file():
+                target_conf = deployed_conf
+            elif is_test_fixture:
+                target_conf = REPO_ROOT / "lab" / "dns_config.json"
 
-    return {"status": "OK", "action": "reload-dns", "pid": pid, "reloaded": True}
+        if target_conf is not None:
+            conf_p = Path(target_conf).resolve()
+            if not conf_p.is_file():
+                raise PrivilegedHelperError(f"DNS config file for reload not found: {conf_p}")
+            try:
+                cfg_data = json.loads(conf_p.read_text(encoding="utf-8"))
+                impair.validate_dns_dict(cfg_data)
+            except Exception as exc:
+                raise PrivilegedHelperError(f"DNS configuration schema validation failed for reload: {exc}")
+
+        success, reason = safe_signal_process(
+            pid,
+            signal.SIGHUP,
+            expected_cmd_substring="dns_server.py",
+            expected_netns=ROUTER_NETNS,
+            proc_dir=proc_dir
+        )
+        if not success:
+            raise PrivilegedHelperError(f"Cannot reload: DNS server PID {pid} verification failed: {reason}")
+
+        return {"status": "OK", "action": "reload-dns", "pid": pid, "reloaded": True}
 
 
 def _cleanup_dns_resolver(is_test_fixture: bool = False) -> None:
@@ -5928,10 +5837,13 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
     """
     lock_p = Path(args.lock_file) if getattr(args, "lock_file", None) else None
     is_test_fixture = (
-        getattr(args, "is_test_fixture", False) or
-        bool(os.environ.get("PS028_TEST_SUITE")) or
-        bool(os.environ.get("PS028_TEST_FIXTURE"))
+        (not IS_INSTALLED_LAYOUT and getattr(args, "is_test_fixture", False)) or
+        (not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_SUITE"))) or
+        (not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_FIXTURE")))
     )
+
+    if not is_test_fixture and lock_p is None:
+        lock_p = concurrency.PRODUCTION_LAB_LOCK_FILE
 
     if args.action == "apply-scenario":
         sc_path = Path(args.scenarios_path) if getattr(args, "scenarios_path", None) else DEFAULT_SCENARIOS_PATH
@@ -5960,19 +5872,22 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             backup_file_a3=Path(args.backup_file_a3) if getattr(args, "backup_file_a3", None) else None,
             backup_file_a4=Path(args.backup_file_a4) if getattr(args, "backup_file_a4", None) else None,
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "restore-dns":
         return restore_dns_privileged(
             config_file=Path(args.config_file) if getattr(args, "config_file", None) else None,
             backup_file_a4=Path(args.backup_file_a4) if getattr(args, "backup_file_a4", None) else None,
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "verify-baseline":
         return verify_baseline_privileged(
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "start-capture":
         return start_capture_privileged(
@@ -6018,7 +5933,8 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
     elif args.action == "read-s5-counters":
         return read_s5_counters_privileged(
             caller_holds_lock=args.caller_holds_lock,
-            lock_file=lock_p
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
         )
     elif args.action == "measure-s5":
         return measure_s5_privileged(
@@ -6205,9 +6121,19 @@ def run_helper_action(
                 "Non-interactive sudo authorization is unavailable (sudo -n failed). "
                 "Please authenticate by running 'sudo -v' in your terminal before executing live measurements."
             )
-        raise PrivilegedHelperError(
+        error = PrivilegedHelperError(
             f"Privileged helper action '{action}' failed (code {proc.returncode}): {err_out or proc.stdout.strip()}"
         )
+
+        for line in reversed(err_out.splitlines()):
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("cleanup_errors"), list):
+                error.cleanup_errors = payload["cleanup_errors"]
+                break
+        raise error
 
     out = proc.stdout.strip()
     if out:
@@ -6395,6 +6321,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # launch-snap-browser
     p_snap = subparsers.add_parser("launch-snap-browser", help="Setup mounts and launch Snap browser")
+    p_snap.add_argument("--native", action="store_true", help="Launch a native browser in ps028-cl")
     p_snap.add_argument("--reuid", type=int, required=True, help="Target UID to drop privileges to")
     p_snap.add_argument("--regid", type=int, required=True, help="Target GID to drop privileges to")
     p_snap.add_argument("--mounts-file", default="/proc/mounts", help="Mounts table file path")
@@ -6461,7 +6388,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    verify_privileged_import_closure(allow_repo=bool(os.environ.get("PS028_TEST_SUITE")))
+    verify_privileged_import_closure(allow_repo=(not IS_INSTALLED_LAYOUT and os.geteuid() != 0 and bool(os.environ.get("PS028_TEST_SUITE"))))
     parser = build_parser()
     try:
         args = parser.parse_args()
@@ -6477,7 +6404,10 @@ def main() -> int:
             return 0 if res.get("authorized") else 1
         return 0 if res.get("status") == "OK" else 1
     except Exception as exc:
-        print(json.dumps({"status": "ERROR", "error": str(exc)}), file=sys.stderr)
+        payload = {"status": "ERROR", "error": str(exc)}
+        if getattr(exc, "cleanup_errors", None):
+            payload["cleanup_errors"] = exc.cleanup_errors
+        print(json.dumps(payload), file=sys.stderr)
         return 1
 
 

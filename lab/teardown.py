@@ -201,7 +201,10 @@ def stop_process_by_pid_file(
 
     # Send SIGTERM via race-free pidfd signaling
     try:
-        from lab.privileged_helper import safe_signal_process
+        if SCRIPT_DIR == Path("/usr/local/libexec/ps028/lab"):
+            from privileged_helper import safe_signal_process
+        else:
+            from lab.privileged_helper import safe_signal_process
         cmd_sub = "dns_server.py" if "dns" in process_name.lower() else "nginx"
         netns_val = "ps028-rt" if "dns" in process_name.lower() else "ps028-sv"
         sig_ok, sig_reason = safe_signal_process(
@@ -211,19 +214,21 @@ def stop_process_by_pid_file(
             expected_netns=netns_val
         )
         if not sig_ok and "already terminated" not in sig_reason and "terminated before" not in sig_reason:
-            impair.log_warn(f"Safe signaling failed for PID {pid}: {sig_reason}")
+            return False, f"Safe signaling failed for PID {pid}: {sig_reason}"
         time.sleep(0.2)
         try:
             if _is_process_alive(pid):
                 time.sleep(0.3)
-                safe_signal_process(
+                killed, reason = safe_signal_process(
                     pid,
                     signal.SIGKILL,
                     expected_cmd_substring=cmd_sub,
                     expected_netns=netns_val
                 )
-        except OSError:
-            pass
+                if not killed and _is_process_alive(pid):
+                    return False, f"Cannot stop {process_name}: {reason}"
+        except OSError as exc:
+            return False, f"Cannot verify shutdown of {process_name}: {exc}"
     except ProcessLookupError:
         pass
     except Exception as e:
@@ -425,7 +430,7 @@ def teardown_lab(
     Execute complete safe teardown under exclusive lab-wide lock.
     Returns structured results dict.
     """
-    target_lock = Path(lock_file or concurrency.DEFAULT_LAB_LOCK_FILE).resolve()
+    target_lock = Path(concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)).resolve()
     target_namespaces = namespaces if namespaces is not None else PROJECT_NAMESPACES
     target_interfaces = interfaces if interfaces is not None else PROJECT_INTERFACES
     failures: List[str] = []
@@ -599,6 +604,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="PS-028 Safe Lab Teardown Controller")
     parser.add_argument("--dry-run", action="store_true", help="Simulate teardown without modifying live resources")
     args = parser.parse_args()
+    installed = Path("/usr/local/libexec/ps028/lab/teardown.py")
+    if not args.dry_run and os.geteuid() == 0 and Path(__file__).resolve() != installed:
+        if not installed.is_file():
+            impair.log_error("Deploy the authorized helper before live teardown.")
+            return 1
+        os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", str(installed)])
+
 
     try:
         result = teardown_lab(dry_run=args.dry_run)

@@ -75,7 +75,7 @@ cleanup_on_error() {
     log_error "Setup encountered an error on line $line_num (exit code: $exit_code)."
     log_warn "Executing automated cleanup of PS-028 resources..."
     if [[ -x "$TEARDOWN_SCRIPT" ]]; then
-        "$TEARDOWN_SCRIPT" || true
+        "$TEARDOWN_SCRIPT" || log_error "Rollback teardown failed; manual recovery required."
     fi
     exit "$exit_code"
 }
@@ -398,6 +398,11 @@ main() {
         setup)
             check_root
             check_dependencies
+            if [[ "${PS028_SHELL_LOCK_OWNER:-}" == 1 ]]; then
+                /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" verify
+            else
+                exec /usr/bin/python3 -I "${SCRIPT_DIR}/concurrency.py" /bin/bash "$0" "$@"
+            fi
             setup_topology
             ;;
         status)

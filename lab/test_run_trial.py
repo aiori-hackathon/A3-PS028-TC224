@@ -42,6 +42,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from dataclasses import FrozenInstanceError
 import pwd
+from lab.test_concurrency import provision_fixture_lock
 import lab.concurrency as concurrency
 import lab.dns_server as dns_server
 import lab.identity as identity
@@ -162,6 +163,32 @@ class TestBrowserRuntimeDiscoveryAndPreflight(unittest.TestCase):
         err = str(ctx.exception)
         self.assertIn("firefox", err)
         self.assertIn("Snap package", err)
+
+    @patch("lab.run_trial.is_snap_browser")
+    @patch("shutil.which")
+    @patch("lab.run_trial._query_browser_version", return_value="Mozilla Firefox 159.0")
+    def test_find_browser_runtime_prefers_approved_pinned_firefox_over_home_fallback(
+        self, mock_ver, mock_which, mock_is_snap
+    ):
+        """Preferred 'firefox' selects non-Snap /usr/bin/firefox directly and never prefers ~/opt ahead of pinned /opt/ps028-firefox-159.0."""
+        # 1. Standard PATH with non-Snap /usr/bin/firefox (e.g., symlink to /opt/ps028-firefox-159.0/firefox)
+        mock_which.side_effect = lambda cmd: "/usr/bin/firefox" if cmd == "firefox" else None
+        mock_is_snap.side_effect = lambda p: str(p).startswith("/snap/")
+        bname, bpath, bver = run_trial.find_browser_runtime(preferred="firefox")
+        self.assertEqual(bname, "firefox")
+        self.assertEqual(bpath, "/usr/bin/firefox")
+        self.assertEqual(bver, "Mozilla Firefox 159.0")
+
+        # 2. If shutil.which hits Snap first, pinned /opt/ps028-firefox-159.0/firefox beats home-dir fallback
+        mock_which.side_effect = lambda cmd: "/snap/bin/firefox" if cmd == "firefox" else None
+        pinned = Path("/opt/ps028-firefox-159.0/firefox")
+        home_fallback = Path("/home/operator/opt/firefox-measurement/firefox")
+        with patch.object(Path, "home", return_value=Path("/home/operator")), \
+             patch.object(Path, "is_file", autospec=True, side_effect=lambda self_p: self_p in (pinned, home_fallback)), \
+             patch("os.access", side_effect=lambda p, m: Path(p) in (pinned, home_fallback)):
+            bname2, bpath2, _ = run_trial.find_browser_runtime(preferred="firefox")
+        self.assertEqual(bname2, "firefox")
+        self.assertEqual(bpath2, str(pinned))
 
 
 class TestLabReadinessValidation(unittest.TestCase):
@@ -797,6 +824,7 @@ class TestCaptureLifecycleAndHTTPStatusRegression(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_regress_test_"))
         self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -1311,6 +1339,7 @@ class TestCaptureShutdownAndInvalidationRegression(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_shutdown_test_"))
         self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -2356,6 +2385,7 @@ class TestBrowserLaunchEnvironmentAndPreflight(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_launch_test_"))
         self.lock_file = self.temp_dir / ".test.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -2631,11 +2661,12 @@ class TestBrowserLaunchEnvironmentAndPreflight(unittest.TestCase):
             f"--reuid={synth_uid}" in cmd_str or f"sudo -u {synth_user}" in cmd_str,
             f"Command must drop privileges to unprivileged UID: {cmd_str}"
         )
-        self.assertIn("env", cmd)
-        self.assertIn("-i", cmd)
-        self.assertIn(f"HOME={synth_home}", cmd_str)
-        self.assertIn(f"USER={synth_user}", cmd_str)
-        self.assertIn(f"XDG_CONFIG_HOME={synth_home}/.config", cmd_str)
+        self.assertIn("--native", cmd)
+        self.assertIn("/usr/local/libexec/ps028/privileged_helper.py", cmd)
+        env = mock_exec.call_args.kwargs["env"]
+        self.assertEqual(env["HOME"], synth_home)
+        self.assertEqual(env["USER"], synth_user)
+        self.assertEqual(env["XDG_CONFIG_HOME"], f"{synth_home}/.config")
         self.assertNotIn("/root", cmd_str)
         self.assertEqual(res["exit_code"], 0)
 
@@ -2743,6 +2774,7 @@ class TestCaptureFilterBufferAndDropAccountingRegression(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_filter_test_"))
         self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -3010,6 +3042,7 @@ class TestFirefoxSupportRegression(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_firefox_test_"))
         self.lock_file = self.temp_dir / ".lab.lock"
+        provision_fixture_lock(self, self.lock_file)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -3080,7 +3113,7 @@ class TestFirefoxSupportRegression(unittest.TestCase):
         self.assertNotIn("--log-net-log", cmd_str)
         self.assertNotIn("--disable-background-networking", cmd_str)
         self.assertNotIn("--safebrowsing-disable-auto-update", cmd_str)
-        self.assertNotIn("launch-snap-browser", cmd_str)
+        self.assertIn("--native", captured_cmd)
 
     def test_firefox_execution_environment(self):
         """

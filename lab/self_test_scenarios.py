@@ -325,7 +325,8 @@ def setup_s5_nftables_counters(
     target_ip: str = SERVER_IPV6,
     client_ip: str = "2001:db8:1::2",
     oifname: str = "ps028-rt-sv6",
-    dry_run: bool = False
+    dry_run: bool = False,
+    lock_file: Optional[Path] = None,
 ) -> None:
     """
     Configure project-scoped nftables counters inside router namespace (ps028-rt).
@@ -343,6 +344,7 @@ def setup_s5_nftables_counters(
     # Unprivileged path: route via privileged_helper
     if not impair.is_root():
         import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
         priv_helper.run_helper_action(
             "setup-s5-counters",
             extra_args=[
@@ -351,8 +353,8 @@ def setup_s5_nftables_counters(
                 "--client-ip", str(client_ip),
                 "--oifname", str(oifname),
             ],
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(impair.LAB_LOCK_FILE),
-            lock_file=impair.LAB_LOCK_FILE
+            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+            lock_file=target_lock
         )
         impair.log_ok(f"Configured project-scoped nftables counters via helper in {impair.NFT_NAMESPACE}.")
         return
@@ -387,7 +389,7 @@ def setup_s5_nftables_counters(
     impair.log_ok(f"Configured project-scoped nftables counters in {impair.NFT_NAMESPACE} -> {impair.NFT_TABLE_NAME}.")
 
 
-def read_s5_nftables_counters(dry_run: bool = False) -> Dict[str, int]:
+def read_s5_nftables_counters(dry_run: bool = False, lock_file: Optional[Path] = None) -> Dict[str, int]:
     """
     Read named counters from inet ps028_impair in ps028-rt.
     Returns dict with keys: 'syn_total', 'syn_dropped', 'syn_not_dropped'.
@@ -402,10 +404,11 @@ def read_s5_nftables_counters(dry_run: bool = False) -> Dict[str, int]:
     # Unprivileged path: route via privileged_helper
     if not impair.is_root():
         import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
         res = priv_helper.run_helper_action(
             "read-s5-counters",
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(impair.LAB_LOCK_FILE),
-            lock_file=impair.LAB_LOCK_FILE
+            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+            lock_file=target_lock
         )
         return {
             "syn_total": int(res["syn_total"]),
@@ -593,7 +596,8 @@ def measure_syn_loss(
     netns: str = CLIENT_NETNS,
     dry_run: bool = False,
     simulated_loss_pct: Optional[float] = None,
-    jsonl_output_path: Optional[Path] = None
+    jsonl_output_path: Optional[Path] = None,
+    lock_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Measure SYN packet count, dropped packets, and observed loss percentage
@@ -637,8 +641,9 @@ def measure_syn_loss(
         }
 
     # 1. Setup project-scoped nftables counters in ps028-rt
-    setup_s5_nftables_counters(port=port, target_ip=target_ip, dry_run=dry_run)
-    initial_counters = read_s5_nftables_counters(dry_run=dry_run)
+    target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
+    setup_s5_nftables_counters(port=port, target_ip=target_ip, dry_run=dry_run, lock_file=target_lock)
+    initial_counters = read_s5_nftables_counters(dry_run=dry_run, lock_file=target_lock)
 
     # 2. Transmit probes from client namespace (initiates TCP SYNs on wire)
     # Replaces inline string injection with privileged_helper measure-s5 delegation
@@ -657,8 +662,8 @@ def measure_syn_loss(
         probe_res = priv_helper.run_helper_action(
             "measure-s5",
             extra_args=helper_args,
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(impair.LAB_LOCK_FILE),
-            lock_file=impair.LAB_LOCK_FILE
+            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+            lock_file=target_lock
         )
         if probe_res.get("status") != "OK":
             raise impair.ImpairmentError(f"SYN probe execution failed via helper: {probe_res.get('error')}")
@@ -672,8 +677,8 @@ def measure_syn_loss(
             concurrency=concurrency,
             netns=netns,
             output_jsonl=jsonl_output_path,
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(impair.LAB_LOCK_FILE),
-            lock_file=impair.LAB_LOCK_FILE
+            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+            lock_file=target_lock
         )
         if probe_res.get("status") != "OK":
             raise impair.ImpairmentError(f"SYN probe execution failed: {probe_res.get('error')}")
@@ -682,7 +687,7 @@ def measure_syn_loss(
     time.sleep(0.05)
 
     # 3. Read final counter evidence from router nftables table
-    final_counters = read_s5_nftables_counters(dry_run=dry_run)
+    final_counters = read_s5_nftables_counters(dry_run=dry_run, lock_file=target_lock)
 
     total_syn_count = final_counters["syn_total"] - initial_counters["syn_total"]
     dropped_packets = final_counters["syn_dropped"] - initial_counters["syn_dropped"]
@@ -921,7 +926,12 @@ def verify_s4(dry_run: bool = False) -> Dict[str, Any]:
     return {"ipv4_rtt_ms": v4_rtt, "ipv6_rtt_ms": v6_rtt, "http_ipv4_status": http4_status, "http_ipv6_status": http6_status}
 
 
-def verify_s5(probe_count: int = 50, dry_run: bool = False, jsonl_output_path: Optional[Path] = None) -> Dict[str, Any]:
+def verify_s5(
+    probe_count: int = 50,
+    dry_run: bool = False,
+    jsonl_output_path: Optional[Path] = None,
+    lock_file: Optional[Path] = None,
+) -> Dict[str, Any]:
     """
     Verify S5: IPv6 SYN Loss 50%
     - Measure SYN packet count, dropped packets, and observed loss percentage
@@ -941,7 +951,8 @@ def verify_s5(probe_count: int = 50, dry_run: bool = False, jsonl_output_path: O
         concurrency=10,
         dry_run=dry_run,
         simulated_loss_pct=48.0,
-        jsonl_output_path=jsonl_output_path
+        jsonl_output_path=jsonl_output_path,
+        lock_file=lock_file,
     )
 
     total = data["total_syn_count"]
@@ -1044,7 +1055,8 @@ def run_scenario_self_test(
     scenarios_path: Path = DEFAULT_SCENARIOS_PATH,
     dry_run: bool = False,
     probe_count: int = 50,
-    output_jsonl: Optional[Path] = None
+    output_jsonl: Optional[Path] = None,
+    lock_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Execute repeatable self-test harness for a single scenario with lifecycle guarantees:
@@ -1076,14 +1088,20 @@ def run_scenario_self_test(
     cleanup_error: Optional[Exception] = None
     baseline_error: Optional[Exception] = None
 
-    with impair.acquire_lab_lock():
+    target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
+    with lab_concurrency.acquire_lab_lock(lock_path=target_lock):
         try:
             # Step 1: Apply scenario
-            impair.apply_scenario(sc_key, scenarios_path=scenarios_path, dry_run=dry_run)
+            impair.apply_scenario(sc_key, scenarios_path=scenarios_path, dry_run=dry_run, lock_file=target_lock)
 
             # Step 2: Run verification
             if sc_key == "S5":
-                result_details = verifier(probe_count=probe_count, dry_run=dry_run, jsonl_output_path=output_jsonl)
+                result_details = verifier(
+                    probe_count=probe_count,
+                    dry_run=dry_run,
+                    jsonl_output_path=output_jsonl,
+                    lock_file=target_lock,
+                )
             else:
                 result_details = verifier(dry_run=dry_run)
 
@@ -1096,7 +1114,7 @@ def run_scenario_self_test(
             # Step 3: MANDATORY CLEANUP (Always attempted)
             impair.log_info(f"Post-scenario {sc_key} lifecycle: clearing impairments and restoring baseline...")
             try:
-                impair.clear_impairments(dry_run=dry_run)
+                impair.clear_impairments(dry_run=dry_run, lock_file=target_lock)
             except Exception as clr_err:
                 cleanup_error = clr_err
                 impair.log_error(f"Post-scenario {sc_key} cleanup failed: {clr_err}")
@@ -1104,7 +1122,7 @@ def run_scenario_self_test(
             # Step 4: MANDATORY BASELINE VERIFICATION (Always attempted, even if cleanup raised)
             impair.log_info(f"Running self-test-baseline after scenario {sc_key}...")
             try:
-                baseline_passed = impair.self_test_baseline(dry_run=dry_run)
+                baseline_passed = impair.self_test_baseline(dry_run=dry_run, lock_file=target_lock)
                 if not baseline_passed:
                     baseline_error = impair.ImpairmentError(
                         f"CRITICAL: Baseline self-test failed following scenario {sc_key} execution!"
