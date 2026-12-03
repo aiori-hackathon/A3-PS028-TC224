@@ -1,0 +1,1347 @@
+#!/usr/bin/env python3
+"""
+PS-028 Independent Replication and Comparative Scientific Analysis Pipeline (R1-R3).
+
+Deterministic, pure-stdlib offline analysis comparing the authenticated October
+historical baseline campaign against the independent JARVIS partner replication
+campaign across all 7 scenarios (S0-S6) and both browsers (google-chrome, firefox).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import csv
+import hashlib
+import ipaddress
+import json
+import platform
+import re
+import statistics
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from research.stats_utils import (
+    benjamini_hochberg,
+    bootstrap_diff_ci,
+    cluster_bootstrap_proportion_diff_ci,
+    fisher_exact_two_sided,
+    format_p_value,
+    hodges_lehmann_shift,
+    mann_whitney_u_detailed,
+    newcombe_diff_ci,
+    quantile_linear,
+    stratified_bootstrap_diff_ci,
+    stratified_cluster_bootstrap_proportion_diff_ci,
+    summarize_continuous,
+    wilson_ci,
+)
+from research.visualize_r4 import generate_all_figures
+from research.generate_r5_report import write_r5_research_report
+
+SCENARIOS_ORDER = ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
+BROWSERS_ORDER = ["google-chrome", "firefox"]
+REQUIRED_CSVS = [
+    "attempts.csv",
+    "connection_attempts.csv",
+    "s5_flow_dissection.csv",
+    "trial_timeline.csv",
+    "rfc8305_assessment.csv",
+]
+
+# Metric catalog: (metric_id, source, units, definition, comparability_status, comparability_note)
+METRIC_CATALOG = [
+    (
+        "t_connect_ms",
+        "attempts.csv",
+        "ms",
+        "Primary winning TCP connection handshake duration (SYN to final ACK).",
+        "COMPARABLE",
+        "Identical e9a2115 dissector/rederived definition across both campaigns.",
+    ),
+    (
+        "t_setup_total_ms",
+        "attempts.csv",
+        "ms",
+        "Total connection setup duration from first TCP SYN across any family to winning handshake completion.",
+        "COMPARABLE",
+        "Identical e9a2115 dissector/rederived definition across both campaigns.",
+    ),
+    (
+        "syn_to_synack_ms",
+        "attempts.csv",
+        "ms",
+        "Primary winning TCP flow SYN to SYN/ACK duration (network RTT proxy; distinct from full handshake).",
+        "COMPARABLE",
+        "Identical e9a2115 dissector/rederived definition; never substituted for completed handshake.",
+    ),
+    (
+        "cad_ms",
+        "attempts.csv",
+        "ms",
+        "Connection Attempt Delay: first fallback-family SYN minus first initial-family SYN (applicable only when both families attempted).",
+        "COMPARABLE_CONDITIONAL",
+        "Identical definition; missing/inapplicable CAD is preserved as null and never coerced to 0.",
+    ),
+    (
+        "dns_a_latency_ms",
+        "trial_timeline.csv",
+        "ms",
+        "Timeline-derived interval: earliest PCAP DNS_RESPONSE(A) minus earliest PCAP DNS_QUERY(A) (not transaction-ID correlated).",
+        "COMPARABLE_TIMELINE_INTERVAL",
+        "Extracted identically from trial_timeline.csv; represents earliest-to-earliest interval rather than dns_id-matched RTT.",
+    ),
+    (
+        "dns_aaaa_latency_ms",
+        "trial_timeline.csv",
+        "ms",
+        "Timeline-derived interval: earliest PCAP DNS_RESPONSE(AAAA) minus earliest PCAP DNS_QUERY(AAAA) (not transaction-ID correlated).",
+        "COMPARABLE_TIMELINE_INTERVAL",
+        "Extracted identically from trial_timeline.csv; captures S6 500ms AAAA delay as an earliest-to-earliest interval.",
+    ),
+    (
+        "dns_resolution_window_ms",
+        "trial_timeline.csv",
+        "ms",
+        "Timeline-derived interval: max(DNS_RESPONSE A/AAAA) minus min(DNS_QUERY A/AAAA).",
+        "COMPARABLE_TIMELINE_INTERVAL",
+        "Extracted identically from trial_timeline.csv across both campaigns.",
+    ),
+    (
+        "dns_query_to_first_payload_ms",
+        "trial_timeline.csv",
+        "ms",
+        "Common timeline extraction: earliest PCAP TCP_FIRST_PAYLOAD minus earliest PCAP DNS_QUERY(A/AAAA).",
+        "COMPARABLE_COMMON_EXTRACTION",
+        "Extracted identically from e9a2115 trial_timeline.csv across both campaigns.",
+    ),
+    (
+        "dns_resp_to_first_payload_ms",
+        "trial_timeline.csv",
+        "ms",
+        "Common timeline extraction: earliest PCAP TCP_FIRST_PAYLOAD minus latest PCAP DNS_RESPONSE(A/AAAA).",
+        "COMPARABLE_COMMON_EXTRACTION",
+        "Extracted identically from e9a2115 trial_timeline.csv across both campaigns.",
+    ),
+    (
+        "primary_tcp_handshake_ms",
+        "connection_attempts.csv",
+        "ms",
+        "Primary stream (is_primary=True) final_ack_time minus syn_time from connection_attempts.csv.",
+        "COMPARABLE",
+        "Cross-checks t_connect_ms directly from per-stream ledger; excludes incomplete handshakes.",
+    ),
+    (
+        "browser_harness_duration_ms",
+        "trial_timeline.csv",
+        "ms",
+        "HARNESS BROWSER_EXIT minus BROWSER_LAUNCH epoch timestamps.",
+        "COMPARABLE_WITH_CAVEAT",
+        "Identical harness markers, but reflects end-to-end process lifecycle overhead sensitive to host scheduling.",
+    ),
+]
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _parse_scenarios_yaml(yaml_path: Path) -> Dict[str, Dict[str, Any]]:
+    """Lightweight deterministic parser for lab/scenarios.yaml S0-S6 metadata."""
+    text = yaml_path.read_text(encoding="utf-8")
+    scenarios: Dict[str, Dict[str, Any]] = {}
+    cur_id: Optional[str] = None
+    for raw_line in text.splitlines():
+        m_id = re.match(r"^\s{2}(S[0-6]):\s*$", raw_line)
+        if m_id:
+            cur_id = m_id.group(1)
+            scenarios[cur_id] = {"id": cur_id}
+            continue
+        if cur_id is None:
+            continue
+        m_kv = re.match(r"^\s{4}(name|description|type|target_family):\s*(.+?)\s*$", raw_line)
+        if m_kv:
+            k, v = m_kv.group(1), m_kv.group(2).strip().strip('"').strip("'")
+            scenarios[cur_id][k] = v
+        m_net = re.match(r"^\s{6}(ipv4_rtt_ms|ipv6_rtt_ms):\s*(.+?)\s*$", raw_line)
+        if m_net:
+            scenarios[cur_id][m_net.group(1)] = m_net.group(2).strip()
+        m_dns = re.match(r"^\s{6}(A_delay_ms|AAAA_delay_ms):\s*(.+?)\s*$", raw_line)
+        if m_dns:
+            scenarios[cur_id][m_dns.group(1)] = m_dns.group(2).strip()
+    return scenarios
+
+
+def _verify_provenance_and_load_csvs(
+    derived_dir: Path, expected_campaign_id: Optional[str] = None
+) -> Tuple[Dict[str, List[Dict[str, str]]], Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """
+    Verifies all 5 provenance sidecars (SHA-256, VERIFIED, git_dirty=False, consistent
+    exporter git_commit across all 5 files, and consistent input_manifest campaign).
+    """
+    tables: Dict[str, List[Dict[str, str]]] = {}
+    provs: Dict[str, Dict[str, Any]] = {}
+    file_hashes: Dict[str, str] = {}
+    exporter_commits = set()
+
+    for name in REQUIRED_CSVS:
+        csv_p = derived_dir / name
+        prov_p = derived_dir / f"{name}.provenance.json"
+        if not csv_p.is_file() or not prov_p.is_file():
+            raise FileNotFoundError(f"Missing required derived artifact or sidecar: {csv_p}")
+        prov = json.loads(prov_p.read_text(encoding="utf-8"))
+        actual_sha = _sha256_file(csv_p)
+        if prov.get("sha256") != actual_sha:
+            raise ValueError(f"SHA-256 mismatch for {csv_p}: sidecar={prov.get('sha256')} actual={actual_sha}")
+        if prov.get("provenance_status") != "VERIFIED" or prov.get("git_dirty") is not False:
+            raise ValueError(f"Unverified provenance sidecar for {csv_p}: status={prov.get('provenance_status')} dirty={prov.get('git_dirty')}")
+        with open(csv_p, "r", encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        if prov.get("row_count") != len(rows):
+            raise ValueError(f"Row count mismatch for {csv_p}: sidecar={prov.get('row_count')} actual={len(rows)}")
+        if prov.get("git_commit"):
+            exporter_commits.add(prov["git_commit"])
+        inp_manifest = str(prov.get("input_manifest", ""))
+        if expected_campaign_id and "ps028-" in inp_manifest and expected_campaign_id not in inp_manifest:
+            raise ValueError(
+                f"Sidecar {prov_p} input_manifest {inp_manifest!r} does not match expected campaign {expected_campaign_id!r}"
+            )
+        tables[name] = rows
+        provs[name] = prov
+        file_hashes[name] = actual_sha
+        file_hashes[f"{name}.provenance.json"] = _sha256_file(prov_p)
+
+    if len(exporter_commits) != 1:
+        raise ValueError(f"Inconsistent exporter git_commit across sidecars in {derived_dir}: {sorted(exporter_commits)}")
+    return tables, provs, file_hashes
+
+
+def _extract_manifest_and_provenance(raw_dir: Path, label: str) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Extracts sanitized campaign provenance, manifest accounting, and exact expected attempts."""
+    manifest_path = raw_dir / "campaign_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing manifest: {manifest_path}")
+    manifest_sha = _sha256_file(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    planned_slots = len(manifest.get("matrix_slots", []))
+    valid_trial_ids: List[str] = []
+    incomplete_attempts: List[Dict[str, Any]] = []
+    expected_attempts: Dict[str, Dict[str, Any]] = {}
+    browser_versions: Counter = Counter()
+    path_prefixes: Counter = Counter()
+
+    for slot in manifest.get("matrix_slots", []):
+        for att in slot.get("attempts", []):
+            tid = att["trial_id"]
+            if tid in expected_attempts:
+                raise ValueError(f"{label}: duplicate trial_id {tid!r} in campaign_manifest.json")
+            cap_meta = att.get("capture_metadata", {})
+            expected_attempts[tid] = {
+                "trial_id": tid,
+                "scenario_id": slot.get("scenario_id"),
+                "browser": slot.get("browser"),
+                "repetition": str(slot.get("repetition", "")),
+                "status": att.get("status"),
+                "validity": att.get("validity"),
+                "pcap_sha256": cap_meta.get("pcap_sha256", "") if isinstance(cap_meta, dict) else "",
+            }
+            if att.get("status") == "COMPLETED" and att.get("validity") == "VALID_LIVE":
+                valid_trial_ids.append(tid)
+                r_path = raw_dir / "trials" / tid / "result.json"
+                if not r_path.is_file():
+                    raise FileNotFoundError(f"Missing result.json for {tid}")
+                rdata = json.loads(r_path.read_text(encoding="utf-8"))
+                b = rdata.get("browser", {})
+                browser_versions[f"{b.get('name', slot['browser'])} :: {b.get('version', 'UNKNOWN')}"] += 1
+                ep = rdata.get("evidence_paths", {}).get("trial_dir", "")
+                if ep:
+                    parts = [p for p in ep.split("/") if p]
+                    path_prefixes["/" + "/".join(parts[:2]) if len(parts) >= 2 else ep] += 1
+            else:
+                incomplete_attempts.append({
+                    "trial_id": tid,
+                    "slot_id": slot.get("slot_id"),
+                    "scenario_id": slot.get("scenario_id"),
+                    "browser": slot.get("browser"),
+                    "status": att.get("status"),
+                    "validity": att.get("validity"),
+                })
+
+    info = {
+        "campaign_label": label,
+        "campaign_id": manifest.get("campaign_id"),
+        "schema_version": manifest.get("schema_version"),
+        "manifest_sha256": manifest_sha,
+        "created_at": manifest.get("created_at"),
+        "completed_at": manifest.get("completed_at"),
+        "planned_slots": planned_slots,
+        "valid_trials": len(valid_trial_ids),
+        "incomplete_attempts_count": len(incomplete_attempts),
+        "incomplete_attempts": incomplete_attempts,
+        "browser_versions": dict(browser_versions),
+        "sanitized_raw_path_prefixes": dict(path_prefixes),
+        "execution_mode": manifest.get("execution_mode"),
+        "is_simulation": manifest.get("is_simulation"),
+    }
+    return info, expected_attempts
+
+
+def _classify_dns_response_family(details: str) -> Optional[str]:
+    """Classifies DNS_RESPONSE record family strictly from parsed IP addresses in answers."""
+    if "answers:" not in details:
+        return None
+    idx = details.find("answers:")
+    bracket_start = details.find("[", idx)
+    bracket_end = details.rfind("]")
+    if bracket_start == -1 or bracket_end <= bracket_start:
+        return None
+    try:
+        answers = ast.literal_eval(details[bracket_start : bracket_end + 1])
+    except Exception:
+        return None
+    if not isinstance(answers, list):
+        return None
+    for ans in answers:
+        try:
+            ip_obj = ipaddress.ip_address(str(ans).strip())
+            return "AAAA" if ip_obj.version == 6 else "A"
+        except ValueError:
+            continue
+    return None
+
+
+def _extract_timeline_metrics(timeline_rows: Sequence[Dict[str, str]], valid_trial_ids: set) -> Dict[str, Dict[str, float]]:
+    """
+    Extracts timeline-derived DNS intervals and harness lifecycle timings per valid trial
+    from trial_timeline.csv. Earliest-response minus earliest-query intervals are not
+    transaction-ID correlated when DNS retransmissions occur.
+    """
+    by_trial: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+    for row in timeline_rows:
+        tid = row["trial_id"]
+        if tid in valid_trial_ids:
+            by_trial[tid].append(row)
+
+    out: Dict[str, Dict[str, float]] = {}
+    for tid, evs in by_trial.items():
+        q_a: List[float] = []
+        q_aaaa: List[float] = []
+        r_a: List[float] = []
+        r_aaaa: List[float] = []
+        first_payload: List[float] = []
+        b_launch: List[float] = []
+        b_exit: List[float] = []
+
+        for ev in evs:
+            et = ev["event_type"]
+            ts = float(ev["event_timestamp_epoch"])
+            det = ev.get("details", "")
+            if et == "DNS_QUERY":
+                if "DNS query AAAA " in det:
+                    q_aaaa.append(ts)
+                elif "DNS query A " in det:
+                    q_a.append(ts)
+            elif et == "DNS_RESPONSE":
+                fam = _classify_dns_response_family(det)
+                if fam == "AAAA":
+                    r_aaaa.append(ts)
+                elif fam == "A":
+                    r_a.append(ts)
+            elif et == "TCP_FIRST_PAYLOAD":
+                first_payload.append(ts)
+            elif et == "BROWSER_LAUNCH":
+                b_launch.append(ts)
+            elif et == "BROWSER_EXIT":
+                b_exit.append(ts)
+
+        m: Dict[str, float] = {}
+        if q_a and r_a:
+            m["dns_a_latency_ms"] = (min(r_a) - min(q_a)) * 1000.0
+        if q_aaaa and r_aaaa:
+            m["dns_aaaa_latency_ms"] = (min(r_aaaa) - min(q_aaaa)) * 1000.0
+        all_q = q_a + q_aaaa
+        all_r = r_a + r_aaaa
+        if all_q and all_r:
+            m["dns_resolution_window_ms"] = (max(all_r) - min(all_q)) * 1000.0
+        if all_q and first_payload:
+            m["dns_query_to_first_payload_ms"] = (min(first_payload) - min(all_q)) * 1000.0
+        if all_r and first_payload:
+            m["dns_resp_to_first_payload_ms"] = (min(first_payload) - max(all_r)) * 1000.0
+        if b_launch and b_exit:
+            m["browser_harness_duration_ms"] = (max(b_exit) - min(b_launch)) * 1000.0
+        out[tid] = m
+    return out
+
+
+def _prepare_campaign_records(
+    derived_dir: Path,
+    raw_dir: Path,
+    label: str,
+) -> Dict[str, Any]:
+    manifest_info, expected_attempts = _extract_manifest_and_provenance(raw_dir, label)
+    tables, provs, file_hashes = _verify_provenance_and_load_csvs(
+        derived_dir, expected_campaign_id=manifest_info["campaign_id"]
+    )
+
+    attempts = tables["attempts.csv"]
+    conn_rows = tables["connection_attempts.csv"]
+    s5_rows = tables["s5_flow_dissection.csv"]
+    timeline_rows = tables["trial_timeline.csv"]
+
+    # Exact manifest-to-ledger reconciliation (F2)
+    seen_attempt_tids = set()
+    for r in attempts:
+        tid = r["trial_id"]
+        if tid in seen_attempt_tids:
+            raise ValueError(f"{label}: duplicate trial_id {tid!r} in attempts.csv")
+        seen_attempt_tids.add(tid)
+        if tid not in expected_attempts:
+            raise ValueError(f"{label}: unexpected trial_id {tid!r} in attempts.csv not in manifest")
+        exp = expected_attempts[tid]
+        if r["scenario_id"] != exp["scenario_id"] or r["browser"] != exp["browser"]:
+            raise ValueError(f"{label}: scenario/browser mismatch for {tid} in attempts.csv")
+        if exp["repetition"] != "" and r.get("repetition", "") != "" and r["repetition"] != exp["repetition"]:
+            raise ValueError(f"{label}: repetition mismatch for {tid} in attempts.csv")
+        if r["status"] != exp["status"] or r["validity_category"] != exp["validity"]:
+            raise ValueError(f"{label}: status/validity mismatch for {tid} in attempts.csv")
+        if exp["pcap_sha256"] and r["pcap_sha256"] and r["pcap_sha256"].lower() != exp["pcap_sha256"].lower():
+            raise ValueError(f"{label}: pcap_sha256 mismatch for {tid} in attempts.csv")
+
+    missing_from_ledger = set(expected_attempts.keys()) - seen_attempt_tids
+    if missing_from_ledger:
+        raise ValueError(f"{label}: trials missing from attempts.csv: {sorted(missing_from_ledger)[:5]}")
+
+    valid_attempts = [
+        r for r in attempts
+        if r["status"] == "COMPLETED" and r["validity_category"] == "VALID_LIVE"
+    ]
+    valid_by_id = {r["trial_id"]: r for r in valid_attempts}
+    valid_ids = set(valid_by_id.keys())
+    s5_valid_ids = {r["trial_id"] for r in valid_attempts if r["scenario_id"] == "S5"}
+
+    conn_by_trial: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+    for r in conn_rows:
+        tid = r["trial_id"]
+        if tid not in valid_by_id:
+            raise ValueError(f"{label}: connection_attempts.csv references non-eligible trial {tid!r}")
+        exp_sha = valid_by_id[tid]["pcap_sha256"]
+        if exp_sha and r["pcap_sha256"].lower() != exp_sha.lower():
+            raise ValueError(f"{label}: connection_attempts.csv pcap_sha256 mismatch for {tid}")
+        conn_by_trial[tid].append(r)
+
+    if set(conn_by_trial.keys()) != valid_ids:
+        raise ValueError(f"{label}: connection_attempts.csv trial set mismatch vs eligible trials")
+
+    s5_by_trial: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+    for r in s5_rows:
+        tid = r["trial_id"]
+        if tid not in s5_valid_ids:
+            raise ValueError(f"{label}: s5_flow_dissection.csv references non-S5/non-eligible trial {tid!r}")
+        exp_row = valid_by_id[tid]
+        if r["browser"] != exp_row["browser"] or (exp_row["repetition"] and r["repetition"] != exp_row["repetition"]):
+            raise ValueError(f"{label}: s5_flow_dissection.csv browser/repetition mismatch for {tid}")
+        if exp_row["pcap_sha256"] and r["pcap_sha256"].lower() != exp_row["pcap_sha256"].lower():
+            raise ValueError(f"{label}: s5_flow_dissection.csv pcap_sha256 mismatch for {tid}")
+        s5_by_trial[tid].append(r)
+
+    if set(s5_by_trial.keys()) != s5_valid_ids:
+        raise ValueError(f"{label}: s5_flow_dissection.csv trial set mismatch vs eligible S5 trials")
+
+    timeline_metrics = _extract_timeline_metrics(timeline_rows, valid_ids)
+
+    # Enrich valid trials, determine CAD eligibility (F5), and cross-check connection ledger (F3)
+    trial_metrics: Dict[str, Dict[str, Optional[float]]] = {}
+    cad_eligibility: Dict[str, str] = {}
+    max_ledger_diff = 0.0
+
+    for r in valid_attempts:
+        tid = r["trial_id"]
+        streams = conn_by_trial[tid]
+        prim = [c for c in streams if c["is_primary"] == "True"]
+        prim_hs = None
+        if prim and prim[0]["syn_time"] and prim[0]["final_ack_time"]:
+            prim_hs = (float(prim[0]["final_ack_time"]) - float(prim[0]["syn_time"])) * 1000.0
+            if r["t_connect_ms"] != "":
+                max_ledger_diff = max(max_ledger_diff, abs(prim_hs - float(r["t_connect_ms"])))
+        if prim and prim[0]["syn_time"] and prim[0]["synack_time"] and r["syn_to_synack_ms"] != "":
+            sa_c = (float(prim[0]["synack_time"]) - float(prim[0]["syn_time"])) * 1000.0
+            max_ledger_diff = max(max_ledger_diff, abs(sa_c - float(r["syn_to_synack_ms"])))
+        min_syn = min((float(s["syn_time"]) for s in streams if s["syn_time"]), default=None)
+        if prim and prim[0]["final_ack_time"] and min_syn is not None and r["t_setup_total_ms"] != "":
+            ts_c = (float(prim[0]["final_ack_time"]) - min_syn) * 1000.0
+            max_ledger_diff = max(max_ledger_diff, abs(ts_c - float(r["t_setup_total_ms"])))
+
+        v6_syns = [float(s["syn_time"]) for s in streams if s["family"] == "IPv6" and s["syn_time"]]
+        v4_syns = [float(s["syn_time"]) for s in streams if s["family"] == "IPv4" and s["syn_time"]]
+        if v6_syns and v4_syns:
+            cad_c = (min(v4_syns) - min(v6_syns)) * 1000.0
+            if cad_c >= 0.0:
+                if r["cad_ms"] != "":
+                    max_ledger_diff = max(max_ledger_diff, abs(cad_c - float(r["cad_ms"])))
+                    cad_eligibility[tid] = "ELIGIBLE_AVAILABLE"
+                else:
+                    cad_eligibility[tid] = "ELIGIBLE_UNAVAILABLE"
+            else:
+                cad_eligibility[tid] = "STRUCTURALLY_INAPPLICABLE"
+        else:
+            cad_eligibility[tid] = "STRUCTURALLY_INAPPLICABLE"
+
+        tm = timeline_metrics.get(tid, {})
+        trial_metrics[tid] = {
+            "t_connect_ms": float(r["t_connect_ms"]) if r["t_connect_ms"] != "" else None,
+            "t_setup_total_ms": float(r["t_setup_total_ms"]) if r["t_setup_total_ms"] != "" else None,
+            "syn_to_synack_ms": float(r["syn_to_synack_ms"]) if r["syn_to_synack_ms"] != "" else None,
+            "cad_ms": float(r["cad_ms"]) if r["cad_ms"] != "" else None,
+            "primary_tcp_handshake_ms": prim_hs,
+            "dns_a_latency_ms": tm.get("dns_a_latency_ms"),
+            "dns_aaaa_latency_ms": tm.get("dns_aaaa_latency_ms"),
+            "dns_resolution_window_ms": tm.get("dns_resolution_window_ms"),
+            "dns_query_to_first_payload_ms": tm.get("dns_query_to_first_payload_ms"),
+            "dns_resp_to_first_payload_ms": tm.get("dns_resp_to_first_payload_ms"),
+            "browser_harness_duration_ms": tm.get("browser_harness_duration_ms"),
+        }
+
+    return {
+        "label": label,
+        "manifest_info": manifest_info,
+        "provenance": provs,
+        "file_hashes": file_hashes,
+        "attempts_all": attempts,
+        "valid_attempts": valid_attempts,
+        "conn_rows": conn_rows,
+        "conn_by_trial": conn_by_trial,
+        "s5_rows": s5_rows,
+        "s5_by_trial": s5_by_trial,
+        "trial_metrics": trial_metrics,
+        "cad_eligibility": cad_eligibility,
+        "max_ledger_diff_ms": round(max_ledger_diff, 4),
+    }
+
+
+def _group_cells() -> List[Tuple[str, str, str]]:
+    """Returns (group_type, scenario_id, browser) for 14 cells + 7 scenarios + 2 browsers + ALL."""
+    groups: List[Tuple[str, str, str]] = []
+    for s in SCENARIOS_ORDER:
+        for b in BROWSERS_ORDER:
+            groups.append(("CELL", s, b))
+    for s in SCENARIOS_ORDER:
+        groups.append(("SCENARIO", s, "ALL"))
+    for b in BROWSERS_ORDER:
+        groups.append(("BROWSER", "ALL", b))
+    groups.append(("OVERALL", "ALL", "ALL"))
+    return groups
+
+
+def _filter_rows(rows: Sequence[Dict[str, str]], scenario_id: str, browser: str) -> List[Dict[str, str]]:
+    return [
+        r for r in rows
+        if (scenario_id == "ALL" or r["scenario_id"] == scenario_id)
+        and (browser == "ALL" or r["browser"] == browser)
+    ]
+
+
+def _compute_r1_outcomes(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    for gtype, sc, br in _group_cells():
+        h_all = _filter_rows(hist["attempts_all"], sc, br)
+        p_all = _filter_rows(part["attempts_all"], sc, br)
+        h_val = _filter_rows(hist["valid_attempts"], sc, br)
+        p_val = _filter_rows(part["valid_attempts"], sc, br)
+
+        def _stats(valid_list, all_list, conn_by_trial):
+            n_val = len(valid_list)
+            n_all = len(all_list)
+            n_fail = n_all - n_val
+            direct_v6 = sum(1 for r in valid_list if r["classification"] == "DIRECT_IPV6")
+            fb_v4 = sum(1 for r in valid_list if r["classification"] == "IPV6_TO_IPV4_FALLBACK")
+            other_cls = n_val - direct_v6 - fb_v4
+            http_200 = sum(1 for r in valid_list if r["http_status"] == "200")
+            streams = [c for r in valid_list for c in conn_by_trial[r["trial_id"]]]
+            v6_att = sum(1 for c in streams if c["family"] == "IPv6")
+            v4_att = sum(1 for c in streams if c["family"] == "IPv4")
+            est_prim = sum(1 for c in streams if c["outcome"] == "ESTABLISHED_PRIMARY")
+            est_anc = sum(1 for c in streams if c["outcome"] == "ESTABLISHED_ANCILLARY")
+            rst_cnt = sum(1 for c in streams if c["outcome"] == "RESET")
+            no_sa = sum(1 for c in streams if c["outcome"] == "NO_SYNACK_TIMEOUT")
+            ab_cnt = sum(1 for c in streams if c["outcome"] == "ABANDONED")
+            return {
+                "n_attempts_total": n_all,
+                "n_incomplete": n_fail,
+                "n_valid": n_val,
+                "direct_v6": direct_v6,
+                "fallback_v4": fb_v4,
+                "other_cls": other_cls,
+                "direct_v6_pct": round(100.0 * direct_v6 / n_val, 2) if n_val else 0.0,
+                "fallback_v4_pct": round(100.0 * fb_v4 / n_val, 2) if n_val else 0.0,
+                "http_200": http_200,
+                "http_200_pct": round(100.0 * http_200 / n_val, 2) if n_val else 0.0,
+                "total_streams": len(streams),
+                "v6_streams": v6_att,
+                "v4_streams": v4_att,
+                "v6_streams_per_trial": round(v6_att / n_val, 3) if n_val else 0.0,
+                "v4_streams_per_trial": round(v4_att / n_val, 3) if n_val else 0.0,
+                "est_primary": est_prim,
+                "est_ancillary": est_anc,
+                "reset": rst_cnt,
+                "no_synack_timeout": no_sa,
+                "abandoned": ab_cnt,
+            }
+
+        hs = _stats(h_val, h_all, hist["conn_by_trial"])
+        ps = _stats(p_val, p_all, part["conn_by_trial"])
+        rows_out.append({
+            "group_type": gtype,
+            "scenario_id": sc,
+            "browser": br,
+            "hist_total_attempts": hs["n_attempts_total"],
+            "hist_incomplete_attempts": hs["n_incomplete"],
+            "hist_valid_trials": hs["n_valid"],
+            "hist_direct_ipv6_count": hs["direct_v6"],
+            "hist_direct_ipv6_pct": hs["direct_v6_pct"],
+            "hist_fallback_ipv4_count": hs["fallback_v4"],
+            "hist_fallback_ipv4_pct": hs["fallback_v4_pct"],
+            "hist_other_class_count": hs["other_cls"],
+            "hist_http_200_pct": hs["http_200_pct"],
+            "hist_total_streams": hs["total_streams"],
+            "hist_ipv6_streams": hs["v6_streams"],
+            "hist_ipv4_streams": hs["v4_streams"],
+            "hist_ipv6_streams_per_trial": hs["v6_streams_per_trial"],
+            "hist_ipv4_streams_per_trial": hs["v4_streams_per_trial"],
+            "hist_outcome_established_primary": hs["est_primary"],
+            "hist_outcome_established_ancillary": hs["est_ancillary"],
+            "hist_outcome_reset": hs["reset"],
+            "hist_outcome_no_synack_timeout": hs["no_synack_timeout"],
+            "hist_outcome_abandoned": hs["abandoned"],
+            "part_total_attempts": ps["n_attempts_total"],
+            "part_incomplete_attempts": ps["n_incomplete"],
+            "part_valid_trials": ps["n_valid"],
+            "part_direct_ipv6_count": ps["direct_v6"],
+            "part_direct_ipv6_pct": ps["direct_v6_pct"],
+            "part_fallback_ipv4_count": ps["fallback_v4"],
+            "part_fallback_ipv4_pct": ps["fallback_v4_pct"],
+            "part_other_class_count": ps["other_cls"],
+            "part_http_200_pct": ps["http_200_pct"],
+            "part_total_streams": ps["total_streams"],
+            "part_ipv6_streams": ps["v6_streams"],
+            "part_ipv4_streams": ps["v4_streams"],
+            "part_ipv6_streams_per_trial": ps["v6_streams_per_trial"],
+            "part_ipv4_streams_per_trial": ps["v4_streams_per_trial"],
+            "part_outcome_established_primary": ps["est_primary"],
+            "part_outcome_established_ancillary": ps["est_ancillary"],
+            "part_outcome_reset": ps["reset"],
+            "part_outcome_no_synack_timeout": ps["no_synack_timeout"],
+            "part_outcome_abandoned": ps["abandoned"],
+            "diff_direct_ipv6_pp": round(ps["direct_v6_pct"] - hs["direct_v6_pct"], 2),
+            "diff_fallback_ipv4_pp": round(ps["fallback_v4_pct"] - hs["fallback_v4_pct"], 2),
+        })
+    return rows_out
+
+
+def _compute_r2_timing_summary(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    for metric_id, source, units, _, comp_status, _ in METRIC_CATALOG:
+        for gtype, sc, br in _group_cells():
+            for camp_label, camp in [("historical", hist), ("partner", part)]:
+                valid_group = _filter_rows(camp["valid_attempts"], sc, br)
+                n_valid = len(valid_group)
+                if metric_id == "cad_ms":
+                    n_inapp = sum(
+                        1 for r in valid_group
+                        if camp["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE"
+                    )
+                    n_elig = n_valid - n_inapp
+                else:
+                    n_inapp = 0
+                    n_elig = n_valid
+                vals = [
+                    camp["trial_metrics"][r["trial_id"]][metric_id]
+                    for r in valid_group
+                    if camp["trial_metrics"][r["trial_id"]][metric_id] is not None
+                ]
+                summ = summarize_continuous(vals, n_elig)
+                rows_out.append({
+                    "metric_id": metric_id,
+                    "source": source,
+                    "units": units,
+                    "comparability_status": comp_status,
+                    "campaign": camp_label,
+                    "group_type": gtype,
+                    "scenario_id": sc,
+                    "browser": br,
+                    "n_valid_trials": n_valid,
+                    "n_structurally_inapplicable": n_inapp,
+                    **summ,
+                })
+    return rows_out
+
+
+def _compute_r3_binary(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    for gtype, sc, br in _group_cells():
+        h_val = _filter_rows(hist["valid_attempts"], sc, br)
+        p_val = _filter_rows(part["valid_attempts"], sc, br)
+        n1, n2 = len(h_val), len(p_val)
+        k1 = sum(1 for r in h_val if r["classification"] == "IPV6_TO_IPV4_FALLBACK")
+        k2 = sum(1 for r in p_val if r["classification"] == "IPV6_TO_IPV4_FALLBACK")
+        p1, l1, u1 = wilson_ci(k1, n1)
+        p2, l2, u2 = wilson_ci(k2, n2)
+        diff, dl, du = newcombe_diff_ci(k1, n1, k2, n2)
+        p_fisher = fisher_exact_two_sided(k1, n1 - k1, k2, n2 - k2)
+        rows_out.append({
+            "outcome": "IPV6_TO_IPV4_FALLBACK",
+            "group_type": gtype,
+            "scenario_id": sc,
+            "browser": br,
+            "hist_k": k1,
+            "hist_n": n1,
+            "hist_pct": round(p1 * 100.0, 2),
+            "hist_wilson_95_low_pct": round(l1 * 100.0, 2),
+            "hist_wilson_95_high_pct": round(u1 * 100.0, 2),
+            "part_k": k2,
+            "part_n": n2,
+            "part_pct": round(p2 * 100.0, 2),
+            "part_wilson_95_low_pct": round(l2 * 100.0, 2),
+            "part_wilson_95_high_pct": round(u2 * 100.0, 2),
+            "diff_part_minus_hist_pp": round(diff * 100.0, 2),
+            "newcombe_95_low_pp": round(dl * 100.0, 2),
+            "newcombe_95_high_pp": round(du * 100.0, 2),
+            "fisher_exact_p": round(p_fisher, 6),
+            "bh_fdr_q_within_cells": "",
+        })
+
+    # Apply Benjamini-Hochberg FDR across the 14 CELL rows
+    cell_indices = [i for i, r in enumerate(rows_out) if r["group_type"] == "CELL"]
+    q_vals = benjamini_hochberg([rows_out[i]["fisher_exact_p"] for i in cell_indices])
+    for idx, q in zip(cell_indices, q_vals):
+        rows_out[idx]["bh_fdr_q_within_cells"] = round(q, 6)
+    return rows_out
+
+
+def _compute_r3_continuous(
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n_boot: int,
+    seed: int,
+) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    # Focus R3 inferential comparisons on the 14 scenario x browser cells + 7 scenarios + 2 browsers + overall
+    key_metrics = [
+        "t_connect_ms",
+        "t_setup_total_ms",
+        "syn_to_synack_ms",
+        "cad_ms",
+        "dns_a_latency_ms",
+        "dns_aaaa_latency_ms",
+        "dns_query_to_first_payload_ms",
+        "browser_harness_duration_ms",
+    ]
+    for metric_idx, metric_id in enumerate(key_metrics):
+        metric_rows: List[Dict[str, Any]] = []
+        for grp_idx, (gtype, sc, br) in enumerate(_group_cells()):
+            h_elig = _filter_rows(hist["valid_attempts"], sc, br)
+            p_elig = _filter_rows(part["valid_attempts"], sc, br)
+            x = [
+                float(hist["trial_metrics"][r["trial_id"]][metric_id])
+                for r in h_elig
+                if hist["trial_metrics"][r["trial_id"]][metric_id] is not None
+            ]
+            y = [
+                float(part["trial_metrics"][r["trial_id"]][metric_id])
+                for r in p_elig
+                if part["trial_metrics"][r["trial_id"]][metric_id] is not None
+            ]
+            if len(x) < 2 or len(y) < 2:
+                continue
+            _, p_mw, log10_p_mw, delta = mann_whitney_u_detailed(x, y)
+            hl_shift = hodges_lehmann_shift(x, y)
+            if gtype == "CELL":
+                med_diff, med_lo, med_hi = bootstrap_diff_ci(
+                    x, y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
+                )
+                mean_diff, mean_lo, mean_hi = bootstrap_diff_ci(
+                    x, y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
+                )
+            else:
+                # Preserve scenario x browser strata for pooled bootstrap uncertainty (R-C6)
+                strata_x = []
+                strata_y = []
+                for s_i in (SCENARIOS_ORDER if sc == "ALL" else [sc]):
+                    for b_i in (BROWSERS_ORDER if br == "ALL" else [br]):
+                        hx_s = [
+                            float(hist["trial_metrics"][r["trial_id"]][metric_id])
+                            for r in _filter_rows(hist["valid_attempts"], s_i, b_i)
+                            if hist["trial_metrics"][r["trial_id"]][metric_id] is not None
+                        ]
+                        hy_s = [
+                            float(part["trial_metrics"][r["trial_id"]][metric_id])
+                            for r in _filter_rows(part["valid_attempts"], s_i, b_i)
+                            if part["trial_metrics"][r["trial_id"]][metric_id] is not None
+                        ]
+                        if hx_s:
+                            strata_x.append(hx_s)
+                        if hy_s:
+                            strata_y.append(hy_s)
+                med_diff, med_lo, med_hi = stratified_bootstrap_diff_ci(
+                    strata_x, strata_y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
+                )
+                mean_diff, mean_lo, mean_hi = stratified_bootstrap_diff_ci(
+                    strata_x, strata_y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
+                )
+
+            h_inapp = (
+                sum(1 for r in h_elig if hist["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE")
+                if metric_id == "cad_ms" else 0
+            )
+            p_inapp = (
+                sum(1 for r in p_elig if part["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE")
+                if metric_id == "cad_ms" else 0
+            )
+            h_elig_cnt = len(h_elig) - h_inapp
+            p_elig_cnt = len(p_elig) - p_inapp
+
+            metric_rows.append({
+                "metric_id": metric_id,
+                "group_type": gtype,
+                "scenario_id": sc,
+                "browser": br,
+                "hist_valid_trials": len(h_elig),
+                "hist_structurally_inapplicable": h_inapp,
+                "hist_eligible": h_elig_cnt,
+                "hist_n": len(x),
+                "hist_eligible_unavailable": h_elig_cnt - len(x),
+                "part_valid_trials": len(p_elig),
+                "part_structurally_inapplicable": p_inapp,
+                "part_eligible": p_elig_cnt,
+                "part_n": len(y),
+                "part_eligible_unavailable": p_elig_cnt - len(y),
+                "hist_median": round(quantile_linear(sorted(x), 0.5), 4),
+                "part_median": round(quantile_linear(sorted(y), 0.5), 4),
+                "median_diff_part_minus_hist": round(med_diff, 4),
+                "median_diff_boot95_low": round(med_lo, 4),
+                "median_diff_boot95_high": round(med_hi, 4),
+                "mean_diff_part_minus_hist": round(mean_diff, 4),
+                "mean_diff_boot95_low": round(mean_lo, 4),
+                "mean_diff_boot95_high": round(mean_hi, 4),
+                "hodges_lehmann_shift": round(hl_shift, 4),
+                "cliffs_delta": round(delta, 4),
+                "mann_whitney_p": format_p_value(p_mw, log10_p_mw),
+                "mann_whitney_p_raw": p_mw,
+                "mann_whitney_log10_p": round(log10_p_mw, 3),
+                "bh_fdr_q_within_cells": "",
+            })
+
+        cell_indices = [i for i, r in enumerate(metric_rows) if r["group_type"] == "CELL"]
+        q_vals = benjamini_hochberg([metric_rows[i]["mann_whitney_p_raw"] for i in cell_indices])
+        for idx, q in zip(cell_indices, q_vals):
+            metric_rows[idx]["bh_fdr_q_within_cells"] = format_p_value(q)
+        for r in metric_rows:
+            r.pop("mann_whitney_p_raw", None)
+        rows_out.extend(metric_rows)
+    return rows_out
+
+
+def _compute_s5_causal_mechanisms(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Quantifies trial-level S5 connection/retransmission/racing evidence patterns (R-C3)."""
+    out: List[Dict[str, Any]] = []
+    for camp_label, camp in [("historical", hist), ("partner", part)]:
+        s5_trials = _filter_rows(camp["valid_attempts"], "S5", "ALL")
+        counts: Counter = Counter()
+        for a in s5_trials:
+            tid = a["trial_id"]
+            flows = camp["s5_by_trial"][tid]
+            v6_unmatched = any(fl["family"] == "IPv6" and fl["flow_category"] == "UNMATCHED" for fl in flows)
+            v6_retrans = any(fl["family"] == "IPv6" and int(fl["retransmitted_syn_count"]) > 0 for fl in flows)
+            v6_hs = any(fl["family"] == "IPv6" and fl["flow_category"] in ("PRIMARY", "ANCILLARY", "SPECULATIVE") for fl in flows)
+            v4_att = any(fl["family"] == "IPv4" for fl in flows)
+            counts[(a["browser"], a["classification"], v6_unmatched, v6_retrans, v6_hs, v4_att)] += 1
+        for (br, cls, v6_u, v6_r, v6_h, v4_a), cnt in sorted(counts.items()):
+            out.append({
+                "campaign": camp_label,
+                "browser": br,
+                "classification": cls,
+                "has_ipv6_unmatched_stream": v6_u,
+                "has_ipv6_syn_retransmission": v6_r,
+                "has_ipv6_completed_handshake": v6_h,
+                "has_ipv4_attempt": v4_a,
+                "trial_count": cnt,
+            })
+    return out
+
+
+def _compute_s5_dedicated(
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n_boot: int,
+    seed: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Computes S5 trial-level and stream-level (with within-trial cluster bootstrap) comparisons."""
+    trial_rows: List[Dict[str, Any]] = []
+    stream_rows: List[Dict[str, Any]] = []
+
+    for br in BROWSERS_ORDER + ["ALL"]:
+        h_trials = _filter_rows(hist["valid_attempts"], "S5", br)
+        p_trials = _filter_rows(part["valid_attempts"], "S5", br)
+
+        def _trial_s5(tlist, s5_by_trial):
+            n = len(tlist)
+            fb = sum(1 for r in tlist if r["classification"] == "IPV6_TO_IPV4_FALLBACK")
+            v6 = sum(1 for r in tlist if r["classification"] == "DIRECT_IPV6")
+            retrans_trials = sum(
+                1 for r in tlist
+                if any(int(s["retransmitted_syn_count"]) > 0 for s in s5_by_trial[r["trial_id"]])
+            )
+            multi_stream_trials = sum(1 for r in tlist if len(s5_by_trial[r["trial_id"]]) > 1)
+            return n, v6, fb, retrans_trials, multi_stream_trials
+
+        hn, hv6, hfb, hret, hms = _trial_s5(h_trials, hist["s5_by_trial"])
+        pn, pv6, pfb, pret, pms = _trial_s5(p_trials, part["s5_by_trial"])
+        diff_fb, dl, du = newcombe_diff_ci(hfb, hn, pfb, pn)
+        p_fb = fisher_exact_two_sided(hfb, hn - hfb, pfb, pn - pfb)
+        trial_rows.append({
+            "browser": br,
+            "hist_trials": hn,
+            "hist_direct_ipv6": hv6,
+            "hist_fallback_ipv4": hfb,
+            "hist_fallback_pct": round(100.0 * hfb / hn, 2),
+            "hist_trials_with_syn_retrans": hret,
+            "hist_multi_stream_trials": hms,
+            "part_trials": pn,
+            "part_direct_ipv6": pv6,
+            "part_fallback_ipv4": pfb,
+            "part_fallback_pct": round(100.0 * pfb / pn, 2),
+            "part_trials_with_syn_retrans": pret,
+            "part_multi_stream_trials": pms,
+            "diff_fallback_pp": round(diff_fb * 100.0, 2),
+            "newcombe_95_low_pp": round(dl * 100.0, 2),
+            "newcombe_95_high_pp": round(du * 100.0, 2),
+            "fisher_exact_p": round(p_fb, 6),
+        })
+
+        for cat in ["PRIMARY", "ANCILLARY", "SPECULATIVE", "UNMATCHED"]:
+            h_clusters = [
+                (
+                    sum(1 for s in hist["s5_by_trial"][r["trial_id"]] if s["flow_category"] == cat),
+                    len(hist["s5_by_trial"][r["trial_id"]]),
+                )
+                for r in h_trials
+            ]
+            p_clusters = [
+                (
+                    sum(1 for s in part["s5_by_trial"][r["trial_id"]] if s["flow_category"] == cat),
+                    len(part["s5_by_trial"][r["trial_id"]]),
+                )
+                for r in p_trials
+            ]
+            h_hits = sum(h for h, _ in h_clusters)
+            h_tot = sum(t for _, t in h_clusters)
+            p_hits = sum(h for h, _ in p_clusters)
+            p_tot = sum(t for _, t in p_clusters)
+            if br == "ALL":
+                # Preserve browser strata AND whole-trial clustering (F5)
+                h_strata = [
+                    [
+                        (
+                            sum(1 for s in hist["s5_by_trial"][r["trial_id"]] if s["flow_category"] == cat),
+                            len(hist["s5_by_trial"][r["trial_id"]]),
+                        )
+                        for r in _filter_rows(hist["valid_attempts"], "S5", b_sub)
+                    ]
+                    for b_sub in BROWSERS_ORDER
+                ]
+                p_strata = [
+                    [
+                        (
+                            sum(1 for s in part["s5_by_trial"][r["trial_id"]] if s["flow_category"] == cat),
+                            len(part["s5_by_trial"][r["trial_id"]]),
+                        )
+                        for r in _filter_rows(part["valid_attempts"], "S5", b_sub)
+                    ]
+                    for b_sub in BROWSERS_ORDER
+                ]
+                obs_d, c_lo, c_hi = stratified_cluster_bootstrap_proportion_diff_ci(
+                    h_strata, p_strata, n_boot=n_boot, seed=seed + 9000
+                )
+            else:
+                obs_d, c_lo, c_hi = cluster_bootstrap_proportion_diff_ci(
+                    h_clusters, p_clusters, n_boot=n_boot, seed=seed + 9000
+                )
+            stream_rows.append({
+                "browser": br,
+                "flow_category": cat,
+                "hist_streams": h_hits,
+                "hist_total_s5_streams": h_tot,
+                "hist_stream_pct": round(100.0 * h_hits / h_tot, 2) if h_tot else 0.0,
+                "part_streams": p_hits,
+                "part_total_s5_streams": p_tot,
+                "part_stream_pct": round(100.0 * p_hits / p_tot, 2) if p_tot else 0.0,
+                "diff_stream_pp": round(obs_d * 100.0, 2),
+                "cluster_boot95_low_pp": round(c_lo * 100.0, 2),
+                "cluster_boot95_high_pp": round(c_hi * 100.0, 2),
+            })
+
+    return trial_rows, stream_rows
+
+
+def _write_csv(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
+    if not rows:
+        raise ValueError(f"Refusing to write empty CSV: {path}")
+    fieldnames = list(rows[0].keys())
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _collect_research_provenance(
+    scenarios_yaml: Path,
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    seed: int,
+    n_boot: int,
+) -> Dict[str, Any]:
+    """Dynamically collects Git, source, input, and runtime provenance (F1)."""
+    def _git(args: List[str]) -> str:
+        try:
+            r = subprocess.run(["git"] + args, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=5)
+            return r.stdout.strip() if r.returncode == 0 else "UNKNOWN"
+        except Exception:
+            return "UNKNOWN"
+
+    commit = _git(["rev-parse", "HEAD"])
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"])
+    porcelain = _git(["status", "--porcelain"])
+    dirty = (porcelain != "" and porcelain != "UNKNOWN")
+    status_label = "CLEAN_COMMIT" if (not dirty and commit != "UNKNOWN") else "UNCOMMITTED_DIRTY"
+
+    research_dir = REPO_ROOT / "research"
+    research_hashes = {
+        p.name: _sha256_file(p)
+        for p in sorted(research_dir.glob("*.py"))
+    }
+
+    chrome_ver = "UNAVAILABLE"
+    try:
+        cr = subprocess.run(["google-chrome", "--version"], capture_output=True, text=True, timeout=5)
+        if cr.returncode == 0:
+            chrome_ver = cr.stdout.strip()
+    except Exception:
+        pass
+
+    return {
+        "research_code_provenance": status_label,
+        "research_git_commit": commit,
+        "research_git_branch": branch,
+        "research_git_dirty": dirty,
+        "research_source_sha256": research_hashes,
+        "partner_measurement_release": "fa673daf2dec2f028d31117159b38782cd3f1467",
+        "historical_measurement_release": "UNRESOLVED_FROM_RAW_RECORDS",
+        "exporter_git_commit": hist["provenance"]["attempts.csv"]["git_commit"],
+        "scenarios_yaml_sha256": _sha256_file(scenarios_yaml),
+        "historical": hist["manifest_info"],
+        "partner": part["manifest_info"],
+        "historical_input_sha256": hist["file_hashes"],
+        "partner_input_sha256": part["file_hashes"],
+        "runtime_dependencies": {
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+            "chrome_rasterizer": chrome_ver,
+        },
+        "host_provenance_audit": {
+            "partner_host_confirmed": "JARVIS (confirmed by operational host-network-baseline-JARVIS-post-reboot-20261201.txt)",
+            "historical_host_evidence": "Raw result.json records schema 1.0.0 and lacks a hostname field; historical physical host identity and acquisition release remain unresolved from available raw records.",
+            "browser_provenance_note": "Recorded browser version strings match identically across campaigns; executable binary hashes were not recorded in historical 1.0.0 metadata.",
+        },
+        "statistical_design": {
+            "statistical_unit": "VALID_LIVE experimental trial (280 per campaign; 2 historical CLEANUP_FAILURE attempts excluded from valid-trial statistics and preserved separately)",
+            "resampling_unit": "Trial within scenario x browser stratum (trial metrics) and whole trial cluster within browser stratum (S5 stream composition)",
+            "stratification": "14 scenario x browser cells; pooled continuous bootstrap preserves all 14 strata; pooled S5 stream bootstrap preserves browser strata and trial clusters",
+            "confidence_interval_method": "Wilson score (single proportion), Newcombe-Wilson (proportion diff), fixed-seed stratified percentile bootstrap (median/mean diff), stratified trial-cluster bootstrap (S5 streams)",
+            "estimands": "Median difference (distinct from Hodges-Lehmann location shift), mean difference, Cliff's delta, proportion difference (pp)",
+            "multiple_testing_family": "Per-metric Benjamini-Hochberg FDR across testable scenario x browser cells: 14 cells for binary fallback and non-CAD continuous metrics; 8 testable cells (S1, S2, S4, S5 x Chrome/Firefox) for continuous CAD (unadjusted p and adjusted q reported separately)",
+            "inferential_scope": "Exploratory comparative analysis across fixed 280-slot matrix; failure to reject null hypotheses is not proof of equivalence",
+            "bootstrap_seed": seed,
+            "bootstrap_iterations": n_boot,
+            "mann_whitney_method": "Two-sided continuity-corrected normal approximation with tie correction and log-space Mill's ratio tail for |z| > 25",
+        },
+    }
+
+
+def _build_trial_level_table(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Builds offline 560-row trial-level comparative metric table with eligibility and provenance (Section 9)."""
+    rows: List[Dict[str, Any]] = []
+    for camp_label, camp in [("historical", hist), ("partner", part)]:
+        cid = camp["manifest_info"]["campaign_id"]
+        exp_sha = camp["provenance"]["attempts.csv"]["git_commit"]
+        for r in camp["valid_attempts"]:
+            tid = r["trial_id"]
+            tm = camp["trial_metrics"][tid]
+            rows.append({
+                "campaign": camp_label,
+                "campaign_id": cid,
+                "exporter_git_commit": exp_sha,
+                "trial_id": tid,
+                "scenario_id": r["scenario_id"],
+                "browser": r["browser"],
+                "repetition": r["repetition"],
+                "classification": r["classification"],
+                "http_status": r["http_status"],
+                "pcap_sha256": r["pcap_sha256"],
+                "cad_eligibility": camp["cad_eligibility"][tid],
+                **{k: (round(v, 4) if v is not None else "") for k, v in tm.items()},
+            })
+    return rows
+
+
+def run_analysis(
+    historical_raw_dir: Path,
+    historical_derived_dir: Path,
+    partner_raw_dir: Path,
+    partner_derived_dir: Path,
+    scenarios_yaml: Path,
+    output_dir: Path,
+    n_boot: int = 2000,
+    seed: int = 20261203,
+    generate_figures: bool = True,
+) -> Dict[str, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    scenarios_meta = _parse_scenarios_yaml(scenarios_yaml)
+    hist = _prepare_campaign_records(historical_derived_dir, historical_raw_dir, "historical")
+    part = _prepare_campaign_records(partner_derived_dir, partner_raw_dir, "partner")
+
+    r1_rows = _compute_r1_outcomes(hist, part)
+    r2_rows = _compute_r2_timing_summary(hist, part)
+    r3_bin_rows = _compute_r3_binary(hist, part)
+    r3_cont_rows = _compute_r3_continuous(hist, part, n_boot=n_boot, seed=seed)
+    s5_trial_rows, s5_stream_rows = _compute_s5_dedicated(hist, part, n_boot=n_boot, seed=seed)
+    s5_causal_rows = _compute_s5_causal_mechanisms(hist, part)
+    trial_level_rows = _build_trial_level_table(hist, part)
+
+    ledger_reconciliation = {
+        "historical_max_diff_ms": hist["max_ledger_diff_ms"],
+        "partner_max_diff_ms": part["max_ledger_diff_ms"],
+        "max_diff_across_all_560_trials_ms": max(hist["max_ledger_diff_ms"], part["max_ledger_diff_ms"]),
+    }
+
+    provenance_bundle = _collect_research_provenance(scenarios_yaml, hist, part, seed, n_boot)
+
+    upstream_details = {
+        "t_connect_ms": ("Primary winning flow TCP SYN", "Primary winning flow final ACK", "Requires hs_completed=True and t_final_ack", "PCAP libpcap epoch", "tshark tcp.stream correlation", "Null if incomplete/reset; never coerced to 0", "Identical e9a2115 rederived/1.1.0 dissect_pcap formula"),
+        "t_setup_total_ms": ("Earliest TCP SYN across any family", "Primary winning flow final ACK", "Requires hs_completed=True and t_final_ack", "PCAP libpcap epoch", "Trial-wide SYN + primary stream ACK", "Null if incomplete/reset; never coerced to 0", "Identical e9a2115 rederived/1.1.0 dissect_pcap formula"),
+        "syn_to_synack_ms": ("Primary winning flow TCP SYN", "Primary winning flow TCP SYN/ACK", "RTT proxy; does NOT require final ACK", "PCAP libpcap epoch", "tshark tcp.stream correlation", "Null if no SYN/SYNACK", "Identical e9a2115 rederived/1.1.0 dissect_pcap formula"),
+        "cad_ms": ("First SYN of initial address family", "First SYN of fallback address family", "Requires both IPv6 and IPv4 SYNs", "PCAP libpcap epoch", "Family-level first SYN timestamps", "Structurally inapplicable (null) for single-family trials; never coerced to 0", "Identical e9a2115 rederived/1.1.0 definition"),
+        "dns_a_latency_ms": ("Earliest PCAP DNS_QUERY(A)", "Earliest PCAP DNS_RESPONSE(A)", "All VALID_LIVE trials with A query/response", "PCAP libpcap epoch", "trial_timeline.csv Q/R matching", "Null if missing", "Common offline extraction from e9a2115 trial_timeline.csv (hist 1.0.0 lacked dns_metrics)"),
+        "dns_aaaa_latency_ms": ("Earliest PCAP DNS_QUERY(AAAA)", "Earliest PCAP DNS_RESPONSE(AAAA)", "All VALID_LIVE trials with AAAA query/response", "PCAP libpcap epoch", "trial_timeline.csv Q/R matching", "Null if missing", "Common offline extraction from e9a2115 trial_timeline.csv"),
+        "dns_resolution_window_ms": ("Earliest PCAP DNS_QUERY(A/AAAA)", "Latest PCAP DNS_RESPONSE(A/AAAA)", "All VALID_LIVE trials", "PCAP libpcap epoch", "trial_timeline.csv Q/R span", "Null if missing", "Common offline extraction from e9a2115 trial_timeline.csv"),
+        "dns_query_to_first_payload_ms": ("Earliest PCAP DNS_QUERY(A/AAAA)", "Earliest PCAP TCP_FIRST_PAYLOAD", "All VALID_LIVE trials (distinct from HTTP response payload and browser TTFB)", "PCAP libpcap epoch", "trial_timeline.csv PCAP events", "Null if missing", "Common offline extraction from e9a2115 trial_timeline.csv"),
+        "dns_resp_to_first_payload_ms": ("Latest PCAP DNS_RESPONSE(A/AAAA)", "Earliest PCAP TCP_FIRST_PAYLOAD", "All VALID_LIVE trials (distinct from HTTP response payload and browser TTFB)", "PCAP libpcap epoch", "trial_timeline.csv PCAP events", "Null if missing", "Common offline extraction from e9a2115 trial_timeline.csv"),
+        "primary_tcp_handshake_ms": ("Primary row syn_time", "Primary row final_ack_time", "is_primary=True in connection_attempts.csv", "PCAP libpcap epoch", "Per-stream ledger", "Null if no final ACK", "Identical e9a2115 connection_attempts.csv extraction"),
+        "browser_harness_duration_ms": ("HARNESS BROWSER_LAUNCH", "HARNESS BROWSER_EXIT", "All VALID_LIVE trials", "Host wall-clock UTC epoch", "Harness lifecycle timestamps", "Null if missing", "Identical harness markers; sensitive to host/process scheduling"),
+    }
+
+    metric_report = []
+    for m in METRIC_CATALOG:
+        se, ee, pfe, sc_clk, pc, mvs, hvp = upstream_details[m[0]]
+        metric_report.append({
+            "metric_id": m[0],
+            "source": m[1],
+            "units": m[2],
+            "definition": m[3],
+            "comparability_status": m[4],
+            "comparability_note": m[5],
+            "start_event": se,
+            "end_event": ee,
+            "primary_flow_eligibility": pfe,
+            "source_clock": sc_clk,
+            "packet_correlation": pc,
+            "missing_value_semantics": mvs,
+            "historical_vs_partner_extraction": hvp,
+        })
+
+    artifacts: Dict[str, Path] = {}
+    for fname, rows in [
+        ("r1_outcome_comparison.csv", r1_rows),
+        ("r2_timing_summary.csv", r2_rows),
+        ("r3_binary_statistical_comparison.csv", r3_bin_rows),
+        ("r3_timing_statistical_comparison.csv", r3_cont_rows),
+        ("s5_trial_level_comparison.csv", s5_trial_rows),
+        ("s5_stream_level_comparison.csv", s5_stream_rows),
+        ("s5_causal_mechanisms.csv", s5_causal_rows),
+        ("trial_level_comparative_metrics.csv", trial_level_rows),
+    ]:
+        p = output_dir / fname
+        _write_csv(p, rows)
+        artifacts[fname] = p
+
+    p_inv = output_dir / "dataset_inventory_provenance.json"
+    p_inv.write_text(json.dumps(provenance_bundle, indent=2) + "\n", encoding="utf-8")
+    artifacts["dataset_inventory_provenance.json"] = p_inv
+
+    p_mcomp = output_dir / "metric_comparability_report.json"
+    p_mcomp.write_text(json.dumps(metric_report, indent=2) + "\n", encoding="utf-8")
+    artifacts["metric_comparability_report.json"] = p_mcomp
+
+    full_json = {
+        "provenance": provenance_bundle,
+        "scenarios": scenarios_meta,
+        "metric_comparability": metric_report,
+        "r1_outcomes": r1_rows,
+        "r3_binary": r3_bin_rows,
+        "r3_continuous": r3_cont_rows,
+        "s5_trial_level": s5_trial_rows,
+        "s5_stream_level": s5_stream_rows,
+        "s5_causal_mechanisms": s5_causal_rows,
+    }
+    p_all = output_dir / "comparative_analysis_results.json"
+    p_all.write_text(json.dumps(full_json, indent=2) + "\n", encoding="utf-8")
+    artifacts["comparative_analysis_results.json"] = p_all
+
+    # S4 CAD summary for R-C1 & F4 S5 dynamic wording
+    s4_cad = next((r for r in r3_cont_rows if r["metric_id"] == "cad_ms" and r["scenario_id"] == "S4" and r["group_type"] == "SCENARIO"), None)
+    s4_ff_cad = next((r for r in r3_cont_rows if r["metric_id"] == "cad_ms" and r["scenario_id"] == "S4" and r["browser"] == "firefox"), None)
+    overall_r1 = next(r for r in r1_rows if r["group_type"] == "OVERALL")
+    s5_all_t = next(r for r in s5_trial_rows if r["browser"] == "ALL")
+    harness_all = next((r for r in r3_cont_rows if r["metric_id"] == "browser_harness_duration_ms" and r["group_type"] == "OVERALL"), None)
+    ident_cells = sum(1 for r in r1_rows if r["group_type"] == "CELL" and float(r["diff_fallback_ipv4_pp"]) == 0.0)
+    h_ret_s5 = sum(int(r["trial_count"]) for r in s5_causal_rows if r["campaign"] == "historical" and r["has_ipv6_syn_retransmission"])
+    p_ret_s5 = sum(int(r["trial_count"]) for r in s5_causal_rows if r["campaign"] == "partner" and r["has_ipv6_syn_retransmission"])
+
+    md_lines = [
+        "# PS-028 Independent Replication Scientific Findings and Limitations",
+        "",
+        f"> **Research code provenance**: {provenance_bundle['research_code_provenance']} (`commit={provenance_bundle['research_git_commit']}`, `branch={provenance_bundle['research_git_branch']}`, `dirty={provenance_bundle['research_git_dirty']}`)",
+        "",
+        "## 1. Dataset & Provenance Summary",
+        f"- Historical (`{hist['manifest_info']['campaign_id']}`, schema `{hist['manifest_info']['schema_version']}`): {hist['manifest_info']['valid_trials']} VALID_LIVE trials, {hist['manifest_info']['incomplete_attempts_count']} incomplete attempts preserved separately.",
+        f"- Partner (`{part['manifest_info']['campaign_id']}`, schema `{part['manifest_info']['schema_version']}`): {part['manifest_info']['valid_trials']} VALID_LIVE trials, {part['manifest_info']['incomplete_attempts_count']} incomplete attempts.",
+        f"- Recorded browser versions: {', '.join(sorted(hist['manifest_info']['browser_versions'].keys()))} (executable binary hashes not recorded in schema `1.0.0`).",
+        f"- Host provenance: {provenance_bundle['host_provenance_audit']['historical_host_evidence']}",
+        "",
+        "## 2. R1 Outcome & R2/R3 Timing Findings",
+        f"- Overall fallback: Historical {overall_r1['hist_fallback_ipv4_count']}/{overall_r1['hist_valid_trials']} ({overall_r1['hist_fallback_ipv4_pct']}%) vs Partner {overall_r1['part_fallback_ipv4_count']}/{overall_r1['part_valid_trials']} ({overall_r1['part_fallback_ipv4_pct']}%) (diff={overall_r1['diff_fallback_ipv4_pp']} pp; {ident_cells}/14 cells identical).",
+        f"- **S4 CAD**: {s4_cad['hist_median']} ms (historical, n={s4_cad['hist_n']}) vs {s4_cad['part_median']} ms (partner, n={s4_cad['part_n']}), median diff = {s4_cad['median_diff_part_minus_hist']} ms (stratified boot 95% CI [{s4_cad['median_diff_boot95_low']}, {s4_cad['median_diff_boot95_high']}] ms)." if s4_cad else "- See `r3_timing_statistical_comparison.csv`.",
+        f"- **S4 Firefox CAD**: {s4_ff_cad['hist_median']} ms (n={s4_ff_cad['hist_n']}) vs {s4_ff_cad['part_median']} ms (n={s4_ff_cad['part_n']}), diff={s4_ff_cad['median_diff_part_minus_hist']} ms, unadjusted p={s4_ff_cad['mann_whitney_p']}, BH q={s4_ff_cad['bh_fdr_q_within_cells']}." if s4_ff_cad else "",
+        f"- `browser_harness_duration_ms`: {harness_all['hist_median']} vs {harness_all['part_median']} ms (Mann-Whitney p={harness_all['mann_whitney_p']}, log10(p)={harness_all['mann_whitney_log10_p']}), reflecting process lifecycle overhead outside network handshakes." if harness_all else "",
+        "",
+        "## 3. Dedicated S5 Findings (F4)",
+        f"- Pooled S5 fallback: {s5_all_t['hist_fallback_ipv4']}/{s5_all_t['hist_trials']} ({s5_all_t['hist_fallback_pct']}%) vs {s5_all_t['part_fallback_ipv4']}/{s5_all_t['part_trials']} ({s5_all_t['part_fallback_pct']}%) (diff={s5_all_t['diff_fallback_pp']} pp, 95% Newcombe CI [{s5_all_t['newcombe_95_low_pp']}, {s5_all_t['newcombe_95_high_pp']}], Fisher p={s5_all_t['fisher_exact_p']}).",
+        f"- Recorded SYN retransmission evidence ({h_ret_s5}/{s5_all_t['hist_trials']} historical, {p_ret_s5}/{s5_all_t['part_trials']} partner) does not support retransmission recovery as the dominant observed explanation for low S5 fallback rates. Multiple distinct IPv6 connection opportunities are consistent with the observed direct IPv6 outcomes, but individual dropped-packet attribution and causal contribution remain unresolved.",
+        "",
+        "## 4. Statistical Design & Limitations",
+        "- Exploratory comparative analysis across 14 cells; non-significance is NOT proof of equivalence.",
+        "- Missing/inapplicable CAD is never coerced to zero.",
+    ]
+    p_md = output_dir / "scientific_findings_and_limitations.md"
+    p_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    artifacts["scientific_findings_and_limitations.md"] = p_md
+
+    p_r5 = output_dir / "HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md"
+    write_r5_research_report(
+        out_path=p_r5,
+        provenance=provenance_bundle,
+        scenarios_meta=scenarios_meta,
+        r1_rows=r1_rows,
+        r2_rows=r2_rows,
+        r3_bin_rows=r3_bin_rows,
+        r3_cont_rows=r3_cont_rows,
+        s5_trial_rows=s5_trial_rows,
+        s5_stream_rows=s5_stream_rows,
+        s5_causal_rows=s5_causal_rows,
+        ledger_reconciliation=ledger_reconciliation,
+        metric_report=metric_report,
+    )
+    artifacts["HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md"] = p_r5
+
+    p_valref = output_dir / "statistical_reference_validation.md"
+    p_valref.write_text(
+        "# Statistical Implementation & Numerical Stability Validation\n\n"
+        "- Pure Python 3.12 stdlib implementation (`research/stats_utils.py`); `scipy`/`numpy` are not installed in this offline environment.\n"
+        "- **Mann-Whitney U**: Two-sided continuity-corrected normal approximation with tie correction; uses `math.erfc` for `|z| <= 25` and log-space Mill's ratio for `|z| > 25` to prevent cancellation/underflow.\n"
+        "- **Estimand separation**: Sample median difference (`median(Y) - median(X)`) is reported separately from Hodges-Lehmann location shift (`median(y_j - x_i)`).\n"
+        "- **Binomial & proportion diffs**: Wilson score 95% CI, Newcombe-Wilson 95% diff CI, exact two-sided Fisher test via `math.lgamma`, and BH-FDR across the 14 scenario x browser cells.\n"
+        "- **Resampling**: Fixed-seed (`seed=20261203`, `B=2000`) stratified bootstrap preserving the 14 scenario x browser strata for pooled metrics, and whole-trial cluster bootstrap for S5 stream composition.\n",
+        encoding="utf-8",
+    )
+    artifacts["statistical_reference_validation.md"] = p_valref
+
+    p_exec = output_dir / "RESEARCH_EXECUTION.md"
+    p_exec.write_text(
+        "# PS-028 R1-R4 Deterministic Execution Instructions\n\n"
+        "- **Runtime dependencies**: Python 3.12 (stdlib only) + `google-chrome` (headless SVG->PNG rasterization only).\n"
+        "- **Unit tests**: `python3 -m unittest research.test_replication_analysis -v`\n"
+        "- **Pipeline**: `python3 -B research/analyze_replication.py --historical-raw-dir <hist_raw> --historical-derived-dir <hist_derived> --partner-raw-dir <part_raw> --partner-derived-dir <part_derived> --output-dir <out_dir> --bootstrap-iters 2000 --seed 20261203`\n",
+        encoding="utf-8",
+    )
+    artifacts["RESEARCH_EXECUTION.md"] = p_exec
+
+    if generate_figures:
+        fig_res = generate_all_figures(
+            r1_rows=r1_rows,
+            r2_rows=r2_rows,
+            r3_bin=r3_bin_rows,
+            s5_trial=s5_trial_rows,
+            s5_stream=s5_stream_rows,
+            hist_trials=hist["valid_attempts"],
+            part_trials=part["valid_attempts"],
+            output_dir=output_dir,
+            input_hashes={
+                "historical_manifest_sha256": hist["manifest_info"]["manifest_sha256"],
+                "partner_manifest_sha256": part["manifest_info"]["manifest_sha256"],
+                "historical_attempts_sha256": hist["file_hashes"]["attempts.csv"],
+                "partner_attempts_sha256": part["file_hashes"]["attempts.csv"],
+            },
+        )
+        artifacts["figure_captions.md"] = fig_res["captions_path"]
+        artifacts["figure_provenance.json"] = fig_res["provenance_path"]
+        for fmeta in fig_res["figures"]:
+            artifacts[fmeta["svg_file"]] = output_dir / fmeta["svg_file"]
+            artifacts[fmeta["png_file"]] = output_dir / fmeta["png_file"]
+
+    sum_lines = [f"{_sha256_file(p)}  {name}" for name, p in sorted(artifacts.items())]
+    p_sums = output_dir / "SHA256SUMS"
+    p_sums.write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+    artifacts["SHA256SUMS"] = p_sums
+    return artifacts
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="PS-028 R1-R4 Comparative Scientific Analysis Pipeline")
+    parser.add_argument("--historical-raw-dir", type=Path, required=True)
+    parser.add_argument("--historical-derived-dir", type=Path, required=True)
+    parser.add_argument("--partner-raw-dir", type=Path, required=True)
+    parser.add_argument("--partner-derived-dir", type=Path, required=True)
+    parser.add_argument("--scenarios-yaml", type=Path, default=REPO_ROOT / "lab" / "scenarios.yaml")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--bootstrap-iters", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=20261203)
+    parser.add_argument("--skip-figures", action="store_true")
+    args = parser.parse_args()
+
+    artifacts = run_analysis(
+        historical_raw_dir=args.historical_raw_dir,
+        historical_derived_dir=args.historical_derived_dir,
+        partner_raw_dir=args.partner_raw_dir,
+        partner_derived_dir=args.partner_derived_dir,
+        scenarios_yaml=args.scenarios_yaml,
+        output_dir=args.output_dir,
+        n_boot=args.bootstrap_iters,
+        seed=args.seed,
+        generate_figures=not args.skip_figures,
+    )
+    print(f"[OK] Generated {len(artifacts)} research artifacts in {args.output_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
