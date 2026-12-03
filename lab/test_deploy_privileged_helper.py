@@ -5616,6 +5616,128 @@ class TestRootLevelPycacheCompatibility(TestDeployPrivilegedHelperTransactional)
         finally:
             root_cache_dir.unlink()
 
+    def test_111_companion_s5_worker_lock_guard_matrix(self):
+        """
+        Verify strict O_NOFOLLOW/O_NONBLOCK/O_CLOEXEC + flock(LOCK_EX|LOCK_NB) inspection
+        of the companion s5_worker.lock in an isolated fixture runtime directory.
+        """
+        rdir_run = self.temp_dir / "rt_run"
+        rdir_log = self.temp_dir / "rt_log"
+        rdir_lib = self.temp_dir / "rt_lib"
+        for d in (rdir_run, rdir_log, rdir_lib):
+            d.mkdir(mode=0o755)
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{rdir_run} {rdir_log} {rdir_lib}"
+
+        def run_with_rt(extra_env=None):
+            e = rt_env.copy()
+            if extra_env:
+                e.update(extra_env)
+            return subprocess.run(
+                [str(DEPLOY_SCRIPT)],
+                env=e,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+
+        # 1. Absent companion lock accepted
+        res_abs = run_with_rt()
+        self.assertEqual(res_abs.returncode, 0, res_abs.stderr)
+
+        wlock = rdir_run / "s5_worker.lock"
+
+        # 2. Valid unlocked companion lock (0644 regular single-link) accepted
+        wlock.write_text("", encoding="utf-8")
+        wlock.chmod(0o644)
+        res_ok = run_with_rt()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        # 3. Actively held companion lock (real kernel flock contention) rejected
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl, sys, time; f=open(sys.argv[1],'r'); fcntl.flock(f, fcntl.LOCK_EX); print('HELD', flush=True); time.sleep(10)", str(wlock)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "HELD")
+            res_held = run_with_rt()
+            self.assertNotEqual(res_held.returncode, 0)
+            self.assertIn("Active S5 measurement worker holds exclusion lock", res_held.stderr)
+        finally:
+            holder.kill()
+            holder.wait(timeout=2.0)
+
+        # 4. Symlink and dangling symlink rejected
+        wlock.unlink()
+        target_f = self.temp_dir / "sym_target.lock"
+        target_f.write_text("", encoding="utf-8")
+        wlock.symlink_to(target_f)
+        res_sym = run_with_rt()
+        self.assertNotEqual(res_sym.returncode, 0)
+        self.assertIn("symlink", res_sym.stderr.lower())
+
+        wlock.unlink()
+        wlock.symlink_to(self.temp_dir / "dangling_target.lock")
+        res_dang = run_with_rt()
+        self.assertNotEqual(res_dang.returncode, 0)
+        self.assertIn("symlink", res_dang.stderr.lower())
+        wlock.unlink()
+
+        # 5. FIFO rejected without hanging (O_NONBLOCK)
+        os.mkfifo(str(wlock), 0o644)
+        res_fifo = run_with_rt()
+        self.assertNotEqual(res_fifo.returncode, 0)
+        self.assertIn("not a regular file", res_fifo.stderr)
+        wlock.unlink()
+
+        # 6. Directory and hard-linked file rejected
+        wlock.mkdir(mode=0o755)
+        res_dir = run_with_rt()
+        self.assertNotEqual(res_dir.returncode, 0)
+        self.assertIn("not a regular file", res_dir.stderr)
+        wlock.rmdir()
+
+        wlock.write_text("", encoding="utf-8")
+        wlock.chmod(0o644)
+        hard_link = self.temp_dir / "s5_worker_hardlink.lock"
+        os.link(wlock, hard_link)
+        res_hl = run_with_rt()
+        self.assertNotEqual(res_hl.returncode, 0)
+        self.assertIn("hard link count", res_hl.stderr)
+        hard_link.unlink()
+
+        # 7. Unsafe mode rejected (0666, 0640, 04644)
+        for bad_mode in (0o666, 0o640, 0o4644):
+            wlock.chmod(bad_mode)
+            res_mode = run_with_rt()
+            self.assertNotEqual(res_mode.returncode, 0, f"Mode {oct(bad_mode)} should be rejected")
+            self.assertIn("unsafe mode", res_mode.stderr.lower())
+        wlock.chmod(0o644)
+
+        # 8. Unexpected ownership rejected when AUDIT_ROOT_FLAG=1 (non-root owner of wlock)
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        guard_start = '    local s5_wlock="${RUNTIME_DIRS[0]}/s5_worker.lock"\n    python3 -I -c \'\n'
+        guard_end = '\n\' "${s5_wlock}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"'
+        g_idx = script_text.index(guard_start) + len(guard_start)
+        ge_idx = script_text.index(guard_end, g_idx)
+        guard_py = script_text[g_idx:ge_idx]
+        res_own = subprocess.run(
+            [sys.executable, "-I", "-c", guard_py, str(wlock), "1", "0"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res_own.returncode, 0)
+        self.assertIn("unexpected ownership", res_own.stderr.lower())
+
+        # 9. Unexpected inspection failure (unreadable mode 0000 -> open EACCES or unsafe mode) fails closed without deleting lock
+        wlock.chmod(0o000)
+        res_perm = run_with_rt()
+        self.assertNotEqual(res_perm.returncode, 0)
+        self.assertTrue(wlock.exists(), "Malformed lock must not be deleted automatically")
+        wlock.chmod(0o644)
+
 
 if __name__ == "__main__":
     unittest.main()

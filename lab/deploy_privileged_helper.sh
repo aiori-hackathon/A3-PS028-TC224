@@ -889,15 +889,70 @@ if sf_file and os.path.abspath(sf_file) == os.path.abspath(lp) and sf_dev.isdigi
         exit 1
     fi
     local s5_wlock="${RUNTIME_DIRS[0]}/s5_worker.lock"
-    if [[ -e "${s5_wlock}" && ! -L "${s5_wlock}" ]]; then
-        exec 204<"${s5_wlock}"
-        if ! flock -n 204; then
-            exec 204<&-
-            echo "[ERROR] Active S5 measurement worker holds exclusion lock ${s5_wlock}. Refusing deployment." >&2
-            exit 1
-        fi
-        exec 204<&-
-    fi
+    python3 -I -c '
+import errno, fcntl, os, stat, sys
+wl = sys.argv[1]
+audit_root = (sys.argv[2] == "1")
+is_test = (sys.argv[3] == "1")
+try:
+    st_l = os.lstat(wl)
+except FileNotFoundError:
+    sys.exit(0)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Failed to stat companion S5 worker lock {wl}: {exc}\n")
+    sys.exit(1)
+
+if stat.S_ISLNK(st_l.st_mode):
+    sys.stderr.write(f"[ERROR] Companion S5 worker lock is a symlink: {wl}\n")
+    sys.exit(1)
+if not stat.S_ISREG(st_l.st_mode):
+    sys.stderr.write(f"[ERROR] Companion S5 worker lock is not a regular file: {wl}\n")
+    sys.exit(1)
+
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+nonblock = getattr(os, "O_NONBLOCK", 0)
+cloexec = getattr(os, "O_CLOEXEC", 0)
+try:
+    fd = os.open(wl, os.O_RDONLY | nofollow | nonblock | cloexec)
+except OSError as exc:
+    sys.stderr.write(f"[ERROR] Failed to open companion S5 worker lock {wl}: {exc}\n")
+    sys.exit(1)
+
+try:
+    st_fd = os.fstat(fd)
+    if not stat.S_ISREG(st_fd.st_mode):
+        sys.stderr.write(f"[ERROR] Companion S5 worker lock descriptor is not a regular file: {wl}\n")
+        sys.exit(1)
+    if (st_fd.st_dev, st_fd.st_ino) != (st_l.st_dev, st_l.st_ino):
+        sys.stderr.write(f"[ERROR] Companion S5 worker lock identity mismatch (race detected): {wl}\n")
+        sys.exit(1)
+    if st_fd.st_nlink != 1:
+        sys.stderr.write(f"[ERROR] Companion S5 worker lock unexpected hard link count ({st_fd.st_nlink}): {wl}\n")
+        sys.exit(1)
+    if audit_root and (st_fd.st_uid != 0 or st_fd.st_gid != 0):
+        sys.stderr.write(f"[ERROR] Companion S5 worker lock unexpected ownership (uid={st_fd.st_uid}, gid={st_fd.st_gid}): {wl}\n")
+        sys.exit(1)
+    if (st_fd.st_mode & 0o7777) != 0o644:
+        sys.stderr.write(f"[ERROR] Companion S5 worker lock unsafe mode ({oct(st_fd.st_mode & 0o7777)}, expected 0o644): {wl}\n")
+        sys.exit(1)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.stderr.write(f"[ERROR] Active S5 measurement worker holds exclusion lock {wl}. Refusing deployment.\n")
+        sys.exit(1)
+    except OSError as exc:
+        sys.stderr.write(f"[ERROR] Failed to flock companion S5 worker lock {wl}: {exc}\n")
+        sys.exit(1)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+finally:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+' "${s5_wlock}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"
     EXTERNAL_LOCK_HELD=1
     echo "[INFO] Acquired exclusive hold on external lab lock (FD 202) prior to recovery/deployment."
 }
