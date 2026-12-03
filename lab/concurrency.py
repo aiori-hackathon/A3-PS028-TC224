@@ -27,8 +27,69 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 PRODUCTION_RUNTIME_DIR = Path("/run/ps028")
 PRODUCTION_LAB_LOCK_FILE = PRODUCTION_RUNTIME_DIR / "lab.lock"
+PRODUCTION_S5_WORKER_LOCK_FILE = PRODUCTION_RUNTIME_DIR / "s5_worker.lock"
 _RUNTIME_OWNER = (0, 0)
 DEV_LAB_LOCK_FILE = SCRIPT_DIR / ".lab.lock"
+
+
+def resolve_s5_worker_lock_file(lock_path: Optional[Path] = None) -> Path:
+    """Resolve the companion S5 worker-exclusion lock path for a given lab lock."""
+    if lock_path is None:
+        return PRODUCTION_S5_WORKER_LOCK_FILE
+    p = Path(lock_path)
+    if str(p) in ("/run/ps028/lab.lock", "/var/run/ps028/lab.lock"):
+        return PRODUCTION_S5_WORKER_LOCK_FILE
+    return p.parent / f".{p.name}.s5_worker.lock"
+
+
+def verify_no_active_s5_worker(
+    lock_path: Optional[Path] = None,
+    timeout: float = 0.0,
+) -> None:
+    """
+    Verify via kernel flock(2) that no surviving S5 worker holds the companion worker lock.
+    Blocks up to `timeout` seconds before raising LabLockError.
+    """
+    wlock = resolve_s5_worker_lock_file(lock_path)
+    if wlock.is_symlink() or os.path.islink(str(wlock)):
+        raise LabLockError(f"Refusing S5 worker lock symlink: {wlock}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(wlock), os.O_RDONLY | nofollow | nonblock | cloexec)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        if getattr(exc, "errno", None) in (errno.ELOOP, errno.EMLINK) or wlock.is_symlink():
+            raise LabLockError(f"Refusing S5 worker lock symlink: {wlock}") from exc
+        raise LabLockError(f"Cannot inspect S5 worker lock {wlock}: {exc}") from exc
+
+    try:
+        st_w = os.fstat(fd)
+        if not stat.S_ISREG(st_w.st_mode):
+            raise LabLockError(f"S5 worker lock is not a regular file: {wlock}")
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                return
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise LabLockError(
+                        f"Active S5 measurement worker holds kernel exclusion lock {wlock}. "
+                        "Refusing conflicting operation until worker terminates."
+                    ) from exc
+                time.sleep(0.02)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _is_production_environment() -> bool:
@@ -269,6 +330,7 @@ def acquire_lab_lock(timeout: float = 5.0, lock_path: Optional[Path] = None):
                         raise LabLockError(f"Production lock held by another operation: {target}") from exc
                     time.sleep(0.02)
             _check_identity(target, fd, directory_fd)
+            verify_no_active_s5_worker(target, timeout=max(0.0, deadline - time.monotonic()))
             locks[target] = {"fd": fd, "directory_fd": directory_fd, "count": 1}
             try:
                 yield
@@ -405,6 +467,19 @@ def acquire_lab_lock(timeout: float = 5.0, lock_path: Optional[Path] = None):
 
         acquired = True
         break
+
+    try:
+        verify_no_active_s5_worker(target, timeout=max(0.0, timeout - (time.time() - start_time)))
+    except Exception:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
     locks[target] = {"fd": fd, "count": 1}
     try:

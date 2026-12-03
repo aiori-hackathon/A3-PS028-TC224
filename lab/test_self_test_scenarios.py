@@ -1250,5 +1250,292 @@ class TestUnprivilegedScenarioProbeDelegation(unittest.TestCase):
         mock_base.assert_called_once()
 
 
+class TestS5HarnessEvidenceAndBaselineLifecycle(unittest.TestCase):
+    """Regression coverage for R6/R7 harness evidence ownership and R9a-R9e baseline/lifecycle integrity."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_r9_lifecycle_"))
+        self.lock_file = self.temp_dir / "lab.lock"
+        provision_fixture_lock(self, self.lock_file)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_s5_harness_writes_operator_jsonl_without_forwarding_path_and_preserves_existing(self):
+        out_jsonl = self.temp_dir / "s5_probes.jsonl"
+        records = [
+            {
+                "probe_id": 0, "timestamp": 1.0, "start_time": 1.0, "end_time": 1.01,
+                "duration_ms": 10.0, "target_ip": "2001:db8:2::10", "target_port": 80,
+                "local_endpoint": {"ip": "2001:db8:1::2", "port": 40001},
+                "connect_outcome": "CONNECTED", "outcome": "CONNECTED", "errno": 0, "error_message": None,
+            },
+            {
+                "probe_id": 1, "timestamp": 1.02, "start_time": 1.02, "end_time": 1.42,
+                "duration_ms": 400.0, "target_ip": "2001:db8:2::10", "target_port": 80,
+                "local_endpoint": {"ip": "2001:db8:1::2", "port": 40002},
+                "connect_outcome": "TIMEOUT", "outcome": "TIMEOUT", "errno": 110, "error_message": "timed out",
+            },
+        ]
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.self_test_scenarios.setup_s5_nftables_counters"), \
+             patch("lab.self_test_scenarios.read_s5_nftables_counters", side_effect=[
+                 {"syn_total": 0, "syn_dropped": 0, "syn_not_dropped": 0},
+                 {"syn_total": 2, "syn_dropped": 1, "syn_not_dropped": 1},
+             ]), \
+             patch("lab.privileged_helper.run_helper_action", return_value={
+                 "status": "OK", "action": "measure-s5", "probes_sent": 2, "records": records,
+             }) as mock_helper:
+            res = sts.measure_syn_loss(
+                "2001:db8:2::10", total_probes=2, dry_run=False,
+                jsonl_output_path=out_jsonl, lock_file=self.lock_file,
+            )
+        self.assertEqual(res["observed_loss_pct"], 50.0)
+        extra_args = mock_helper.call_args.kwargs["extra_args"]
+        self.assertNotIn("--output-jsonl", extra_args)
+        written_lines = out_jsonl.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(written_lines), 2)
+        self.assertEqual(json.loads(written_lines[1])["local_endpoint"]["port"], 40002)
+
+        # Existing evidence file must never be overwritten
+        out_jsonl.write_text("EXISTING_EVIDENCE\n", encoding="utf-8")
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.self_test_scenarios.setup_s5_nftables_counters"), \
+             patch("lab.self_test_scenarios.read_s5_nftables_counters", return_value={"syn_total": 0, "syn_dropped": 0, "syn_not_dropped": 0}):
+            with self.assertRaises(impair.ImpairmentError):
+                sts.measure_syn_loss(
+                    "2001:db8:2::10", total_probes=2, dry_run=False,
+                    jsonl_output_path=out_jsonl, lock_file=self.lock_file,
+                )
+        self.assertEqual(out_jsonl.read_text(encoding="utf-8"), "EXISTING_EVIDENCE\n")
+
+    def test_pre_baseline_permission_limited_and_json_config_parsing(self):
+        import lab.privileged_helper as priv_helper
+        # PermissionError / helper auth denial must be PERMISSION_INSUFFICIENT, never absent or verified
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.privileged_helper.run_helper_action", side_effect=priv_helper.PrivilegedHelperError("sudo denied")), \
+             patch("lab.impair.self_test_baseline", return_value=True), \
+             patch.object(impair, "STATE_FILE", self.temp_dir / "state.json"), \
+             patch.object(impair, "DNS_CONFIG_FILE", self.temp_dir / "missing_dns.json"):
+            res = sts.check_pre_baseline(dry_run=False, lock_file=self.lock_file)
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["dns_verification_status"], "PERMISSION_INSUFFICIENT")
+
+        # Malformed config must not default delays to 0
+        bad_cfg = self.temp_dir / "bad_dns.json"
+        bad_cfg.write_text("{broken", encoding="utf-8")
+        with patch("lab.impair.is_root", return_value=True), \
+             patch("lab.privileged_helper.status_dns_privileged", return_value={
+                 "status": "OK", "running": True, "pid": 4321, "pid_state": "VALID",
+                 "config_valid": False, "config_delays": None, "config_error": "Expecting property name",
+             }), \
+             patch("lab.impair.self_test_baseline", return_value=True), \
+             patch.object(impair, "STATE_FILE", self.temp_dir / "state.json"), \
+             patch.object(impair, "DNS_CONFIG_FILE", bad_cfg):
+            res_bad = sts.check_pre_baseline(dry_run=False, lock_file=self.lock_file)
+        self.assertFalse(res_bad["verified"])
+        self.assertFalse(res_bad["dns_config_valid"])
+        self.assertIsNone(res_bad["dns_config_delays"]["A_ms"])
+
+        # Non-zero JSON delays fail pre-baseline
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.privileged_helper.run_helper_action", return_value={
+                 "status": "OK", "running": True, "pid": 4321, "pid_state": "VALID",
+                 "config_valid": True, "config_delays": {"A_ms": 0, "AAAA_ms": 500},
+             }), \
+             patch("lab.impair.self_test_baseline", return_value=True), \
+             patch.object(impair, "STATE_FILE", self.temp_dir / "state.json"):
+            res_nz = sts.check_pre_baseline(dry_run=False, lock_file=self.lock_file)
+        self.assertFalse(res_nz["verified"])
+        self.assertEqual(res_nz["dns_config_delays"], {"A_ms": 0, "AAAA_ms": 500})
+
+    def test_pre_baseline_gate_blocks_scenario_application(self):
+        out_dir = self.temp_dir / "bundle_gate"
+        with patch("lab.self_test_scenarios.check_pre_baseline", return_value={
+                 "verified": False, "state_file_clean": True, "dns_config_valid": False,
+                 "dns_config_delays": {"A_ms": None, "AAAA_ms": None}, "dns_pid_active": False,
+                 "dns_pid": None, "dns_verification_status": "ABSENT", "errors": ["DNS down"],
+             }), \
+             patch("lab.self_test_scenarios.run_scenario_self_test") as mock_run:
+            with self.assertRaises(impair.ImpairmentError) as ctx:
+                sts.run_all_self_tests_with_bundle(scenarios=["S0"], dry_run=True, output_dir=out_dir)
+        mock_run.assert_not_called()
+        self.assertIn("Pre-baseline verification failed", str(ctx.exception))
+        bundle = json.loads((out_dir / "self_test_bundle.json").read_text(encoding="utf-8"))
+        self.assertEqual(bundle["overall_status"], "FAIL")
+        self.assertEqual(bundle["scenarios"], [])
+        self.assertEqual(bundle["lifecycle_guarantees"]["cleanups_attempted"], 0)
+        self.assertEqual(bundle["lifecycle_guarantees"]["baselines_verified"], 0)
+
+    def test_measurement_failure_with_successful_cleanup_and_baseline_reconciles(self):
+        out_dir = self.temp_dir / "bundle_meas_fail"
+        pre_ok = {
+            "verified": True, "state_file_clean": True, "dns_config_valid": True,
+            "dns_config_delays": {"A_ms": 0, "AAAA_ms": 0}, "dns_pid_active": True,
+            "dns_pid": 1234, "dns_verification_status": "VERIFIED_ACTIVE", "errors": [],
+        }
+        with patch("lab.self_test_scenarios.check_pre_baseline", return_value=pre_ok), \
+             patch("lab.impair.apply_scenario"), \
+             patch("lab.impair.clear_impairments"), \
+             patch("lab.impair.self_test_baseline", return_value=True), \
+             patch("lab.self_test_scenarios.verify_s0", side_effect=impair.ImpairmentError("probe failed")):
+            with self.assertRaises(impair.ImpairmentError):
+                sts.run_all_self_tests_with_bundle(scenarios=["S0"], dry_run=True, output_dir=out_dir)
+
+        bundle = json.loads((out_dir / "self_test_bundle.json").read_text(encoding="utf-8"))
+        self.assertEqual(bundle["overall_status"], "FAIL")
+        self.assertEqual(bundle["scenarios"][0]["status"], "FAIL")
+        self.assertTrue(bundle["scenarios"][0]["post_baseline_verified"])
+        self.assertTrue(bundle["post_baseline"]["verified"])
+        lg = bundle["lifecycle_guarantees"]
+        self.assertEqual((lg["cleanups_attempted"], lg["cleanups_succeeded"], lg["baselines_verified"], lg["baseline_failures"]), (1, 1, 1, 0))
+        csv_text = (out_dir / "self_test_summary.csv").read_text(encoding="utf-8")
+        self.assertIn(",FAIL,", csv_text)
+        self.assertIn(",True,True,", csv_text)
+
+    def test_cleanup_failure_with_successful_baseline_remains_lifecycle_failure(self):
+        out_dir = self.temp_dir / "bundle_clr_fail"
+        pre_ok = {
+            "verified": True, "state_file_clean": True, "dns_config_valid": True,
+            "dns_config_delays": {"A_ms": 0, "AAAA_ms": 0}, "dns_pid_active": True,
+            "dns_pid": 1234, "dns_verification_status": "VERIFIED_ACTIVE", "errors": [],
+        }
+        with patch("lab.self_test_scenarios.check_pre_baseline", return_value=pre_ok), \
+             patch("lab.impair.apply_scenario"), \
+             patch("lab.impair.clear_impairments", side_effect=impair.ImpairmentError("cleanup failed")), \
+             patch("lab.impair.self_test_baseline", return_value=True), \
+             patch("lab.self_test_scenarios.verify_s0", return_value={"ipv4_rtt_ms": 20.0, "ipv6_rtt_ms": 21.0}):
+            with self.assertRaises(impair.ImpairmentError):
+                sts.run_all_self_tests_with_bundle(scenarios=["S0"], dry_run=True, output_dir=out_dir)
+
+        bundle = json.loads((out_dir / "self_test_bundle.json").read_text(encoding="utf-8"))
+        self.assertEqual(bundle["overall_status"], "FAIL")
+        self.assertTrue(bundle["scenarios"][0]["post_baseline_verified"])
+        lg = bundle["lifecycle_guarantees"]
+        self.assertEqual((lg["cleanups_attempted"], lg["cleanups_succeeded"], lg["baselines_verified"], lg["baseline_failures"]), (1, 0, 1, 0))
+
+    def test_unknown_lifecycle_does_not_increment_success_counters(self):
+        out_dir = self.temp_dir / "bundle_unknown"
+        pre_ok = {
+            "verified": True, "state_file_clean": True, "dns_config_valid": True,
+            "dns_config_delays": {"A_ms": 0, "AAAA_ms": 0}, "dns_pid_active": True,
+            "dns_pid": 1234, "dns_verification_status": "VERIFIED_ACTIVE", "errors": [],
+        }
+        with patch("lab.self_test_scenarios.check_pre_baseline", return_value=pre_ok), \
+             patch("lab.self_test_scenarios.run_scenario_self_test", side_effect=impair.ImpairmentError("early fail")):
+            with self.assertRaises(impair.ImpairmentError):
+                sts.run_all_self_tests_with_bundle(scenarios=["S0"], dry_run=True, output_dir=out_dir)
+
+        bundle = json.loads((out_dir / "self_test_bundle.json").read_text(encoding="utf-8"))
+        lg = bundle["lifecycle_guarantees"]
+        self.assertEqual((lg["cleanups_attempted"], lg["cleanups_succeeded"], lg["baselines_verified"]), (0, 0, 0))
+        self.assertIsNone(bundle["scenarios"][0]["post_baseline_verified"])
+
+    def test_v1_atomic_no_clobber_publication_and_race_protection(self):
+        """Real filesystem tests for _publish_new_evidence_file: regular, symlink, dangling symlink, and TOCTOU race."""
+        pub_dir = self.temp_dir / "v1_pub"
+        pub_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Successful atomic publication
+        good_dest = pub_dir / "s5_probes.jsonl"
+        sts._publish_new_evidence_file(good_dest, '{"probe_id": 0}\n')
+        self.assertEqual(good_dest.read_text(encoding="utf-8"), '{"probe_id": 0}\n')
+        self.assertEqual([p.name for p in pub_dir.iterdir()], ["s5_probes.jsonl"])
+
+        # 2. Existing regular file preserved byte-for-byte + temp cleaned up
+        existing_file = pub_dir / "existing.jsonl"
+        existing_file.write_bytes(b"ORIGINAL_BYTES_123")
+        with self.assertRaises(impair.ImpairmentError):
+            sts._publish_new_evidence_file(existing_file, "NEW_OVERWRITE")
+        self.assertEqual(existing_file.read_bytes(), b"ORIGINAL_BYTES_123")
+        self.assertFalse(any(".tmp." in p.name for p in pub_dir.iterdir()))
+
+        # 3. Existing symlink and dangling symlink rejected & untouched
+        sym_file = pub_dir / "sym.jsonl"
+        sym_file.symlink_to(existing_file)
+        with self.assertRaises(impair.ImpairmentError):
+            sts._publish_new_evidence_file(sym_file, "OVERWRITE_SYM")
+        self.assertTrue(sym_file.is_symlink())
+        self.assertEqual(existing_file.read_bytes(), b"ORIGINAL_BYTES_123")
+
+        dangling_sym = pub_dir / "dangling.jsonl"
+        dangling_sym.symlink_to(pub_dir / "nonexistent_target.jsonl")
+        with self.assertRaises(impair.ImpairmentError):
+            sts._publish_new_evidence_file(dangling_sym, "OVERWRITE_DANGLING")
+        self.assertTrue(dangling_sym.is_symlink())
+
+        # 4. Deterministic concurrent race: destination created between initial check and os.link()
+        race_dest = pub_dir / "race.jsonl"
+        def create_concurrently(p: Path) -> None:
+            p.write_bytes(b"CONCURRENT_EVIDENCE_BYTES")
+
+        with self.assertRaises(impair.ImpairmentError) as r_ctx:
+            sts._publish_new_evidence_file(race_dest, "MY_NEW_DATA", _before_link_hook=create_concurrently)
+        self.assertIn("created concurrently", str(r_ctx.exception))
+        self.assertEqual(race_dest.read_bytes(), b"CONCURRENT_EVIDENCE_BYTES")
+        self.assertFalse(any(".tmp." in p.name for p in pub_dir.iterdir()))
+
+    def test_v1_bundle_directory_reuse_refuses_to_overwrite_existing_artifacts(self):
+        out_dir = self.temp_dir / "bundle_reuse"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "self_test_bundle.json").write_text('{"prior": true}\n', encoding="utf-8")
+        with patch("lab.self_test_scenarios.run_scenario_self_test") as mock_run:
+            with self.assertRaises(impair.ImpairmentError) as ctx:
+                sts.run_all_self_tests_with_bundle(scenarios=["S0"], dry_run=True, output_dir=out_dir)
+        mock_run.assert_not_called()
+        self.assertIn("existing evidence artifact", str(ctx.exception))
+        self.assertEqual((out_dir / "self_test_bundle.json").read_text(encoding="utf-8"), '{"prior": true}\n')
+
+    def test_v4_s5_harness_forwards_unified_outer_deadline_and_v5_validates_records(self):
+        out_jsonl = self.temp_dir / "v4v5_s5.jsonl"
+        valid_records = [
+            {
+                "probe_id": i, "timestamp": 1.0 + i * 0.01, "start_time": 1.0 + i * 0.01,
+                "end_time": 1.0 + i * 0.01 + 0.005, "duration_ms": 5.0,
+                "target_ip": "2001:db8:2::10", "target_port": 80,
+                "local_endpoint": {"ip": "2001:db8:1::2", "port": 41000 + i},
+                "connect_outcome": "CONNECTED", "outcome": "CONNECTED", "errno": 0, "error_message": None,
+            }
+            for i in range(50)
+        ]
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.self_test_scenarios.setup_s5_nftables_counters"), \
+             patch("lab.self_test_scenarios.read_s5_nftables_counters", side_effect=[
+                 {"syn_total": 0, "syn_dropped": 0, "syn_not_dropped": 0},
+                 {"syn_total": 50, "syn_dropped": 25, "syn_not_dropped": 25},
+             ]), \
+             patch("lab.privileged_helper.run_helper_action", return_value={
+                 "status": "OK", "action": "measure-s5", "probes_sent": 50, "records": valid_records,
+             }) as mock_helper:
+            sts.measure_syn_loss(
+                "2001:db8:2::10", total_probes=50, timeout=0.4, concurrency=10,
+                dry_run=False, jsonl_output_path=out_jsonl, lock_file=self.lock_file,
+            )
+        # Default (50, 10, 0.4): coordinator=17.0s + reap=5.0s + 5.0s = 27.0s
+        self.assertEqual(mock_helper.call_args.kwargs["timeout"], 27.0)
+        self.assertEqual(len(out_jsonl.read_text(encoding="utf-8").splitlines()), 50)
+
+        # V5: harness independently rejects malformed/duplicate records before publishing
+        bad_records = list(valid_records)
+        bad_records[0] = {**bad_records[0], "target_ip": "10.0.2.10"}
+        bad_jsonl = self.temp_dir / "v5_bad.jsonl"
+        with patch("lab.impair.is_root", return_value=False), \
+             patch("lab.self_test_scenarios.setup_s5_nftables_counters"), \
+             patch("lab.self_test_scenarios.read_s5_nftables_counters", side_effect=[
+                 {"syn_total": 0, "syn_dropped": 0, "syn_not_dropped": 0},
+                 {"syn_total": 50, "syn_dropped": 25, "syn_not_dropped": 25},
+             ]), \
+             patch("lab.privileged_helper.run_helper_action", return_value={
+                 "status": "OK", "action": "measure-s5", "probes_sent": 50, "records": bad_records,
+             }):
+            with self.assertRaises(impair.ImpairmentError) as v5_ctx:
+                sts.measure_syn_loss(
+                    "2001:db8:2::10", total_probes=50, timeout=0.4, concurrency=10,
+                    dry_run=False, jsonl_output_path=bad_jsonl, lock_file=self.lock_file,
+                )
+        self.assertIn("validation failed in harness", str(v5_ctx.exception))
+        self.assertFalse(bad_jsonl.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

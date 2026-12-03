@@ -1085,5 +1085,171 @@ class TestFailClosedDNSReload(unittest.TestCase):
             self.assertFalse(passed, "self_test_baseline must return False when DNS PID file is missing")
 
 
+class TestS6DnsLifecycleAndRecovery(unittest.TestCase):
+    """Regression coverage for R8 (ps028-cl active DNS verification, config forwarding, and A4 backup retention)."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_s6_dns_"))
+        self.config_file = self.temp_dir / "dns_config.json"
+        self.bak_a3 = self.temp_dir / "dns_config.json.bak"
+        self.bak_a4 = self.temp_dir / "dns_config.json.impair_bak"
+        self.lock_file = self.temp_dir / ".dns.lock"
+        self.baseline_cfg = json.loads(impair.DNS_CONFIG_FILE.read_text(encoding="utf-8"))
+        self.baseline_cfg["rules"]["A"]["delay_ms"] = 0
+        self.baseline_cfg["rules"]["AAAA"]["delay_ms"] = 0
+        self.config_file.write_text(json.dumps(self.baseline_cfg), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_apply_and_restore_pass_client_netns_and_config_path(self):
+        with patch("lab.impair.is_root", return_value=True), \
+             patch("lab.impair.reload_dns_server") as mock_reload:
+            impair.apply_dns_delays(
+                a_delay_ms=0,
+                aaaa_delay_ms=500,
+                dry_run=False,
+                config_file=self.config_file,
+                backup_file_a3=self.bak_a3,
+                backup_file_a4=self.bak_a4,
+                lock_file=self.lock_file,
+            )
+            mock_reload.assert_called_once_with(
+                dry_run=False, config_file=self.config_file, netns=impair.CLIENT_NETNS
+            )
+            self.assertTrue(self.bak_a4.exists())
+
+            mock_reload.reset_mock()
+            impair.restore_dns_baseline(
+                dry_run=False,
+                config_file=self.config_file,
+                backup_file_a4=self.bak_a4,
+                lock_file=self.lock_file,
+            )
+            mock_reload.assert_called_once_with(
+                dry_run=False, config_file=self.config_file, netns=impair.CLIENT_NETNS
+            )
+            self.assertFalse(self.bak_a4.exists())
+
+    def test_restore_without_backup_still_reloads_and_verifies_when_disk_is_zero(self):
+        with patch("lab.impair.is_root", return_value=True), \
+             patch("lab.impair.reload_dns_server") as mock_reload:
+            impair.restore_dns_baseline(
+                dry_run=False,
+                config_file=self.config_file,
+                backup_file_a4=self.bak_a4,
+                lock_file=self.lock_file,
+            )
+            mock_reload.assert_called_once_with(
+                dry_run=False, config_file=self.config_file, netns=impair.CLIENT_NETNS
+            )
+
+    def test_restore_retains_a4_backup_on_active_verification_or_corrupt_backup_failure(self):
+        self.bak_a4.write_text(json.dumps(self.baseline_cfg), encoding="utf-8")
+        with patch("lab.impair.is_root", return_value=True), \
+             patch("lab.impair.reload_dns_server", side_effect=impair.DNSDelayVerificationError("active check failed")):
+            with self.assertRaises(impair.DNSDelayVerificationError):
+                impair.restore_dns_baseline(
+                    dry_run=False,
+                    config_file=self.config_file,
+                    backup_file_a4=self.bak_a4,
+                    lock_file=self.lock_file,
+                )
+        self.assertTrue(self.bak_a4.exists(), "A4 backup must remain when active verification fails")
+
+        # Corrupt backup must also be rejected and retained (never retired via fallback)
+        self.bak_a4.write_text("{corrupt-json", encoding="utf-8")
+        with patch("lab.impair.is_root", return_value=True):
+            with self.assertRaises(impair.ImpairmentError):
+                impair.restore_dns_baseline(
+                    dry_run=False,
+                    config_file=self.config_file,
+                    backup_file_a4=self.bak_a4,
+                    lock_file=self.lock_file,
+                )
+        self.assertTrue(self.bak_a4.exists(), "Corrupt A4 backup must not be silently unlinked")
+
+    def test_safe_recovery_from_existing_a4_backup_when_on_disk_already_zero(self):
+        # Matches JARVIS state: on-disk A/AAAA delays are 0, A4 backup exists
+        self.bak_a4.write_text(json.dumps(self.baseline_cfg), encoding="utf-8")
+        with patch("lab.impair.is_root", return_value=True), \
+             patch("lab.impair.reload_dns_server") as mock_reload:
+            impair.restore_dns_baseline(
+                dry_run=False,
+                config_file=self.config_file,
+                backup_file_a4=self.bak_a4,
+                lock_file=self.lock_file,
+            )
+            mock_reload.assert_called_once_with(
+                dry_run=False, config_file=self.config_file, netns=impair.CLIENT_NETNS
+            )
+        self.assertFalse(self.bak_a4.exists())
+
+    def test_production_host_namespace_fallback_rejected(self):
+        pid_file = self.temp_dir / "dns.pid"
+        log_file = self.temp_dir / "dns.log"
+        pid_file.write_text("12345\n", encoding="utf-8")
+        log_file.write_text("", encoding="utf-8")
+
+        def fake_kill(pid, sig):
+            if sig == signal.SIGHUP:
+                with open(log_file, "a", encoding="utf-8") as f:
+                    f.write("[2026-12-03T04:00:00Z] [INFO] SIGHUP config reload applied successfully: rules={}\n")
+
+        with patch("lab.privileged_helper.safe_signal_process", return_value=(True, "OK")) as mock_sig, \
+             patch("lab.impair.verify_dns_process_identity", return_value=12345):
+            # Trigger SIGHUP log confirmation via side effect
+            def sig_side_effect(*args, **kwargs):
+                fake_kill(12345, signal.SIGHUP)
+                return True, "OK"
+            mock_sig.side_effect = sig_side_effect
+            with self.assertRaises(impair.DNSDelayVerificationError) as ctx:
+                impair.reload_dns_server(
+                    dry_run=False,
+                    pid_file=pid_file,
+                    log_file=log_file,
+                    config_file=self.config_file,
+                    verify_active_delays=True,
+                    dns_server_ip=impair.DNS_SERVER_IP,
+                    netns=None,
+                )
+        self.assertIn("host-namespace fallback is prohibited", str(ctx.exception))
+
+    def test_netns_active_dns_delay_parses_transaction_time_and_rejects_bad_rcode_or_answer(self):
+        qname = impair.VERIFY_QUERY_DOMAIN
+        good_dig = (
+            ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1234\n"
+            ";; ANSWER SECTION:\n"
+            f"{qname}\t\t1\tIN\tAAAA\t2001:db8:2::10\n"
+            ";; Query time: 503 msec\n"
+        )
+        with patch("lab.impair.execute_netns_cmd", return_value=(0, good_dig, "")) as mock_exec:
+            elapsed = impair.verify_active_dns_delay(
+                expected_delay_ms=500,
+                qtype="AAAA",
+                expected_addr="2001:db8:2::10",
+                netns="ps028-cl",
+            )
+        self.assertEqual(elapsed, 503.0)
+        cmd = mock_exec.call_args.args[1]
+        self.assertIn("-r", cmd)
+
+        for bad_out in (
+            ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1\n;; Query time: 500 msec\n",
+            f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n{qname} 1 IN AAAA 2001:db8:2::99\n;; Query time: 500 msec\n",
+            ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\nwrong.domain. 1 IN AAAA 2001:db8:2::10\n;; Query time: 500 msec\n",
+            f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n{qname} 1 IN AAAA 2001:db8:2::10\n",
+        ):
+            with self.subTest(bad_out=bad_out[:45]), \
+                 patch("lab.impair.execute_netns_cmd", return_value=(0, bad_out, "")):
+                with self.assertRaises(impair.DNSDelayVerificationError):
+                    impair.verify_active_dns_delay(
+                        expected_delay_ms=500,
+                        qtype="AAAA",
+                        expected_addr="2001:db8:2::10",
+                        netns="ps028-cl",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -77,6 +77,7 @@ BASELINE_ZONE = "he.test."
 BASELINE_A_ADDR = "10.0.2.10"
 BASELINE_AAAA_ADDR = "2001:db8:2::10"
 DNS_SERVER_IP = "10.0.1.1"
+CLIENT_NETNS = "ps028-cl"
 
 import lab.concurrency as concurrency
 from lab.concurrency import acquire_lab_lock, LabLockError, DEFAULT_LAB_LOCK_FILE
@@ -596,31 +597,98 @@ def verify_active_dns_delay(
     server_port: int = 53,
     tolerance_ms: float = DNS_DELAY_TOLERANCE_MS,
     timeout: float = 3.0,
-    netns: Optional[str] = None
+    netns: Optional[str] = None,
+    require_netns: bool = False,
 ) -> float:
     """
     Stage 5: Send active DNS query probe and confirm response delay matches expected delay ±25ms.
     Fails closed with DNSDelayVerificationError on timeout, error rcode, address mismatch,
     or delay outside tolerance.
     """
+    import ipaddress
+    import math
     import dns.message
     import dns.query
     import dns.rcode
 
-    q = dns.message.make_query(VERIFY_QUERY_DOMAIN, qtype)
-    t0 = time.time()
+    qtype_u = str(qtype).upper()
+    if qtype_u not in ("A", "AAAA"):
+        raise DNSDelayVerificationError(f"Unsupported DNS query type '{qtype}': must be A or AAAA")
+    try:
+        ipaddress.ip_address(str(server_ip))
+    except ValueError as exc:
+        raise DNSDelayVerificationError(f"Invalid DNS server IP '{server_ip}': {exc}") from exc
+    if isinstance(server_port, bool) or not isinstance(server_port, int) or not (1 <= server_port <= 65535):
+        raise DNSDelayVerificationError(f"Invalid DNS server port {server_port!r}")
+
+    if netns is None and require_netns:
+        raise DNSDelayVerificationError(
+            f"Active DNS verification against {server_ip} requires explicit client namespace '{CLIENT_NETNS}'; "
+            "host-namespace fallback is prohibited."
+        )
+
+    q = dns.message.make_query(VERIFY_QUERY_DOMAIN, qtype_u)
 
     try:
         if netns:
-            cmd = ["dig", f"@{server_ip}", "-p", str(server_port), VERIFY_QUERY_DOMAIN, qtype, f"+time={int(timeout)}", "+tries=1"]
-            rc, stdout, stderr = execute_netns_cmd(netns, cmd, check=False)
-            t1 = time.time()
-            elapsed_ms = (t1 - t0) * 1000.0
-            if rc != 0 or expected_addr not in stdout:
+            if netns != CLIENT_NETNS:
                 raise DNSDelayVerificationError(
-                    f"Active query failed in {netns}: rc={rc}, expected {expected_addr}, stdout={stdout}"
+                    f"Unauthorized DNS verification namespace '{netns}': expected '{CLIENT_NETNS}'"
                 )
+            dig_timeout_s = max(1, math.ceil(float(timeout)))
+            dig_bin = "/usr/bin/dig" if is_root() else "dig"
+            cmd = [
+                dig_bin,
+                "-r",
+                f"@{server_ip}",
+                "-p", str(server_port),
+                VERIFY_QUERY_DOMAIN,
+                qtype_u,
+                f"+time={dig_timeout_s}",
+                "+tries=1",
+                "+stats",
+            ]
+            rc, stdout, stderr = execute_netns_cmd(netns, cmd, check=False)
+            if rc != 0:
+                raise DNSDelayVerificationError(
+                    f"Active query failed in {netns} (rc={rc}): {stderr.strip() or stdout.strip()}"
+                )
+            hdr_match = re.search(r";;\s*->>HEADER<<-.*?status:\s*([A-Z0-9_]+)", stdout)
+            if not hdr_match:
+                raise DNSDelayVerificationError(f"Missing DNS response header in dig output:\n{stdout}")
+            rcode_txt = hdr_match.group(1).upper()
+            if rcode_txt != "NOERROR":
+                raise DNSDelayVerificationError(f"Active DNS query returned error rcode: {rcode_txt}")
+
+            expected_qname = VERIFY_QUERY_DOMAIN.rstrip(".").lower()
+            matched_addrs: List[str] = []
+            for line in stdout.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith(";") or stripped.startswith("#"):
+                    continue
+                parts = stripped.split()
+                if len(parts) >= 5:
+                    rec_name = parts[0].rstrip(".").lower()
+                    rec_type = parts[3].upper()
+                    if rec_name == expected_qname and rec_type == qtype_u:
+                        matched_addrs.append(parts[4])
+
+            if not matched_addrs or expected_addr not in matched_addrs or any(a != expected_addr for a in matched_addrs):
+                raise DNSDelayVerificationError(
+                    f"Active DNS query in {netns} did not return expected {qtype_u} address "
+                    f"{expected_addr} for {VERIFY_QUERY_DOMAIN}: got {matched_addrs!r}"
+                )
+
+            time_match = re.search(r";;\s*Query time:(.*)$", stdout, re.IGNORECASE | re.MULTILINE)
+            if not time_match:
+                raise DNSDelayVerificationError(f"Missing query time in dig output:\n{stdout}")
+            val_str = time_match.group(1).strip()
+            msec_match = re.match(r"^(\d+(?:\.\d+)?)\s*msec$", val_str, re.IGNORECASE)
+            if not msec_match:
+                raise DNSDelayVerificationError(f"Malformed query time '{val_str}' in dig output:\n{stdout}")
+            elapsed_ms = float(msec_match.group(1))
         else:
+            t0 = time.time()
             resp = dns.query.udp(q, server_ip, port=server_port, timeout=timeout)
             t1 = time.time()
             elapsed_ms = (t1 - t0) * 1000.0
@@ -650,7 +718,7 @@ def verify_active_dns_delay(
 
     if not (min_bound <= elapsed_ms <= max_bound):
         raise DNSDelayVerificationError(
-            f"Observed DNS {qtype} resolution delay {elapsed_ms:.1f}ms outside expected "
+            f"Observed DNS {qtype_u} resolution delay {elapsed_ms:.1f}ms outside expected "
             f"{expected_delay_ms}ms ± {tolerance_ms}ms (bounds: [{min_bound:.1f}ms, {max_bound:.1f}ms])"
         )
 
@@ -667,7 +735,7 @@ def reload_dns_server(
     tolerance_ms: float = DNS_DELAY_TOLERANCE_MS,
     dns_server_ip: str = DNS_SERVER_IP,
     dns_port: int = 53,
-    netns: Optional[str] = None
+    netns: Optional[str] = CLIENT_NETNS
 ) -> Dict[str, Any]:
     """
     Deliver verified SIGHUP to the running Controlled DNS Server and verify reload.
@@ -717,6 +785,11 @@ def reload_dns_server(
     # Stage 5: Active Query Delay Verification
     measured_delays = {}
     if verify_active_delays:
+        import ipaddress
+        try:
+            require_ns = not ipaddress.ip_address(str(dns_server_ip)).is_loopback
+        except ValueError:
+            require_ns = True
         cfg = load_dns_config(path=target_config)
         exp_a = cfg.get("rules", {}).get("A", {}).get("delay_ms", 0)
         exp_aaaa = cfg.get("rules", {}).get("AAAA", {}).get("delay_ms", 0)
@@ -729,7 +802,8 @@ def reload_dns_server(
             server_ip=dns_server_ip,
             server_port=dns_port,
             tolerance_ms=tolerance_ms,
-            netns=netns
+            netns=netns,
+            require_netns=require_ns,
         )
         measured_delays["A_ms"] = del_a
 
@@ -741,7 +815,8 @@ def reload_dns_server(
             server_ip=dns_server_ip,
             server_port=dns_port,
             tolerance_ms=tolerance_ms,
-            netns=netns
+            netns=netns,
+            require_netns=require_ns,
         )
         measured_delays["AAAA_ms"] = del_aaaa
         log_ok(f"Active DNS query delays verified: A={del_a:.1f}ms (exp {exp_a}ms), AAAA={del_aaaa:.1f}ms (exp {exp_aaaa}ms).")
@@ -822,7 +897,7 @@ def apply_dns_delays(
         modified_config["rules"]["AAAA"]["delay_ms"] = aaaa_delay_ms
 
         save_dns_config_atomically(modified_config, path=cfg_path, dry_run=dry_run)
-        reload_dns_server(dry_run=dry_run)
+        reload_dns_server(dry_run=dry_run, config_file=cfg_path, netns=CLIENT_NETNS)
         log_ok(f"DNS delays applied: A={a_delay_ms}ms, AAAA={aaaa_delay_ms}ms")
 
 
@@ -865,15 +940,26 @@ def restore_dns_baseline(
                 with open(bak_a4_path, "r", encoding="utf-8") as f:
                     bak_config = json.load(f)
                 validate_dns_dict(bak_config)
+                if (
+                    bak_config.get("rules", {}).get("A", {}).get("delay_ms") != 0
+                    or bak_config.get("rules", {}).get("AAAA", {}).get("delay_ms") != 0
+                ):
+                    raise ImpairmentError(
+                        f"Refusing to retire {bak_a4_path.name}: backup delays are non-zero"
+                    )
                 save_dns_config_atomically(bak_config, path=cfg_path, dry_run=False)
-                reload_dns_server(dry_run=False)
+                reload_dns_server(dry_run=False, config_file=cfg_path, netns=CLIENT_NETNS)
                 bak_a4_path.unlink(missing_ok=True)
                 log_ok(f"Restored DNS baseline from {bak_a4_path.name}.")
                 return
             except DNSReloadError:
                 raise
+            except ImpairmentError:
+                raise
             except Exception as e:
-                log_warn(f"Failed to restore from {bak_a4_path.name}: {e}. Falling back to clean reset.")
+                raise ImpairmentError(
+                    f"Failed to restore DNS baseline from {bak_a4_path.name} (backup retained): {e}"
+                ) from e
 
         if cfg_path.exists():
             try:
@@ -882,8 +968,8 @@ def restore_dns_baseline(
                     cfg["rules"]["A"]["delay_ms"] = 0
                     cfg["rules"]["AAAA"]["delay_ms"] = 0
                     save_dns_config_atomically(cfg, path=cfg_path, dry_run=False)
-                    reload_dns_server(dry_run=False)
-                    log_ok("Restored DNS baseline rules: A=0ms, AAAA=0ms.")
+                reload_dns_server(dry_run=False, config_file=cfg_path, netns=CLIENT_NETNS)
+                log_ok("Restored DNS baseline rules: A=0ms, AAAA=0ms.")
             except DNSReloadError:
                 raise
             except Exception as e:
@@ -891,7 +977,6 @@ def restore_dns_baseline(
                 raise ImpairmentError(f"Failed to reset DNS config: {e}")
         else:
             raise ImpairmentError(f"DNS configuration file {cfg_path} not found")
-        bak_a4_path.unlink(missing_ok=True)
 
 
 # ==============================================================================

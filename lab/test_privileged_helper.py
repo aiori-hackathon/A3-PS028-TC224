@@ -7221,5 +7221,270 @@ class TestScenarioProbePrivilegeDelegation(unittest.TestCase):
             self.assertEqual(deploy_text.count(f"privileged_helper.py {action}"), 2)
 
 
+class TestS5StructuredTransportAndRootWriteBoundary(unittest.TestCase):
+    """Regression coverage for R6 (root DATA_FILE prohibition) and R7 (S5 per-socket transport)."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="ps028_s5_transport_"))
+        self.lock_file = self.temp_dir / "lab.lock"
+        provision_fixture_lock(self, self.lock_file)
+        allowed = dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS)
+        allowed[priv_helper.FileOperationType.LOCK_FILE] = [self.temp_dir]
+        self.enterContext(patch.dict(priv_helper.PRIVILEGED_OPERATION_ALLOWED_ROOTS, allowed))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @staticmethod
+    def _make_record(pid: int, outcome: str = "CONNECTED", target_ip: str = "2001:db8:2::10", port: int = 80):
+        return {
+            "probe_id": pid,
+            "timestamp": 1700000000.0 + pid * 0.01,
+            "start_time": 1700000000.0 + pid * 0.01,
+            "end_time": 1700000000.0 + pid * 0.01 + 0.005,
+            "duration_ms": 5.0,
+            "target_ip": target_ip,
+            "target_port": port,
+            "local_endpoint": {"ip": "2001:db8:1::2", "port": 40000 + pid},
+            "connect_outcome": outcome,
+            "outcome": outcome,
+            "errno": 0 if outcome == "CONNECTED" else 110,
+            "error_message": None if outcome == "CONNECTED" else "timed out",
+        }
+
+    @staticmethod
+    def _make_summary(records, probe_count: int = 2):
+        return {
+            "status": "OK",
+            "action": "measure-s5",
+            "probe_count": probe_count,
+            "probes_sent": probe_count,
+            "connected": sum(1 for r in records if r["connect_outcome"] == "CONNECTED"),
+            "timed_out": sum(1 for r in records if r["connect_outcome"] == "TIMEOUT"),
+            "refused": sum(1 for r in records if r["connect_outcome"] == "REFUSED"),
+            "error": sum(1 for r in records if r["connect_outcome"] == "ERROR"),
+            "duration_total_ms": 25.0,
+            "output_jsonl": None,
+        }
+
+    def test_production_root_rejects_output_jsonl_data_file(self):
+        out_path = self.temp_dir / "s5_probes.jsonl"
+        with patch("os.geteuid", return_value=0):
+            with self.assertRaises(priv_helper.PrivilegedHelperError) as ctx:
+                priv_helper.measure_s5_privileged(
+                    target_ip="2001:db8:2::10",
+                    port=80,
+                    probe_count=2,
+                    output_jsonl=out_path,
+                    lock_file=self.lock_file,
+                    is_test_fixture=False,
+                )
+        self.assertIn("data_file", str(ctx.exception).lower())
+
+    @staticmethod
+    def _mock_popen(returncode: int, stdout: str, stderr: str = ""):
+        p = MagicMock()
+        p.pid = 99999
+        p.returncode = returncode
+        p.communicate.return_value = (stdout, stderr)
+        p.poll.return_value = returncode
+        return p
+
+    def test_coordinator_transports_all_sorted_records_and_summary(self):
+        r1 = self._make_record(1, "TIMEOUT")
+        r0 = self._make_record(0, "CONNECTED")
+        summary = self._make_summary([r0, r1], probe_count=2)
+        stdout = "\n".join([json.dumps(r1), json.dumps(r0), json.dumps(summary)]) + "\n"
+
+        with patch("subprocess.Popen", return_value=self._mock_popen(0, stdout)) as mock_popen:
+            res = priv_helper.measure_s5_privileged(
+                target_ip="2001:db8:2::10",
+                port=80,
+                probe_count=2,
+                timeout=0.4,
+                concurrency=2,
+                netns="ps028-cl",
+                lock_file=self.lock_file,
+                is_test_fixture=True,
+            )
+        self.assertTrue(mock_popen.call_args.kwargs.get("start_new_session"))
+        self.assertTrue(mock_popen.call_args.kwargs.get("close_fds"))
+        self.assertEqual(res["status"], "OK")
+        self.assertEqual(res["connected"], 1)
+        self.assertEqual(res["timed_out"], 1)
+        self.assertEqual([r["probe_id"] for r in res["records"]], [0, 1])
+        self.assertEqual(res["records"][0]["local_endpoint"]["port"], 40000)
+
+    def test_coordinator_rejects_corrupt_duplicate_missing_and_mismatched_streams(self):
+        r0 = self._make_record(0, "CONNECTED")
+        r1 = self._make_record(1, "TIMEOUT")
+        summary = self._make_summary([r0, r1], probe_count=2)
+
+        bad_outputs = [
+            # Raw non-JSON text (no raw_output fallback)
+            "plain text output without summary\n",
+            # Missing record
+            "\n".join([json.dumps(r0), json.dumps(self._make_summary([r0], probe_count=2))]),
+            # Duplicate probe_id
+            "\n".join([json.dumps(r0), json.dumps(r0), json.dumps(summary)]),
+            # Missing terminal summary
+            "\n".join([json.dumps(r0), json.dumps(r1)]),
+            # Multiple summaries
+            "\n".join([json.dumps(r0), json.dumps(summary), json.dumps(r1), json.dumps(summary)]),
+            # Outcome count mismatch
+            "\n".join([json.dumps(r0), json.dumps(r1), json.dumps({**summary, "connected": 2, "timed_out": 0})]),
+            # Endpoint mismatch
+            "\n".join([json.dumps({**r0, "target_ip": "10.0.2.10"}), json.dumps(r1), json.dumps(summary)]),
+            # Invalid timing (negative / NaN)
+            "\n".join([json.dumps({**r0, "duration_ms": -1.0}), json.dumps(r1), json.dumps(summary)]),
+            "\n".join([json.dumps({**r0, "duration_ms": float("nan")}).replace("NaN", "NaN"), json.dumps(r1), json.dumps(summary)]),
+        ]
+        for bad in bad_outputs:
+            with self.subTest(bad=bad[:60]), \
+                 patch("subprocess.Popen", return_value=self._mock_popen(0, bad)):
+                with self.assertRaises(priv_helper.PrivilegedHelperError):
+                    priv_helper.measure_s5_privileged(
+                        target_ip="2001:db8:2::10",
+                        port=80,
+                        probe_count=2,
+                        lock_file=self.lock_file,
+                        is_test_fixture=True,
+                    )
+
+        # Non-zero worker exit is never converted to success
+        with patch("subprocess.Popen", return_value=self._mock_popen(1, "", "worker error")):
+            with self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.measure_s5_privileged(
+                    target_ip="2001:db8:2::10",
+                    port=80,
+                    probe_count=2,
+                    lock_file=self.lock_file,
+                    is_test_fixture=True,
+                )
+
+    def test_v4_unified_s5_deadlines_and_validation(self):
+        d_def = priv_helper.compute_s5_deadlines(50, 10, 0.4)
+        self.assertEqual(d_def["expected_probe_duration_s"], 2.0)
+        self.assertEqual(d_def["coordinator_subprocess_timeout_s"], 17.0)
+        self.assertGreater(d_def["outer_helper_timeout_s"], d_def["coordinator_subprocess_timeout_s"] + d_def["termination_reap_allowance_s"])
+
+        d_min = priv_helper.compute_s5_deadlines(1, 1, 0.05)
+        self.assertAlmostEqual(d_min["coordinator_subprocess_timeout_s"], 15.05, places=4)
+        self.assertGreater(d_min["outer_helper_timeout_s"], 20.05)
+
+        d_max = priv_helper.compute_s5_deadlines(500, 1, 10.0)
+        self.assertEqual(d_max["coordinator_subprocess_timeout_s"], 5015.0)
+        self.assertGreater(d_max["outer_helper_timeout_s"], 5020.0)
+
+        for args in (
+            (50, 10, float("nan")),
+            (50, 10, float("inf")),
+            (50, 10, 0.0),
+            (50, 10, True),
+            (0, 10, 0.4),
+            (50, 0, 0.4),
+        ):
+            with self.subTest(args=args), self.assertRaises(priv_helper.PrivilegedHelperError):
+                priv_helper.compute_s5_deadlines(*args)
+
+    def test_v4_real_subprocess_process_group_termination_and_reap(self):
+        """Real isolated subprocess lifecycle test: verify process-group termination and reaping on timeout."""
+        # Spawn a parent shell with a sleeping descendant in a new session
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); time.sleep(30)"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            close_fds=True,
+            start_new_session=True,
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            proc.communicate(timeout=0.1)
+        reaped, reason = priv_helper._terminate_and_reap_process_group(proc, grace_s=1.0)
+        self.assertTrue(reaped, f"Expected process group reaped, got {reason}")
+        self.assertIsNotNone(proc.poll())
+
+    def test_v4c_abrupt_lock_owner_sigkill_preserves_kernel_exclusion_until_worker_exits(self):
+        """
+        Real subprocess + kernel flock(2) test:
+        Even if the lock-owning harness is abruptly SIGKILLed (releasing lab.lock),
+        the surviving worker's inherited s5_worker.lock blocks competing lab operations
+        until the surviving worker terminates.
+        """
+        import signal as _sig
+        harness_script = """
+import os, subprocess, sys, time
+from pathlib import Path
+import lab.concurrency as c
+import lab.privileged_helper as ph
+
+lf = Path(sys.argv[1])
+with c.acquire_lab_lock(lock_path=lf):
+    wfd = ph._acquire_s5_worker_exclusion_lock(lf, is_test_fixture=True)
+    worker = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        pass_fds=[wfd],
+        start_new_session=True,
+    )
+    os.close(wfd)
+    print(worker.pid, flush=True)
+    time.sleep(5)
+"""
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{priv_helper.REPO_ROOT}:{priv_helper.REPO_ROOT / 'lab'}"
+        harness = subprocess.Popen(
+            [sys.executable, "-c", harness_script, str(self.lock_file)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        worker_pid = None
+        try:
+            worker_pid_str = harness.stdout.readline().strip()
+            if not worker_pid_str.isdigit():
+                harness.kill()
+                harness.wait(timeout=2.0)
+                self.fail(f"Unexpected harness output: {worker_pid_str!r}, stderr={harness.stderr.read()!r}")
+            worker_pid = int(worker_pid_str)
+
+            # Abruptly SIGKILL the lock-owning harness (releases lab.lock immediately)
+            os.kill(harness.pid, _sig.SIGKILL)
+            harness.wait(timeout=3.0)
+
+            # Competing lab operation must be blocked by surviving worker's s5_worker.lock
+            with self.assertRaises(concurrency.LabLockError) as ctx:
+                with concurrency.acquire_lab_lock(timeout=0.1, lock_path=self.lock_file):
+                    pass
+            self.assertIn("Active S5 measurement worker", str(ctx.exception))
+
+            # Terminate surviving worker and wait for kernel FD cleanup
+            os.kill(worker_pid, _sig.SIGKILL)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(worker_pid, 0)
+                    time.sleep(0.02)
+                except ProcessLookupError:
+                    break
+
+            # Once worker terminates, competing lab operation succeeds
+            with concurrency.acquire_lab_lock(timeout=1.0, lock_path=self.lock_file):
+                self.assertTrue(concurrency.is_lock_held_by_current_thread(self.lock_file))
+        finally:
+            if harness.poll() is None:
+                harness.kill()
+                harness.wait(timeout=2.0)
+            if worker_pid is not None:
+                try:
+                    os.kill(worker_pid, _sig.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()

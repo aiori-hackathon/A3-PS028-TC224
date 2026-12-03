@@ -888,6 +888,16 @@ if sf_file and os.path.abspath(sf_file) == os.path.abspath(lp) and sf_dev.isdigi
         echo "[ERROR] External lab lock ${ext_lock_p} is actively held by a running process. Refusing deployment." >&2
         exit 1
     fi
+    local s5_wlock="${RUNTIME_DIRS[0]}/s5_worker.lock"
+    if [[ -e "${s5_wlock}" && ! -L "${s5_wlock}" ]]; then
+        exec 204<"${s5_wlock}"
+        if ! flock -n 204; then
+            exec 204<&-
+            echo "[ERROR] Active S5 measurement worker holds exclusion lock ${s5_wlock}. Refusing deployment." >&2
+            exit 1
+        fi
+        exec 204<&-
+    fi
     EXTERNAL_LOCK_HELD=1
     echo "[INFO] Acquired exclusive hold on external lab lock (FD 202) prior to recovery/deployment."
 }
