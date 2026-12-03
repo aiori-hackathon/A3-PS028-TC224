@@ -32,7 +32,7 @@ import platform
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -45,6 +45,7 @@ from lab.analyze import (
     EventSource,
     ExecutionStatus,
     SUPPORTED_SCHEMA_VERSIONS,
+    load_trial_from_json,
     load_trials_from_directory,
     assess_rfc8305_conformance,
     generate_rfc8305_csv,
@@ -54,6 +55,52 @@ from lab.run_trial import dissect_pcap
 DEFAULT_CAMPAIGN_DIR = REPO_ROOT / "lab" / "campaigns" / "ps028-a10-live-20261030-01"
 DEFAULT_REDERIVED_DIR = REPO_ROOT / "lab" / "derived" / "phase-c" / "rederived_results"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "lab" / "derived" / "phase-c"
+
+HISTORICAL_CAMPAIGN_ID = "ps028-a10-live-20261030-01"
+HISTORICAL_MANIFEST_SHA256 = "80a1a5c5c57e5e0ff0e44626f02511f4f5f58f12ba62750be8dda14bac0483a6"
+HISTORICAL_ATTEMPTS_COUNT = 282
+HISTORICAL_CONNECTION_FLOWS_COUNT = 765
+HISTORICAL_S5_FLOWS_COUNT = 95
+
+
+def _authenticate_historical_campaign(
+    campaign_dir: Path,
+    manifest: Dict[str, Any],
+    manifest_path: Path,
+) -> Tuple[bool, bool]:
+    """
+    Authenticates historical dataset identity separately from canonical rederived-data eligibility.
+    Returns (is_historical_campaign, can_use_canonical_rederived).
+    Rejects contradictory campaign_dir / manifest_path / campaign_id combinations.
+    """
+    resolved_camp = campaign_dir.resolve()
+    resolved_manifest = manifest_path.resolve()
+    default_camp = DEFAULT_CAMPAIGN_DIR.resolve()
+    default_manifest = (DEFAULT_CAMPAIGN_DIR / "campaign_manifest.json").resolve()
+
+    manifest_cid = manifest.get("campaign_id")
+    if manifest_cid == HISTORICAL_CAMPAIGN_ID:
+        if manifest.get("schema_version") != "1.0.0" or len(manifest.get("matrix_slots", [])) != 280:
+            raise ValueError(
+                f"Historical campaign_id {HISTORICAL_CAMPAIGN_ID!r} has invalid schema or slot count"
+            )
+        actual_manifest_sha = compute_sha256(manifest_path)
+        if actual_manifest_sha != HISTORICAL_MANIFEST_SHA256:
+            raise ValueError(
+                f"Historical campaign_id {HISTORICAL_CAMPAIGN_ID!r} supplied with non-authentic manifest "
+                f"(sha256={actual_manifest_sha}, expected={HISTORICAL_MANIFEST_SHA256})"
+            )
+        can_use_canonical_rederived = (
+            resolved_camp == default_camp and resolved_manifest == default_manifest
+        )
+        return True, can_use_canonical_rederived
+
+    if resolved_camp == default_camp or resolved_manifest == default_manifest:
+        raise ValueError(
+            f"Contradictory historical path and non-historical campaign_id {manifest_cid!r}"
+        )
+
+    return False, False
 
 ATTEMPTS_CSV_HEADER = [
     "attempt_id",
@@ -398,10 +445,6 @@ def export_attempts_ledger(
     Reconciles campaign manifest, rederived results, and failed attempt records
     into deterministic attempts.csv and attempts.csv.provenance.json (282 rows).
     """
-    is_historical = (campaign_dir.resolve() == DEFAULT_CAMPAIGN_DIR.resolve())
-    if rederived_dir is None and is_historical:
-        rederived_dir = DEFAULT_REDERIVED_DIR
-
     if manifest_path is None:
         manifest_path = campaign_dir / "campaign_manifest.json"
 
@@ -410,6 +453,12 @@ def export_attempts_ledger(
 
     with open(manifest_path, "r", encoding="utf-8") as f:
         manifest = json.load(f)
+
+    is_historical, can_use_canonical_rederived = _authenticate_historical_campaign(
+        campaign_dir, manifest, manifest_path
+    )
+    if rederived_dir is None and can_use_canonical_rederived:
+        rederived_dir = DEFAULT_REDERIVED_DIR
 
     # Fail-closed schema check
     schema_ver = manifest.get("schema_version")
@@ -577,8 +626,8 @@ def export_attempts_ledger(
             })
 
     # Fail-closed assertion: exactly 282 attempts for historical campaign
-    if is_historical and len(rows) != 282:
-        raise ValueError(f"Reconciliation error: expected exactly 282 attempts, got {len(rows)}")
+    if is_historical and len(rows) != HISTORICAL_ATTEMPTS_COUNT:
+        raise ValueError(f"Reconciliation error: expected exactly {HISTORICAL_ATTEMPTS_COUNT} attempts, got {len(rows)}")
     elif not is_historical and len(rows) < len(slots):
         raise ValueError(f"Reconciliation error: expected at least {len(slots)} attempts, got {len(rows)}")
 
@@ -600,23 +649,280 @@ def get_or_dissect_pcap(
     trial_dir: Path,
     trial_id: str,
     hostname: str,
-    dissections_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    dissections_cache: Optional[Dict[Any, Dict[str, Any]]] = None,
+    pcap_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Retrieves cached PCAP dissection or performs dissection using lab.run_trial."""
-    if dissections_cache is not None and trial_id in dissections_cache:
-        return dissections_cache[trial_id]
-
+    """
+    Retrieves cached PCAP dissection bound to (trial_id, pcap_sha256, hostname)
+    or performs dissection using lab.run_trial. Rejects/ignores stale cache entries.
+    """
     pcap_path = trial_dir / "capture.pcap"
     if not pcap_path.is_file():
         raise FileNotFoundError(f"capture.pcap not found for trial {trial_id} at {pcap_path}")
 
-    pcap_sha = compute_sha256(pcap_path)
-    dissection = dissect_pcap(pcap_path, target_hostname=hostname, pcap_sha256=pcap_sha)
+    actual_sha = compute_sha256(pcap_path)
+    if pcap_sha256 is not None and str(pcap_sha256).lower() != actual_sha.lower():
+        raise ValueError(
+            f"Trial {trial_id}: capture.pcap SHA-256 mismatch during dissection "
+            f"(expected={pcap_sha256}, actual={actual_sha})"
+        )
+
+    cache_key = (trial_id, actual_sha, hostname)
+    if dissections_cache is not None and cache_key in dissections_cache:
+        cached = dissections_cache[cache_key]
+        if isinstance(cached, dict):
+            cached_sha = cached.get("pcap_sha256")
+            cached_host = cached.get("target_hostname")
+            if (cached_sha is None or str(cached_sha).lower() == actual_sha.lower()) and (
+                cached_host is None or cached_host == hostname
+            ):
+                return cached
+
+    dissection = dissect_pcap(pcap_path, target_hostname=hostname, pcap_sha256=actual_sha)
 
     if dissections_cache is not None:
-        dissections_cache[trial_id] = dissection
+        dissections_cache[cache_key] = dissection
 
     return dissection
+
+
+def _verify_trial_result_and_capture(
+    tdir: Path,
+    trial_id: str,
+    slot: Dict[str, Any],
+    att: Dict[str, Any],
+) -> str:
+    """
+    Strictly verifies required result.json and capture.pcap evidence for an eligible
+    COMPLETED/VALID_LIVE trial across schema 1.0.0 and 1.1.0. Returns verified pcap_sha256.
+    """
+    rjson_path = tdir / "result.json"
+    if not rjson_path.is_file():
+        raise FileNotFoundError(
+            f"Missing required result.json for VALID_LIVE trial {trial_id} at {rjson_path}"
+        )
+
+    pcap_path = tdir / "capture.pcap"
+    if not pcap_path.is_file():
+        raise FileNotFoundError(
+            f"Missing required capture.pcap for VALID_LIVE trial {trial_id} at {pcap_path}"
+        )
+    actual_size = pcap_path.stat().st_size
+    if actual_size <= 0:
+        raise ValueError(
+            f"Empty capture.pcap for VALID_LIVE trial {trial_id} at {pcap_path}"
+        )
+
+    with open(rjson_path, "r", encoding="utf-8") as rf:
+        rdata = json.load(rf)
+    if not isinstance(rdata, dict):
+        raise ValueError(f"Trial {trial_id}: result.json must be a JSON object")
+
+    schema_ver = rdata.get("schema_version")
+    if schema_ver not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"Trial {trial_id}: unsupported result schema_version {schema_ver!r}")
+
+    # Reconcile trial, scenario, browser, execution_mode, simulation, and validity
+    if rdata.get("trial_id") != trial_id:
+        raise ValueError(
+            f"Trial {trial_id}: result.json trial_id mismatch ({rdata.get('trial_id')!r})"
+        )
+    if rdata.get("scenario_id") != slot.get("scenario_id"):
+        raise ValueError(
+            f"Trial {trial_id}: result.json scenario_id mismatch "
+            f"(result={rdata.get('scenario_id')!r}, slot={slot.get('scenario_id')!r})"
+        )
+
+    raw_browser = rdata.get("browser")
+    res_browser = raw_browser.get("name") if isinstance(raw_browser, dict) else raw_browser
+    if res_browser != slot.get("browser"):
+        raise ValueError(
+            f"Trial {trial_id}: result.json browser mismatch "
+            f"(result={res_browser!r}, slot={slot.get('browser')!r})"
+        )
+    if "browser_name" in rdata and rdata.get("browser_name") != slot.get("browser"):
+        raise ValueError(
+            f"Trial {trial_id}: result.json browser_name mismatch "
+            f"(result={rdata.get('browser_name')!r}, slot={slot.get('browser')!r})"
+        )
+
+    if att.get("execution_mode") != "LIVE" or rdata.get("execution_mode") != "LIVE":
+        raise ValueError(
+            f"Trial {trial_id}: invalid execution_mode "
+            f"(manifest={att.get('execution_mode')!r}, result={rdata.get('execution_mode')!r})"
+        )
+    if att.get("is_simulation") is not False or rdata.get("is_simulation") is not False:
+        raise ValueError(
+            f"Trial {trial_id}: simulation flag must be False "
+            f"(manifest={att.get('is_simulation')!r}, result={rdata.get('is_simulation')!r})"
+        )
+    if schema_ver == "1.1.0" or "validity_category" in rdata:
+        if rdata.get("validity_category") != "VALID_LIVE":
+            raise ValueError(
+                f"Trial {trial_id}: result.json validity_category {rdata.get('validity_category')!r} != 'VALID_LIVE'"
+            )
+
+    # Mandatory capture_metadata verification
+    cap_meta = rdata.get("capture_metadata")
+    if not isinstance(cap_meta, dict):
+        raise ValueError(f"Trial {trial_id}: missing mandatory capture_metadata in result.json")
+
+    recorded_sha = cap_meta.get("pcap_sha256")
+    if not recorded_sha or not re.fullmatch(r"[0-9a-fA-F]{64}", str(recorded_sha)):
+        raise ValueError(
+            f"Trial {trial_id}: missing or invalid capture_metadata.pcap_sha256 in result.json"
+        )
+    if cap_meta.get("pcap_valid") is not True:
+        raise ValueError(
+            f"Trial {trial_id}: capture_metadata.pcap_valid must be True (got {cap_meta.get('pcap_valid')!r})"
+        )
+    if cap_meta.get("capture_loss") is not False:
+        raise ValueError(
+            f"Trial {trial_id}: capture_metadata.capture_loss must be False (got {cap_meta.get('capture_loss')!r})"
+        )
+    rec_size = cap_meta.get("pcap_size_bytes")
+    if not isinstance(rec_size, int) or isinstance(rec_size, bool) or rec_size != actual_size:
+        raise ValueError(
+            f"Trial {trial_id}: capture_metadata.pcap_size_bytes mismatch "
+            f"(recorded={rec_size!r}, actual={actual_size})"
+        )
+    if "packet_count" in cap_meta:
+        pkt_cnt = cap_meta.get("packet_count")
+        if not isinstance(pkt_cnt, int) or isinstance(pkt_cnt, bool) or pkt_cnt <= 0:
+            raise ValueError(
+                f"Trial {trial_id}: capture_metadata.packet_count must be positive integer (got {pkt_cnt!r})"
+            )
+
+    pcap_sha = compute_sha256(pcap_path)
+    if str(recorded_sha).lower() != pcap_sha.lower():
+        raise ValueError(
+            f"Trial {trial_id}: capture.pcap SHA-256 mismatch "
+            f"(recorded={recorded_sha}, actual={pcap_sha})"
+        )
+
+    # Reconcile manifest capture_metadata when present
+    att_cap_meta = att.get("capture_metadata")
+    if att_cap_meta is not None:
+        if not isinstance(att_cap_meta, dict):
+            raise ValueError(f"Trial {trial_id}: manifest capture_metadata must be an object")
+        att_sha = att_cap_meta.get("pcap_sha256")
+        if not att_sha or str(att_sha).lower() != pcap_sha.lower():
+            raise ValueError(
+                f"Trial {trial_id}: manifest/result capture_metadata.pcap_sha256 disagreement "
+                f"(manifest={att_sha!r}, actual={pcap_sha})"
+            )
+        if att_cap_meta.get("pcap_valid") is not True:
+            raise ValueError(
+                f"Trial {trial_id}: manifest capture_metadata.pcap_valid must be True"
+            )
+        if att_cap_meta.get("capture_loss") is not False:
+            raise ValueError(
+                f"Trial {trial_id}: manifest capture_metadata.capture_loss must be False"
+            )
+        att_size = att_cap_meta.get("pcap_size_bytes")
+        if not isinstance(att_size, int) or isinstance(att_size, bool) or att_size != actual_size:
+            raise ValueError(
+                f"Trial {trial_id}: manifest capture_metadata.pcap_size_bytes mismatch "
+                f"(manifest={att_size!r}, actual={actual_size})"
+            )
+
+    return pcap_sha
+
+
+def _verify_and_dissect_trial_capture(
+    tdir: Path,
+    trial_id: str,
+    slot: Dict[str, Any],
+    att: Dict[str, Any],
+    dissections_cache: Optional[Dict[Any, Dict[str, Any]]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Verifies required result.json + capture.pcap evidence, dissects streams with
+    evidence-bound caching, and rejects empty or failed TCP stream inventories.
+    """
+    pcap_sha = _verify_trial_result_and_capture(tdir, trial_id, slot, att)
+    hostname = f"{trial_id}.he.test"
+    dissection = get_or_dissect_pcap(
+        tdir, trial_id, hostname, dissections_cache, pcap_sha256=pcap_sha
+    )
+    if not isinstance(dissection, dict) or dissection.get("error"):
+        raise ValueError(
+            f"Trial {trial_id}: PCAP dissection failed ({dissection.get('error') if isinstance(dissection, dict) else 'invalid result'})"
+        )
+    streams = dissection.get("tcp_streams")
+    if not isinstance(streams, dict) or len(streams) == 0:
+        raise ValueError(
+            f"Trial {trial_id}: VALID_LIVE HTTP trial produced empty or invalid tcp_streams inventory"
+        )
+    return pcap_sha, dissection
+
+
+def _reconcile_exported_stream_rows(
+    rows: List[Dict[str, Any]],
+    expected_streams_by_trial: Dict[str, Set[str]],
+    expected_pcap_sha_by_trial: Dict[str, str],
+    ledger_label: str,
+) -> None:
+    """
+    Fail-closed reconciliation of exported stream rows against dissected per-trial
+    stream inventories. Rejects duplicates, omitted streams, unexpected/cross-trial
+    rows, and capture provenance mismatches.
+    """
+    seen_identities: Set[Tuple[str, str]] = set()
+    actual_streams_by_trial: Dict[str, Set[str]] = {}
+
+    for idx, row in enumerate(rows):
+        tid = row.get("trial_id")
+        sid = row.get("tcp_stream")
+        row_sha = row.get("pcap_sha256", "")
+
+        if not tid or tid not in expected_streams_by_trial:
+            raise ValueError(
+                f"{ledger_label} accounting mismatch at row {idx}: "
+                f"unexpected or cross-trial trial_id {tid!r}"
+            )
+        if sid is None or str(sid) == "":
+            raise ValueError(
+                f"{ledger_label} accounting mismatch for trial {tid}: missing tcp_stream"
+            )
+        sid_str = str(sid)
+        identity = (tid, sid_str)
+        if identity in seen_identities:
+            raise ValueError(
+                f"{ledger_label} accounting mismatch: duplicate stream identity {identity}"
+            )
+        seen_identities.add(identity)
+
+        exp_sha = expected_pcap_sha_by_trial[tid]
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", str(row_sha)) or str(row_sha).lower() != exp_sha.lower():
+            raise ValueError(
+                f"{ledger_label} provenance mismatch for {identity}: "
+                f"expected pcap_sha256={exp_sha}, got {row_sha!r}"
+            )
+
+        actual_streams_by_trial.setdefault(tid, set()).add(sid_str)
+
+    expected_total = 0
+    for tid, exp_sids in expected_streams_by_trial.items():
+        actual_sids = actual_streams_by_trial.get(tid, set())
+        missing_sids = exp_sids - actual_sids
+        if missing_sids:
+            raise ValueError(
+                f"{ledger_label} accounting mismatch for trial {tid}: "
+                f"omitted stream(s) {sorted(missing_sids)}"
+            )
+        unexpected_sids = actual_sids - exp_sids
+        if unexpected_sids:
+            raise ValueError(
+                f"{ledger_label} accounting mismatch for trial {tid}: "
+                f"unexpected stream(s) {sorted(unexpected_sids)}"
+            )
+        expected_total += len(exp_sids)
+
+    if len(rows) != expected_total:
+        raise ValueError(
+            f"{ledger_label} accounting mismatch: expected {expected_total} streams, got {len(rows)}"
+        )
 
 
 # ==============================================================================
@@ -642,10 +948,13 @@ def export_connection_attempts(
     if manifest.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError(f"Unsupported manifest schema_version: {manifest.get('schema_version')}")
 
+    is_historical, _ = _authenticate_historical_campaign(campaign_dir, manifest, manifest_path)
     slots = manifest.get("matrix_slots", [])
     trials_dir = campaign_dir / "trials"
 
     rows: List[Dict[str, Any]] = []
+    expected_streams_by_trial: Dict[str, Set[str]] = {}
+    expected_pcap_sha_by_trial: Dict[str, str] = {}
 
     for slot in slots:
         for att in slot.get("attempts", []):
@@ -653,16 +962,19 @@ def export_connection_attempts(
                 continue
 
             trial_id = att["trial_id"]
-            tdir = trials_dir / trial_id
-            pcap_path = tdir / "capture.pcap"
-            if not pcap_path.is_file():
-                continue
+            if trial_id in expected_streams_by_trial:
+                raise ValueError(
+                    f"Duplicate COMPLETED/VALID_LIVE trial_id in manifest: {trial_id}"
+                )
 
-            pcap_sha = compute_sha256(pcap_path)
-            hostname = f"{trial_id}.he.test"
-            dissection = get_or_dissect_pcap(tdir, trial_id, hostname, dissections_cache)
+            tdir = trials_dir / trial_id
+            pcap_sha, dissection = _verify_and_dissect_trial_capture(
+                tdir, trial_id, slot, att, dissections_cache
+            )
 
             streams = dissection.get("tcp_streams", {})
+            expected_streams_by_trial[trial_id] = {str(sid) for sid in streams.keys()}
+            expected_pcap_sha_by_trial[trial_id] = pcap_sha
 
             # Find minimum SYN timestamp in trial
             syn_times = [
@@ -738,9 +1050,19 @@ def export_connection_attempts(
     # Deterministic sort: trial_id, syn_time, tcp_stream
     rows.sort(key=lambda r: (r["trial_id"], float(r["syn_time"]) if r["syn_time"] else 0.0, int(r["tcp_stream"])))
 
-    # Assert row invariant for authentic campaign
-    if len(slots) == 280 and len(rows) != 765:
-        raise ValueError(f"Connection attempts accounting mismatch: expected 765 flows, got {len(rows)}")
+    # Fail-closed reconciliation against dissected per-trial stream inventories
+    _reconcile_exported_stream_rows(
+        rows,
+        expected_streams_by_trial,
+        expected_pcap_sha_by_trial,
+        "Connection attempts",
+    )
+
+    # Historical regression invariant (only for authenticated historical baseline)
+    if is_historical and len(rows) != HISTORICAL_CONNECTION_FLOWS_COUNT:
+        raise ValueError(
+            f"Connection attempts accounting mismatch: expected {HISTORICAL_CONNECTION_FLOWS_COUNT} flows, got {len(rows)}"
+        )
 
     csv_path = output_dir / "connection_attempts.csv"
     write_deterministic_csv(csv_path, CONNECTION_ATTEMPTS_CSV_HEADER, rows)
@@ -772,10 +1094,13 @@ def export_s5_flow_dissection(
     if manifest.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError(f"Unsupported manifest schema_version: {manifest.get('schema_version')}")
 
+    is_historical, _ = _authenticate_historical_campaign(campaign_dir, manifest, manifest_path)
     slots = manifest.get("matrix_slots", [])
     trials_dir = campaign_dir / "trials"
 
     rows: List[Dict[str, Any]] = []
+    expected_s5_streams_by_trial: Dict[str, Set[str]] = {}
+    expected_s5_pcap_sha_by_trial: Dict[str, str] = {}
 
     for slot in slots:
         if slot.get("scenario_id") != "S5":
@@ -789,16 +1114,19 @@ def export_s5_flow_dissection(
                 continue
 
             trial_id = att["trial_id"]
-            tdir = trials_dir / trial_id
-            pcap_path = tdir / "capture.pcap"
-            if not pcap_path.is_file():
-                continue
+            if trial_id in expected_s5_streams_by_trial:
+                raise ValueError(
+                    f"Duplicate COMPLETED/VALID_LIVE S5 trial_id in manifest: {trial_id}"
+                )
 
-            pcap_sha = compute_sha256(pcap_path)
-            hostname = f"{trial_id}.he.test"
-            dissection = get_or_dissect_pcap(tdir, trial_id, hostname, dissections_cache)
+            tdir = trials_dir / trial_id
+            pcap_sha, dissection = _verify_and_dissect_trial_capture(
+                tdir, trial_id, slot, att, dissections_cache
+            )
 
             streams = dissection.get("tcp_streams", {})
+            expected_s5_streams_by_trial[trial_id] = {str(sid) for sid in streams.keys()}
+            expected_s5_pcap_sha_by_trial[trial_id] = pcap_sha
 
             syn_times = [
                 s["syn_time"] for s in streams.values()
@@ -885,9 +1213,19 @@ def export_s5_flow_dissection(
     # Deterministic sort: trial_id, tcp_stream
     rows.sort(key=lambda r: (r["trial_id"], int(r["tcp_stream"])))
 
-    # Assert S5 row invariant for authentic campaign
-    if len(slots) == 280 and len(rows) != 95:
-        raise ValueError(f"S5 flow dissection mismatch: expected exactly 95 flows, got {len(rows)}")
+    # Fail-closed reconciliation against dissected S5 per-trial stream inventories
+    _reconcile_exported_stream_rows(
+        rows,
+        expected_s5_streams_by_trial,
+        expected_s5_pcap_sha_by_trial,
+        "S5 flow dissection",
+    )
+
+    # Historical S5 regression invariant (only for authenticated historical baseline)
+    if is_historical and len(rows) != HISTORICAL_S5_FLOWS_COUNT:
+        raise ValueError(
+            f"S5 flow dissection mismatch: expected exactly {HISTORICAL_S5_FLOWS_COUNT} flows, got {len(rows)}"
+        )
 
     csv_path = output_dir / "s5_flow_dissection.csv"
     write_deterministic_csv(csv_path, S5_FLOW_DISSECTION_HEADER, rows)
@@ -1203,7 +1541,9 @@ def export_trial_timeline(
             # ------------------------------------------------------------------
             if status == "COMPLETED" and validity_cat == "VALID_LIVE":
                 hostname = f"{trial_id}.he.test"
-                dissection = get_or_dissect_pcap(tdir, trial_id, hostname, dissections_cache)
+                dissection = get_or_dissect_pcap(
+                    tdir, trial_id, hostname, dissections_cache, pcap_sha256=pcap_sha
+                )
 
                 # DNS Transactions
                 for dns_tx in dissection.get("dns_transactions", []):
@@ -1575,12 +1915,27 @@ def export_rfc8305_assessment(
     rederived_dir: Optional[Path] = None,
 ) -> Tuple[Path, Path]:
     """Generates deterministic rfc8305_assessment.csv adhering to Amendment A13."""
+    with open(manifest_path, "r", encoding="utf-8") as mf:
+        manifest = json.load(mf)
+    if manifest.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"Unsupported manifest schema_version: {manifest.get('schema_version')}")
+
     trials_dir = campaign_dir / "trials"
-    trials = load_trials_from_directory(trials_dir)
-    valid_trials = [
-        t for t in trials
-        if t.validity_category and (getattr(t.validity_category, 'value', t.validity_category) == 'VALID_LIVE')
-    ]
+    valid_trials = []
+    seen_trial_ids: Set[str] = set()
+    for slot in manifest.get("matrix_slots", []):
+        for att in slot.get("attempts", []):
+            if att.get("status") != "COMPLETED" or att.get("validity") != "VALID_LIVE":
+                continue
+            tid = att["trial_id"]
+            if tid in seen_trial_ids:
+                raise ValueError(f"Duplicate COMPLETED/VALID_LIVE trial_id in manifest: {tid}")
+            seen_trial_ids.add(tid)
+            tdir = trials_dir / tid
+            _verify_trial_result_and_capture(tdir, tid, slot, att)
+            trial_ev = load_trial_from_json(tdir / "result.json")
+            valid_trials.append(trial_ev)
+
     assessments = assess_rfc8305_conformance(valid_trials)
     csv_content = generate_rfc8305_csv({"rfc8305_assessment": assessments})
 
@@ -1638,11 +1993,6 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    # Avoid stale historical record cross-contamination: only default rederived_dir for historical campaign
-    is_historical = (args.campaign_dir.resolve() == DEFAULT_CAMPAIGN_DIR.resolve())
-    if args.rederived_dir is None and is_historical:
-        args.rederived_dir = DEFAULT_REDERIVED_DIR
-
     manifest_path = args.manifest or (args.campaign_dir / "campaign_manifest.json")
     if not manifest_path.is_file():
         print(f"[ERROR] Campaign manifest not found at {manifest_path}", file=sys.stderr)
@@ -1657,8 +2007,14 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        # Avoid stale historical record cross-contamination: only default rederived_dir when authenticated
+        _, can_use_canonical_rederived = _authenticate_historical_campaign(
+            args.campaign_dir, manifest_head, manifest_path
+        )
+        if args.rederived_dir is None and can_use_canonical_rederived:
+            args.rederived_dir = DEFAULT_REDERIVED_DIR
     except Exception as e:
-        print(f"[ERROR] Corrupt or unparseable manifest at {manifest_path}: {e}", file=sys.stderr)
+        print(f"[ERROR] Corrupt, unparseable, or unauthenticated manifest at {manifest_path}: {e}", file=sys.stderr)
         return 1
 
     args.output_dir.mkdir(parents=True, exist_ok=True)

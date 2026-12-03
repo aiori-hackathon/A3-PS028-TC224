@@ -957,5 +957,367 @@ class TestExportCampaignEvidenceFailureAndCleanProvenance(unittest.TestCase):
             self.assertIn("falsely successful result.json", str(ctx.exception).lower())
 
 
+class TestCampaignAgnosticEvidenceExport(unittest.TestCase):
+    """Focused deterministic unit tests for campaign-agnostic flow, cache, and historical-auth contracts."""
+
+    def _build_synthetic_280_campaign(self, root: Path, campaign_id: str = "ps028-partner-synth-01"):
+        camp_dir = root / "camp"
+        _make_280_slot_manifest(camp_dir)
+        manifest_file = camp_dir / "campaign_manifest.json"
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        manifest["campaign_id"] = campaign_id
+        dissections_by_sha = {}
+        for idx, slot in enumerate(manifest["matrix_slots"]):
+            att = slot["attempts"][0]
+            tid = att["trial_id"]
+            att["execution_mode"] = "LIVE"
+            att["is_simulation"] = False
+            tdir = camp_dir / "trials" / tid
+            tdir.mkdir(parents=True, exist_ok=True)
+            pcap_bytes = b"\xd4\xc3\xb2\xa1" + tid.encode("utf-8")
+            (tdir / "capture.pcap").write_bytes(pcap_bytes)
+            pcap_sha = hashlib.sha256(pcap_bytes).hexdigest()
+            pcap_size = len(pcap_bytes)
+            cap_meta = {
+                "pcap_path": f"/home/remote-partner/evidence/{tid}/capture.pcap",
+                "pcap_sha256": pcap_sha,
+                "pcap_size_bytes": pcap_size,
+                "pcap_valid": True,
+                "packet_count": 5,
+                "capture_loss": False,
+            }
+            att["capture_metadata"] = cap_meta
+            (tdir / "result.json").write_text(json.dumps({
+                "schema_version": "1.1.0",
+                "trial_id": tid,
+                "scenario_id": slot["scenario_id"],
+                "browser": {"name": slot["browser"], "version": "156.0"},
+                "browser_name": slot["browser"],
+                "execution_mode": "LIVE",
+                "is_simulation": False,
+                "validity_category": "VALID_LIVE",
+                "timestamps": {"start_time": "2026-12-03T00:00:00Z", "end_time": "2026-12-03T00:00:01Z"},
+                "capture_metadata": cap_meta,
+                "http_outcome": {"status_code": 200, "success": True},
+                "network_observations": {"classification": "DIRECT_IPV6", "connection_setup_time_ms": 20.0},
+                "cleanup_status": {"scenario_restored": True, "baseline_verified": True, "errors": []},
+            }), encoding="utf-8")
+
+            streams = {
+                "0": {
+                    "family": "IPv6",
+                    "client_endpoint": ["2001:db8:1::10", "40000"],
+                    "server_endpoint": ["2001:db8:2::10", "80"],
+                    "syn_time": 100.0,
+                    "syn_ack_time": 100.01,
+                    "final_ack_time": 100.02,
+                    "rst_time": None,
+                    "tcp_handshake_completed": True,
+                    "main_get": True,
+                    "syn_ack_received": True,
+                    "retransmitted_syn_count": 0,
+                }
+            }
+            if idx < 5:
+                streams["1"] = {
+                    "family": "IPv4",
+                    "client_endpoint": ["10.0.1.10", "40001"],
+                    "server_endpoint": ["10.0.2.10", "80"],
+                    "syn_time": 100.2,
+                    "syn_ack_time": None,
+                    "final_ack_time": None,
+                    "rst_time": None,
+                    "tcp_handshake_completed": False,
+                    "main_get": False,
+                    "syn_ack_received": False,
+                    "retransmitted_syn_count": 0,
+                }
+            if slot["scenario_id"] == "S5" and int(slot["repetition"]) == 1:
+                streams["2"] = {
+                    "family": "IPv6",
+                    "client_endpoint": ["2001:db8:1::10", "40002"],
+                    "server_endpoint": ["2001:db8:2::10", "80"],
+                    "syn_time": 100.3,
+                    "syn_ack_time": 100.31,
+                    "final_ack_time": 100.32,
+                    "rst_time": None,
+                    "tcp_handshake_completed": True,
+                    "main_get": False,
+                    "http_requests": [],
+                    "syn_ack_received": True,
+                    "retransmitted_syn_count": 0,
+                }
+            dissections_by_sha[pcap_sha] = {"pcap_sha256": pcap_sha, "tcp_streams": streams}
+        manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+        return camp_dir, dissections_by_sha
+
+    def _mock_dissect(self, dissections_by_sha):
+        def _fn(pcap_path, target_hostname="trial.he.test", pcap_sha256=None):
+            sha = pcap_sha256 or hashlib.sha256(Path(pcap_path).read_bytes()).hexdigest()
+            return dissections_by_sha[sha]
+        return _fn
+
+    def test_nonhistorical_280_slot_and_s5_counts_not_forced_to_765_or_95(self):
+        """Nonhistorical 280-slot campaign reconciles observed counts (287 total, 42 S5) via dissect_pcap."""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, dissections_by_sha = self._build_synthetic_280_campaign(tmp)
+            out_dir = tmp / "out"
+            out_dir.mkdir()
+            cache = {}
+
+            with patch("lab.export_campaign_evidence.dissect_pcap", side_effect=self._mock_dissect(dissections_by_sha)):
+                conn_csv, _ = exp_evidence.export_connection_attempts(
+                    camp_dir, out_dir, dissections_cache=cache
+                )
+                s5_csv, _ = exp_evidence.export_s5_flow_dissection(
+                    camp_dir, out_dir, dissections_cache=cache
+                )
+
+            with open(conn_csv, "r", encoding="utf-8") as f:
+                conn_rows = list(csv.DictReader(f))
+            with open(s5_csv, "r", encoding="utf-8") as f:
+                s5_rows = list(csv.DictReader(f))
+
+            expected_total = sum(len(d["tcp_streams"]) for d in dissections_by_sha.values())
+            self.assertEqual(expected_total, 287)
+            self.assertEqual(len(conn_rows), 287)
+            self.assertEqual(len(s5_rows), 42)
+
+            s5_trial_ids = {r["trial_id"] for r in s5_rows}
+            conn_s5_ids = {(r["trial_id"], r["tcp_stream"], r["pcap_sha256"]) for r in conn_rows if r["trial_id"] in s5_trial_ids}
+            s5_ids = {(r["trial_id"], r["tcp_stream"], r["pcap_sha256"]) for r in s5_rows}
+            self.assertEqual(s5_ids, conn_s5_ids)
+
+    def test_e1_missing_result_json_fails_closed(self):
+        """E1.1: Missing result.json for an eligible completed trial fails closed."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            manifest = json.loads((camp_dir / "campaign_manifest.json").read_text(encoding="utf-8"))
+            first_tid = manifest["matrix_slots"][0]["attempts"][0]["trial_id"]
+            (camp_dir / "trials" / first_tid / "result.json").unlink()
+
+            with self.assertRaises(FileNotFoundError):
+                exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+
+    def test_e1_missing_capture_metadata_fails_closed(self):
+        """E1.2: Missing mandatory capture integrity metadata fails closed."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            manifest = json.loads((camp_dir / "campaign_manifest.json").read_text(encoding="utf-8"))
+            first_tid = manifest["matrix_slots"][0]["attempts"][0]["trial_id"]
+            rpath = camp_dir / "trials" / first_tid / "result.json"
+            rdata = json.loads(rpath.read_text(encoding="utf-8"))
+            del rdata["capture_metadata"]
+            rpath.write_text(json.dumps(rdata), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+            self.assertIn("capture_metadata", str(ctx.exception))
+
+    def test_e1_result_trial_id_mismatch_fails_closed(self):
+        """E1.3: Result trial_id mismatch fails closed."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            manifest = json.loads((camp_dir / "campaign_manifest.json").read_text(encoding="utf-8"))
+            first_tid = manifest["matrix_slots"][0]["attempts"][0]["trial_id"]
+            rpath = camp_dir / "trials" / first_tid / "result.json"
+            rdata = json.loads(rpath.read_text(encoding="utf-8"))
+            rdata["trial_id"] = "trial-wrong-id"
+            rpath.write_text(json.dumps(rdata), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+            self.assertIn("trial_id mismatch", str(ctx.exception))
+
+    def test_e1_manifest_result_capture_hash_disagreement_fails_closed(self):
+        """E1.4: Manifest and result capture_metadata.pcap_sha256 disagreement fails closed."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            mpath = camp_dir / "campaign_manifest.json"
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            manifest["matrix_slots"][0]["attempts"][0]["capture_metadata"]["pcap_sha256"] = "0" * 64
+            mpath.write_text(json.dumps(manifest), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+            self.assertIn("disagreement", str(ctx.exception))
+
+    def test_e1_empty_tcp_stream_inventory_fails_closed(self):
+        """E1.5: Empty TCP stream inventory from dissection fails closed."""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, dissections_by_sha = self._build_synthetic_280_campaign(tmp)
+            first_sha = next(iter(dissections_by_sha.keys()))
+            dissections_by_sha[first_sha]["tcp_streams"] = {}
+
+            with patch("lab.export_campaign_evidence.dissect_pcap", side_effect=self._mock_dissect(dissections_by_sha)):
+                with self.assertRaises(ValueError) as ctx:
+                    exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+                self.assertIn("empty", str(ctx.exception).lower())
+
+    def test_e1_rfc8305_assessment_rejects_mismatched_result_identity(self):
+        """E1.10: RFC 8305 assessment rejects mismatched result.json identity."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            manifest = json.loads((camp_dir / "campaign_manifest.json").read_text(encoding="utf-8"))
+            first_tid = manifest["matrix_slots"][0]["attempts"][0]["trial_id"]
+            rpath = camp_dir / "trials" / first_tid / "result.json"
+            rdata = json.loads(rpath.read_text(encoding="utf-8"))
+            rdata["scenario_id"] = "S6"
+            rpath.write_text(json.dumps(rdata), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                exp_evidence.export_rfc8305_assessment(
+                    camp_dir, tmp / "out", camp_dir / "campaign_manifest.json"
+                )
+            self.assertIn("scenario_id mismatch", str(ctx.exception))
+
+    def test_e2_cache_rejects_stale_hash_and_reuses_identical_evidence(self):
+        """E2.6 & E2.7: Cache reuses identical (trial_id, sha, hostname) and re-dissects when PCAP bytes change."""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            tid = "trial-cache-test"
+            pcap_path = tdir / "capture.pcap"
+            pcap_path.write_bytes(b"pcap-v1")
+            sha1 = hashlib.sha256(b"pcap-v1").hexdigest()
+            cache = {}
+            calls = []
+
+            def fake_dissect(p, target_hostname="trial.he.test", pcap_sha256=None):
+                calls.append((Path(p).read_bytes(), pcap_sha256, target_hostname))
+                return {"pcap_sha256": pcap_sha256, "target_hostname": target_hostname, "tcp_streams": {"0": {}}}
+
+            with patch("lab.export_campaign_evidence.dissect_pcap", side_effect=fake_dissect):
+                # First call dissects v1
+                d1 = exp_evidence.get_or_dissect_pcap(tdir, tid, f"{tid}.he.test", cache, pcap_sha256=sha1)
+                # Second call with identical PCAP reuses cache (still 1 call)
+                d2 = exp_evidence.get_or_dissect_pcap(tdir, tid, f"{tid}.he.test", cache, pcap_sha256=sha1)
+                self.assertEqual(len(calls), 1)
+                self.assertIs(d1, d2)
+
+                # Legacy trial_id-only stale entry must also be ignored
+                cache[tid] = {"pcap_sha256": "f" * 64, "tcp_streams": {"99": {}}}
+                # Modify PCAP bytes -> new SHA -> must re-dissect, never reuse v1 or stale entry
+                pcap_path.write_bytes(b"pcap-v2")
+                sha2 = hashlib.sha256(b"pcap-v2").hexdigest()
+                d3 = exp_evidence.get_or_dissect_pcap(tdir, tid, f"{tid}.he.test", cache, pcap_sha256=sha2)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(d3["pcap_sha256"], sha2)
+
+    def test_e3_incorrect_historical_identity_or_mismatched_manifest_rejected(self):
+        """E3.8: Forged/mismatched manifest claiming historical campaign_id or contradictory path is rejected."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(
+                tmp, campaign_id=exp_evidence.HISTORICAL_CAMPAIGN_ID
+            )
+            with self.assertRaises(ValueError) as ctx_forged:
+                exp_evidence.export_attempts_ledger(camp_dir, tmp / "out")
+            self.assertIn("Historical campaign_id", str(ctx_forged.exception))
+
+            # Even with schema_version 1.0.0 and 280 slots, wrong manifest SHA-256 is rejected
+            mpath = camp_dir / "campaign_manifest.json"
+            mdata = json.loads(mpath.read_text(encoding="utf-8"))
+            mdata["schema_version"] = "1.0.0"
+            mpath.write_text(json.dumps(mdata), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_sha:
+                exp_evidence.export_attempts_ledger(camp_dir, tmp / "out")
+            self.assertIn("non-authentic manifest", str(ctx_sha.exception))
+
+            # Contradictory: DEFAULT_CAMPAIGN_DIR paired with a non-historical manifest
+            nonhist_manifest = tmp / "nonhist.json"
+            nonhist_manifest.write_text(json.dumps({
+                "schema_version": "1.1.0",
+                "campaign_id": "ps028-nonhist",
+                "matrix_slots": [],
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_contra:
+                exp_evidence._authenticate_historical_campaign(
+                    exp_evidence.DEFAULT_CAMPAIGN_DIR,
+                    json.loads(nonhist_manifest.read_text(encoding="utf-8")),
+                    nonhist_manifest,
+                )
+            self.assertIn("Contradictory", str(ctx_contra.exception))
+
+    def test_e3_relocated_historical_manifest_retains_counts_without_rederived_default(self):
+        """E3.9: Authentic relocated historical manifest is recognized as historical without defaulting to canonical rederived_dir."""
+        hist_manifest_path = exp_evidence.DEFAULT_CAMPAIGN_DIR / "campaign_manifest.json"
+        if not hist_manifest_path.is_file():
+            self.skipTest("Historical campaign manifest not present")
+        with tempfile.TemporaryDirectory() as td:
+            reloc_dir = Path(td) / "relocated_hist"
+            reloc_dir.mkdir()
+            reloc_manifest = reloc_dir / "campaign_manifest.json"
+            reloc_manifest.write_bytes(hist_manifest_path.read_bytes())
+            manifest = json.loads(reloc_manifest.read_text(encoding="utf-8"))
+
+            is_hist, can_use_rederived = exp_evidence._authenticate_historical_campaign(
+                reloc_dir, manifest, reloc_manifest
+            )
+            self.assertTrue(is_hist)
+            self.assertFalse(can_use_rederived)
+
+    def test_missing_required_capture_fails_closed(self):
+        """Missing capture.pcap for a VALID_LIVE trial fails closed instead of silently skipping."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            camp_dir, _ = self._build_synthetic_280_campaign(tmp)
+            manifest = json.loads((camp_dir / "campaign_manifest.json").read_text(encoding="utf-8"))
+            first_tid = manifest["matrix_slots"][0]["attempts"][0]["trial_id"]
+            (camp_dir / "trials" / first_tid / "capture.pcap").unlink()
+
+            with self.assertRaises(FileNotFoundError):
+                exp_evidence.export_connection_attempts(camp_dir, tmp / "out")
+
+    def test_reconcile_rejects_duplicate_missing_and_unexpected_stream_rows(self):
+        """Stream reconciliation rejects duplicate identities, omitted streams, and unexpected rows."""
+        sha_a = "a" * 64
+        expected_streams = {"t1": {"0", "1"}}
+        expected_shas = {"t1": sha_a}
+
+        with self.assertRaises(ValueError) as ctx_dup:
+            exp_evidence._reconcile_exported_stream_rows(
+                [
+                    {"trial_id": "t1", "tcp_stream": "0", "pcap_sha256": sha_a},
+                    {"trial_id": "t1", "tcp_stream": "0", "pcap_sha256": sha_a},
+                ],
+                expected_streams,
+                expected_shas,
+                "Test",
+            )
+        self.assertIn("duplicate", str(ctx_dup.exception).lower())
+
+        with self.assertRaises(ValueError) as ctx_miss:
+            exp_evidence._reconcile_exported_stream_rows(
+                [{"trial_id": "t1", "tcp_stream": "0", "pcap_sha256": sha_a}],
+                expected_streams,
+                expected_shas,
+                "Test",
+            )
+        self.assertIn("omitted", str(ctx_miss.exception).lower())
+
+        with self.assertRaises(ValueError) as ctx_unexp:
+            exp_evidence._reconcile_exported_stream_rows(
+                [
+                    {"trial_id": "t1", "tcp_stream": "0", "pcap_sha256": sha_a},
+                    {"trial_id": "t1", "tcp_stream": "1", "pcap_sha256": sha_a},
+                    {"trial_id": "t2", "tcp_stream": "0", "pcap_sha256": sha_a},
+                ],
+                expected_streams,
+                expected_shas,
+                "Test",
+            )
+        self.assertIn("unexpected", str(ctx_unexp.exception).lower())
+
+
 if __name__ == "__main__":
     unittest.main()
