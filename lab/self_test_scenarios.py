@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import stat
 import socket
 import subprocess
 import sys
@@ -708,6 +709,66 @@ def calculate_clopper_pearson_ci(k: int, n: int, confidence: float = 0.99) -> Tu
     return round(lower * 100.0, 4), round(upper * 100.0, 4)
 
 
+def _publish_new_evidence_file(
+    dest_path: Path,
+    content: str,
+    *,
+    _before_link_hook: Optional[Callable[[Path], None]] = None,
+) -> None:
+    """
+    Atomically publish a new operator-owned evidence file without overwriting any existing
+    regular file, symlink, or dangling symlink (same-directory O_CREAT|O_EXCL temp + fsync + os.link).
+    """
+    dest = Path(dest_path)
+    parent = dest.parent
+    if os.path.islink(str(dest)) or os.path.lexists(str(dest)):
+        raise impair.ImpairmentError(f"Refusing to overwrite existing evidence path or symlink: {dest}")
+
+    parent.mkdir(parents=True, exist_ok=True)
+    if os.path.islink(str(parent)):
+        raise impair.ImpairmentError(f"Refusing to publish evidence into symlink directory: {parent}")
+    try:
+        st_parent = os.lstat(str(parent))
+    except OSError as exc:
+        raise impair.ImpairmentError(f"Cannot stat evidence parent directory {parent}: {exc}") from exc
+    if not stat.S_ISDIR(st_parent.st_mode):
+        raise impair.ImpairmentError(f"Evidence parent path is not a directory: {parent}")
+    if (st_parent.st_mode & 0o002) and not (st_parent.st_mode & 0o1000):
+        raise impair.ImpairmentError(f"Refusing to publish evidence into world-writable directory: {parent}")
+
+    tmp_p = parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_p), os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if _before_link_hook is not None:
+            _before_link_hook(dest)
+        try:
+            os.link(str(tmp_p), str(dest))
+        except FileExistsError as exc:
+            raise impair.ImpairmentError(
+                f"Atomic evidence publication aborted: destination created concurrently: {dest}"
+            ) from exc
+        except OSError as exc:
+            raise impair.ImpairmentError(f"Atomic evidence publication failed for {dest}: {exc}") from exc
+        try:
+            dir_fd = os.open(str(parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+    finally:
+        try:
+            tmp_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def measure_syn_loss(
     target_ip: str = SERVER_IPV6,
     port: int = 80,
@@ -767,9 +828,19 @@ def measure_syn_loss(
     initial_counters = read_s5_nftables_counters(dry_run=dry_run, lock_file=target_lock)
 
     # 2. Transmit probes from client namespace (initiates TCP SYNs on wire)
-    # Replaces inline string injection with privileged_helper measure-s5 delegation
+    # Harness owns the research evidence destination; never pass --output-jsonl to root helper.
+    if jsonl_output_path is not None:
+        out_p = Path(jsonl_output_path)
+        if os.path.islink(str(out_p)) or os.path.lexists(str(out_p)):
+            raise impair.ImpairmentError(f"Refusing to overwrite existing S5 evidence path or symlink: {out_p}")
+
+    import lab.privileged_helper as priv_helper
+    try:
+        deadlines = priv_helper.compute_s5_deadlines(total_probes, concurrency, float(timeout))
+    except priv_helper.PrivilegedHelperError as exc:
+        raise impair.ImpairmentError(str(exc)) from exc
+
     if not impair.is_root():
-        import lab.privileged_helper as priv_helper
         helper_args = [
             "--target-ip", target_ip,
             "--port", str(port),
@@ -778,31 +849,63 @@ def measure_syn_loss(
             "--concurrency", str(concurrency),
             "--netns", netns
         ]
-        if jsonl_output_path:
-            helper_args.extend(["--output-jsonl", str(jsonl_output_path)])
-        probe_res = priv_helper.run_helper_action(
-            "measure-s5",
-            extra_args=helper_args,
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
-            lock_file=target_lock
-        )
-        if probe_res.get("status") != "OK":
-            raise impair.ImpairmentError(f"SYN probe execution failed via helper: {probe_res.get('error')}")
+        try:
+            probe_res = priv_helper.run_helper_action(
+                "measure-s5",
+                extra_args=helper_args,
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock,
+                timeout=deadlines["outer_helper_timeout_s"],
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(probe_res, dict) or probe_res.get("status") != "OK":
+            raise impair.ImpairmentError(f"SYN probe execution failed via helper: {probe_res!r}")
     else:
-        import lab.privileged_helper as priv_helper
-        probe_res = priv_helper.measure_s5_privileged(
-            target_ip=target_ip,
-            port=port,
-            probe_count=total_probes,
-            timeout=timeout,
-            concurrency=concurrency,
-            netns=netns,
-            output_jsonl=jsonl_output_path,
-            caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
-            lock_file=target_lock
-        )
-        if probe_res.get("status") != "OK":
-            raise impair.ImpairmentError(f"SYN probe execution failed: {probe_res.get('error')}")
+        try:
+            probe_res = priv_helper.measure_s5_privileged(
+                target_ip=target_ip,
+                port=port,
+                probe_count=total_probes,
+                timeout=timeout,
+                concurrency=concurrency,
+                netns=netns,
+                output_jsonl=None,
+                caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                lock_file=target_lock
+            )
+        except priv_helper.PrivilegedHelperError as exc:
+            raise impair.ImpairmentError(str(exc)) from exc
+        if not isinstance(probe_res, dict) or probe_res.get("status") != "OK":
+            raise impair.ImpairmentError(f"SYN probe execution failed: {probe_res!r}")
+
+    if jsonl_output_path is not None:
+        records = probe_res.get("records")
+        if not isinstance(records, list) or len(records) != total_probes:
+            raise impair.ImpairmentError(
+                f"S5 helper did not return complete validated per-socket records "
+                f"(expected {total_probes}, got {len(records) if isinstance(records, list) else type(records).__name__})"
+            )
+        seen_ids: set[int] = set()
+        validated_records: List[Dict[str, Any]] = []
+        for rec in records:
+            try:
+                v_rec = priv_helper.validate_s5_probe_record(
+                    rec,
+                    expected_target_ip=str(target_ip),
+                    expected_port=port,
+                    probe_count=total_probes,
+                )
+            except priv_helper.PrivilegedHelperError as exc:
+                raise impair.ImpairmentError(f"S5 evidence validation failed in harness: {exc}") from exc
+            pid_val = v_rec["probe_id"]
+            if pid_val in seen_ids:
+                raise impair.ImpairmentError(f"S5 evidence validation failed: duplicate probe_id={pid_val}")
+            seen_ids.add(pid_val)
+            validated_records.append(v_rec)
+        validated_records.sort(key=lambda r: r["probe_id"])
+        content = "".join(json.dumps(rec) + "\n" for rec in validated_records)
+        _publish_new_evidence_file(Path(jsonl_output_path), content)
 
     # Allow tiny grace period for in-flight packets or extra SYN probes to reach router
     time.sleep(0.05)
@@ -1209,13 +1312,24 @@ def run_scenario_self_test(
     cleanup_error: Optional[Exception] = None
     baseline_error: Optional[Exception] = None
 
+    scenario_applied = False
+    measurement_attempted = False
+    measurement_completed = False
+    measurement_outcome = "NOT_ATTEMPTED"
+    cleanup_attempted = False
+    cleanup_completed = False
+    baseline_attempted = False
+    baseline_verified: Optional[bool] = None
+
     target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
     with lab_concurrency.acquire_lab_lock(lock_path=target_lock):
         try:
             # Step 1: Apply scenario
             impair.apply_scenario(sc_key, scenarios_path=scenarios_path, dry_run=dry_run, lock_file=target_lock)
+            scenario_applied = True
 
             # Step 2: Run verification
+            measurement_attempted = True
             if sc_key == "S5":
                 result_details = verifier(
                     probe_count=probe_count,
@@ -1226,34 +1340,58 @@ def run_scenario_self_test(
             else:
                 result_details = verifier(dry_run=dry_run)
 
+            measurement_completed = True
+            measurement_outcome = "PASS"
             test_passed = True
             impair.log_ok(f"Scenario {sc_key} self-test verification SUCCEEDED.")
         except Exception as e:
             scenario_error = e
+            if measurement_attempted:
+                measurement_outcome = "FAIL"
             impair.log_error(f"Scenario {sc_key} self-test verification FAILED: {scenario_error}")
         finally:
             # Step 3: MANDATORY CLEANUP (Always attempted)
             impair.log_info(f"Post-scenario {sc_key} lifecycle: clearing impairments and restoring baseline...")
+            cleanup_attempted = True
             try:
                 impair.clear_impairments(dry_run=dry_run, lock_file=target_lock)
+                cleanup_completed = True
             except Exception as clr_err:
                 cleanup_error = clr_err
                 impair.log_error(f"Post-scenario {sc_key} cleanup failed: {clr_err}")
 
             # Step 4: MANDATORY BASELINE VERIFICATION (Always attempted, even if cleanup raised)
             impair.log_info(f"Running self-test-baseline after scenario {sc_key}...")
+            baseline_attempted = True
             try:
                 baseline_passed = impair.self_test_baseline(dry_run=dry_run, lock_file=target_lock)
                 if not baseline_passed:
+                    baseline_verified = False
                     baseline_error = impair.ImpairmentError(
                         f"CRITICAL: Baseline self-test failed following scenario {sc_key} execution!"
                     )
                     impair.log_error(str(baseline_error))
                 else:
+                    baseline_verified = True
                     impair.log_ok(f"Post-scenario {sc_key} baseline verified pristine.")
             except Exception as base_err:
+                baseline_verified = False
                 baseline_error = base_err
                 impair.log_error(f"Post-scenario {sc_key} baseline check exception: {base_err}")
+
+        lifecycle_state = {
+            "scenario_applied": scenario_applied,
+            "measurement_attempted": measurement_attempted,
+            "measurement_completed": measurement_completed,
+            "measurement_outcome": measurement_outcome,
+            "cleanup_attempted": cleanup_attempted,
+            "cleanup_completed": cleanup_completed,
+            "baseline_attempted": baseline_attempted,
+            "baseline_verified": baseline_verified,
+            "scenario_error": str(scenario_error) if scenario_error else None,
+            "cleanup_error": str(cleanup_error) if cleanup_error else None,
+            "baseline_error": str(baseline_error) if baseline_error else None,
+        }
 
         # Step 5: Composite error handling preserving all errors
         errors: List[str] = []
@@ -1276,13 +1414,16 @@ def run_scenario_self_test(
             exc.scenario_error = scenario_error
             exc.cleanup_error = cleanup_error
             exc.baseline_error = baseline_error
+            exc.lifecycle_state = lifecycle_state
+            exc.partial_details = result_details
             raise exc
 
         return {
             "scenario": sc_key,
             "passed": test_passed,
             "details": result_details,
-            "post_baseline_verified": True
+            "post_baseline_verified": bool(baseline_verified),
+            "lifecycle": lifecycle_state,
         }
 
 
@@ -1402,32 +1543,109 @@ def extract_scenario_metrics(sc_id: str, details: Dict[str, Any]) -> Tuple[str, 
     return ("none", None, "none", None)
 
 
-def check_pre_baseline(dry_run: bool = False) -> Dict[str, Any]:
+def check_pre_baseline(
+    dry_run: bool = False,
+    lock_file: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Audit pre-test environment to ensure clean baseline state."""
     errors: List[str] = []
     dns_active = False
-    dns_pid = None
+    dns_pid: Optional[int] = None
+    dns_verification_status = "NOT_ATTEMPTED"
+    dns_config_valid = False
+    a_ms: Optional[int] = None
+    aaaa_ms: Optional[int] = None
 
-    if impair.DNS_PID_FILE.exists():
-        try:
-            pid_str = impair.DNS_PID_FILE.read_text(encoding="utf-8").strip()
-            if pid_str.isdigit() and int(pid_str) > 1:
-                pid = int(pid_str)
-                dns_pid = pid
-                try:
-                    os.kill(pid, 0)
-                    dns_active = True
-                except (OSError, ProcessLookupError):
-                    errors.append(f"DNS process with PID {pid} is not running")
-            else:
-                errors.append(f"DNS PID file contains invalid PID: {pid_str}")
-        except Exception as e:
-            errors.append(f"Failed to read DNS PID file: {e}")
-    else:
-        if not dry_run:
-            errors.append("DNS PID file does not exist")
+    if dry_run:
+        dns_active = True
+        dns_verification_status = "DRY_RUN_SKIPPED"
+        if impair.DNS_CONFIG_FILE.exists():
+            try:
+                cfg = impair.load_dns_config(path=impair.DNS_CONFIG_FILE)
+                a_ms = int(cfg["rules"]["A"]["delay_ms"])
+                aaaa_ms = int(cfg["rules"]["AAAA"]["delay_ms"])
+                dns_config_valid = True
+            except Exception as exc:
+                errors.append(f"Malformed DNS configuration {impair.DNS_CONFIG_FILE}: {exc}")
         else:
-            dns_active = True
+            a_ms = 0
+            aaaa_ms = 0
+            dns_config_valid = True
+    else:
+        import lab.privileged_helper as priv_helper
+        target_lock = lab_concurrency.resolve_lab_lock_file(lock_file, is_live=True)
+        status_res: Optional[Dict[str, Any]] = None
+        if not impair.is_root():
+            try:
+                status_res = priv_helper.run_helper_action(
+                    "status-dns",
+                    caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                    lock_file=target_lock,
+                )
+            except priv_helper.PrivilegedHelperError as exc:
+                dns_verification_status = "PERMISSION_INSUFFICIENT"
+                errors.append(f"Authoritative DNS status check failed: {exc}")
+        else:
+            try:
+                status_res = priv_helper.status_dns_privileged(
+                    pid_file=impair.resolve_dns_pid_file(),
+                    caller_holds_lock=lab_concurrency.is_lock_held_by_current_thread(target_lock),
+                    lock_file=target_lock,
+                    is_test_fixture=False,
+                )
+            except priv_helper.PrivilegedHelperError as exc:
+                dns_verification_status = "VERIFICATION_ERROR"
+                errors.append(f"Authoritative DNS status check failed: {exc}")
+
+        if isinstance(status_res, dict):
+            pid_state = str(status_res.get("pid_state") or "UNKNOWN").upper()
+            dns_pid = status_res.get("pid")
+            if status_res.get("running") and pid_state == "VALID":
+                dns_active = True
+                dns_verification_status = "VERIFIED_ACTIVE"
+            elif pid_state in ("MISSING", "STALE"):
+                dns_verification_status = "ABSENT"
+                errors.append(status_res.get("message") or f"DNS server is not active ({pid_state})")
+            elif pid_state == "MISMATCHED":
+                dns_verification_status = "IDENTITY_MISMATCH"
+                errors.append(status_res.get("message") or f"DNS server PID {dns_pid} identity mismatch")
+            elif pid_state == "MALFORMED":
+                dns_verification_status = "MALFORMED_PID"
+                errors.append(status_res.get("message") or "DNS PID file is malformed")
+            else:
+                dns_verification_status = pid_state
+                errors.append(status_res.get("message") or f"DNS status check failed ({pid_state})")
+
+            if "config_valid" in status_res:
+                dns_config_valid = bool(status_res.get("config_valid"))
+                cfg_delays = status_res.get("config_delays")
+                if dns_config_valid and isinstance(cfg_delays, dict):
+                    a_raw = cfg_delays.get("A_ms")
+                    aaaa_raw = cfg_delays.get("AAAA_ms")
+                    if isinstance(a_raw, int) and not isinstance(a_raw, bool) and isinstance(aaaa_raw, int) and not isinstance(aaaa_raw, bool):
+                        a_ms = a_raw
+                        aaaa_ms = aaaa_raw
+                        if a_ms != 0 or aaaa_ms != 0:
+                            errors.append(f"Non-zero baseline DNS delays in installed config: A={a_ms}ms, AAAA={aaaa_ms}ms")
+                    else:
+                        dns_config_valid = False
+                        errors.append(f"Invalid delay values in installed DNS config: {cfg_delays!r}")
+                else:
+                    errors.append(f"Installed DNS config validation failed: {status_res.get('config_error') or 'unknown error'}")
+
+        if "config_valid" not in (status_res or {}):
+            if impair.DNS_CONFIG_FILE.exists():
+                try:
+                    cfg = impair.load_dns_config(path=impair.DNS_CONFIG_FILE)
+                    a_ms = int(cfg["rules"]["A"]["delay_ms"])
+                    aaaa_ms = int(cfg["rules"]["AAAA"]["delay_ms"])
+                    dns_config_valid = True
+                    if a_ms != 0 or aaaa_ms != 0:
+                        errors.append(f"Non-zero baseline DNS delays in {impair.DNS_CONFIG_FILE}: A={a_ms}ms, AAAA={aaaa_ms}ms")
+                except Exception as exc:
+                    errors.append(f"Malformed DNS configuration {impair.DNS_CONFIG_FILE}: {exc}")
+            else:
+                errors.append(f"DNS configuration file not found: {impair.DNS_CONFIG_FILE}")
 
     state_clean = True
     if impair.STATE_FILE.exists():
@@ -1438,37 +1656,26 @@ def check_pre_baseline(dry_run: bool = False) -> Dict[str, Any]:
                     state_clean = False
                     errors.append(f"Impairment state file indicates active scenario: {state_data.get('scenario')}")
         except Exception as e:
+            state_clean = False
             errors.append(f"Failed to read impairment state file: {e}")
-
-    a_ms = 0
-    aaaa_ms = 0
-    if impair.DNS_CONFIG_FILE.exists():
-        try:
-            content = impair.DNS_CONFIG_FILE.read_text(encoding="utf-8")
-            a_match = re.search(r"delay_a_ms\s*=\s*(\d+)", content)
-            aaaa_match = re.search(r"delay_aaaa_ms\s*=\s*(\d+)", content)
-            if a_match:
-                a_ms = int(a_match.group(1))
-            if aaaa_match:
-                aaaa_ms = int(aaaa_match.group(1))
-        except Exception:
-            pass
 
     baseline_verified = False
     try:
-        baseline_verified = impair.self_test_baseline(dry_run=dry_run)
+        baseline_verified = impair.self_test_baseline(dry_run=dry_run, lock_file=lock_file)
         if not baseline_verified:
             errors.append("self_test_baseline reported failure")
     except Exception as e:
         errors.append(f"self_test_baseline exception: {e}")
 
     return {
-        "verified": baseline_verified and len(errors) == 0,
+        "verified": baseline_verified and dns_active and dns_config_valid and state_clean and len(errors) == 0,
         "state_file_clean": state_clean,
+        "dns_config_valid": dns_config_valid,
         "dns_config_delays": {"A_ms": a_ms, "AAAA_ms": aaaa_ms},
         "dns_pid_active": dns_active,
         "dns_pid": dns_pid,
-        "errors": errors
+        "dns_verification_status": dns_verification_status,
+        "errors": errors,
     }
 
 
@@ -1535,10 +1742,8 @@ def write_evidence_bundle(bundle: Dict[str, Any], output_dir: Path) -> Dict[str,
     csv_path = output_dir / "self_test_summary.csv"
     prov_path = output_dir / "self_test_summary.csv.provenance.json"
 
-    # 1. Write self_test_bundle.json
-    with open(bundle_path, "w", encoding="utf-8") as f:
-        json.dump(bundle, f, indent=2)
-        f.write("\n")
+    # 1. Write self_test_bundle.json atomically without clobbering
+    _publish_new_evidence_file(bundle_path, json.dumps(bundle, indent=2) + "\n")
 
     # 2. Write self_test_summary.csv (Amendment A13 invariant: pure data, stable sorting, no timestamps)
     sorted_scenarios = sorted(
@@ -1553,29 +1758,31 @@ def write_evidence_bundle(bundle: Dict[str, Any], output_dir: Path) -> Dict[str,
         "secondary_metric_name", "secondary_metric_value", "error"
     ]
 
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(csv_header)
-        for sc in sorted_scenarios:
-            k_name, k_val, s_name, s_val = extract_scenario_metrics(
-                sc.get("scenario_id", ""),
-                sc.get("details", {})
-            )
-            err_val = sc.get("error")
-            row = [
-                sc.get("scenario_id", ""),
-                bundle.get("execution_mode", "LIVE"),
-                sc.get("status", "FAIL"),
-                f"{sc.get('elapsed_sec', 0.0):.3f}",
-                str(bundle.get("pre_baseline", {}).get("verified", False)),
-                str(sc.get("post_baseline_verified", False)),
-                k_name,
-                format_csv_val(k_val),
-                s_name,
-                format_csv_val(s_val),
-                "" if err_val is None else str(err_val).replace("\n", " ")
-            ]
-            writer.writerow(row)
+    import io
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf, lineterminator="\n")
+    writer.writerow(csv_header)
+    for sc in sorted_scenarios:
+        k_name, k_val, s_name, s_val = extract_scenario_metrics(
+            sc.get("scenario_id", ""),
+            sc.get("details", {})
+        )
+        err_val = sc.get("error")
+        row = [
+            sc.get("scenario_id", ""),
+            bundle.get("execution_mode", "LIVE"),
+            sc.get("status", "FAIL"),
+            f"{sc.get('elapsed_sec', 0.0):.3f}",
+            str(bundle.get("pre_baseline", {}).get("verified", False)),
+            str(sc.get("post_baseline_verified", False)),
+            k_name,
+            format_csv_val(k_val),
+            s_name,
+            format_csv_val(s_val),
+            "" if err_val is None else str(err_val).replace("\n", " ")
+        ]
+        writer.writerow(row)
+    _publish_new_evidence_file(csv_path, csv_buf.getvalue())
 
     # 3. Write self_test_summary.csv.provenance.json
     csv_hash = file_sha256(csv_path)
@@ -1591,16 +1798,13 @@ def write_evidence_bundle(bundle: Dict[str, Any], output_dir: Path) -> Dict[str,
         "run_id": bundle.get("run_id", "unknown"),
         "execution_mode": bundle.get("execution_mode", "LIVE")
     }
-    with open(prov_path, "w", encoding="utf-8") as f:
-        json.dump(prov_data, f, indent=2)
-        f.write("\n")
+    _publish_new_evidence_file(prov_path, json.dumps(prov_data, indent=2) + "\n")
 
-    # 4. Create/update latest symlink
+    # 4. Create latest symlink only if absent
     latest_symlink = output_dir / "latest"
     try:
-        if latest_symlink.is_symlink() or latest_symlink.exists():
-            latest_symlink.unlink()
-        latest_symlink.symlink_to("self_test_bundle.json")
+        if not os.path.lexists(str(latest_symlink)):
+            latest_symlink.symlink_to("self_test_bundle.json")
     except Exception:
         pass
 
@@ -1630,82 +1834,163 @@ def run_all_self_tests_with_bundle(
     mode_str = "SIMULATION" if dry_run else "LIVE"
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    for existing_name in (
+        "self_test_bundle.json",
+        "self_test_summary.csv",
+        "self_test_summary.csv.provenance.json",
+        "s5_probes.jsonl",
+    ):
+        existing_p = output_dir / existing_name
+        if os.path.islink(str(existing_p)) or os.path.lexists(str(existing_p)):
+            raise impair.ImpairmentError(
+                f"Refusing to overwrite existing evidence artifact in {output_dir}: {existing_p}"
+            )
     s5_jsonl_path = output_dir / "s5_probes.jsonl" if "S5" in target_scenarios else None
+    target_lock = lab_concurrency.resolve_lab_lock_file(None, is_live=not dry_run)
 
-    # Pre-baseline check
-    pre_baseline = check_pre_baseline(dry_run=dry_run)
-
+    pre_baseline: Dict[str, Any] = {
+        "verified": False,
+        "state_file_clean": False,
+        "dns_config_valid": False,
+        "dns_config_delays": {"A_ms": None, "AAAA_ms": None},
+        "dns_pid_active": False,
+        "dns_pid": None,
+        "dns_verification_status": "NOT_ATTEMPTED",
+        "errors": [],
+    }
     scenarios_results: List[Dict[str, Any]] = []
     overall_status = "PASS"
     captured_exception: Optional[Exception] = None
 
     cleanups_attempted = 0
     cleanups_succeeded = 0
+    baselines_attempted = 0
     baselines_verified = 0
     baseline_failures = 0
     cleanup_exceptions: List[str] = []
     baseline_exceptions: List[str] = []
 
     try:
-        for sc_id in target_scenarios:
-            t_sc_start = time.perf_counter()
-            try:
-                res = run_scenario_self_test(
-                    sc_id,
-                    scenarios_path=scenarios_path,
-                    dry_run=dry_run,
-                    probe_count=probe_count,
-                    output_jsonl=s5_jsonl_path if sc_id == "S5" else None
-                )
-                sc_elapsed = time.perf_counter() - t_sc_start
-                cleanups_attempted += 1
-                cleanups_succeeded += 1
-                baselines_verified += 1
-                scenarios_results.append({
-                    "scenario_id": sc_id,
-                    "scenario_name": f"Scenario {sc_id}",
-                    "status": "PASS",
-                    "elapsed_sec": round(sc_elapsed, 3),
-                    "details": res.get("details", {}),
-                    "post_baseline_verified": res.get("post_baseline_verified", False),
-                    "error": None
-                })
-            except Exception as e:
-                sc_elapsed = time.perf_counter() - t_sc_start
+        with lab_concurrency.acquire_lab_lock(lock_path=target_lock):
+            # Pre-baseline check coordinated under canonical lock
+            pre_baseline = check_pre_baseline(dry_run=dry_run, lock_file=target_lock)
+            if not pre_baseline.get("verified", False):
                 overall_status = "FAIL"
-                cleanups_attempted += 1
-                if hasattr(e, "cleanup_error") and e.cleanup_error:
-                    cleanup_exceptions.append(str(e.cleanup_error))
-                else:
-                    cleanups_succeeded += 1
-                if hasattr(e, "baseline_error") and e.baseline_error:
-                    baseline_failures += 1
-                    baseline_exceptions.append(str(e.baseline_error))
-                else:
-                    baselines_verified += 1
-                scenarios_results.append({
-                    "scenario_id": sc_id,
-                    "scenario_name": f"Scenario {sc_id}",
-                    "status": "FAIL",
-                    "elapsed_sec": round(sc_elapsed, 3),
-                    "details": {},
-                    "post_baseline_verified": False,
-                    "error": str(e)
-                })
-                captured_exception = e
-                break
+                err_msg = "; ".join(pre_baseline.get("errors") or ["Pre-baseline verification failed"])
+                captured_exception = impair.ImpairmentError(f"Pre-baseline verification failed: {err_msg}")
+            else:
+                for sc_id in target_scenarios:
+                    t_sc_start = time.perf_counter()
+                    try:
+                        res = run_scenario_self_test(
+                            sc_id,
+                            scenarios_path=scenarios_path,
+                            dry_run=dry_run,
+                            probe_count=probe_count,
+                            output_jsonl=s5_jsonl_path if sc_id == "S5" else None,
+                            lock_file=target_lock,
+                        )
+                        sc_elapsed = time.perf_counter() - t_sc_start
+                        lc = res.get("lifecycle") or {}
+                        c_att = lc.get("cleanup_attempted", True)
+                        c_ok = lc.get("cleanup_completed", True)
+                        b_att = lc.get("baseline_attempted", True)
+                        b_ok = res.get("post_baseline_verified", False)
+                        if c_att:
+                            cleanups_attempted += 1
+                            if c_ok:
+                                cleanups_succeeded += 1
+                        if b_att:
+                            baselines_attempted += 1
+                            if b_ok is True:
+                                baselines_verified += 1
+                            elif b_ok is False:
+                                baseline_failures += 1
+                        scenarios_results.append({
+                            "scenario_id": sc_id,
+                            "scenario_name": f"Scenario {sc_id}",
+                            "status": "PASS",
+                            "elapsed_sec": round(sc_elapsed, 3),
+                            "details": res.get("details", {}),
+                            "post_baseline_verified": b_ok,
+                            "lifecycle": lc if lc else None,
+                            "error": None
+                        })
+                    except Exception as e:
+                        sc_elapsed = time.perf_counter() - t_sc_start
+                        overall_status = "FAIL"
+                        lc = getattr(e, "lifecycle_state", None)
+                        if isinstance(lc, dict):
+                            if lc.get("cleanup_attempted"):
+                                cleanups_attempted += 1
+                                if lc.get("cleanup_completed"):
+                                    cleanups_succeeded += 1
+                                elif lc.get("cleanup_error"):
+                                    cleanup_exceptions.append(str(lc["cleanup_error"]))
+                            if lc.get("baseline_attempted"):
+                                baselines_attempted += 1
+                                b_ver = lc.get("baseline_verified")
+                                if b_ver is True:
+                                    baselines_verified += 1
+                                elif b_ver is False:
+                                    baseline_failures += 1
+                                    if lc.get("baseline_error"):
+                                        baseline_exceptions.append(str(lc["baseline_error"]))
+                            else:
+                                b_ver = None
+                        else:
+                            # Lifecycle unknown (e.g. failure before scenario execution or mocked runner):
+                            # never infer cleanup or baseline success from missing attributes.
+                            b_ver = None
+                            if getattr(e, "cleanup_error", None):
+                                cleanups_attempted += 1
+                                cleanup_exceptions.append(str(e.cleanup_error))
+                            if getattr(e, "baseline_error", None):
+                                baselines_attempted += 1
+                                baseline_failures += 1
+                                baseline_exceptions.append(str(e.baseline_error))
+                                b_ver = False
+
+                        scenarios_results.append({
+                            "scenario_id": sc_id,
+                            "scenario_name": f"Scenario {sc_id}",
+                            "status": "FAIL",
+                            "elapsed_sec": round(sc_elapsed, 3),
+                            "details": getattr(e, "partial_details", {}) or {},
+                            "post_baseline_verified": b_ver,
+                            "lifecycle": lc,
+                            "error": str(e)
+                        })
+                        captured_exception = e
+                        break
+    except Exception as outer_exc:
+        if captured_exception is None:
+            overall_status = "FAIL"
+            captured_exception = outer_exc
     finally:
         end_time = datetime.now(timezone.utc)
         post_baseline_errors = list(baseline_exceptions)
         post_baseline = {
-            "verified": len(post_baseline_errors) == 0 and baseline_failures == 0,
+            "verified": (
+                len(scenarios_results) > 0
+                and baselines_attempted == len(scenarios_results)
+                and baseline_failures == 0
+                and baselines_verified == len(scenarios_results)
+                and len(post_baseline_errors) == 0
+            ),
             "errors": post_baseline_errors
         }
         lifecycle_guarantees = {
-            "all_cleanups_attempted": cleanups_attempted == len(scenarios_results),
-            "all_baselines_verified": baseline_failures == 0 and baselines_verified == len(scenarios_results),
+            "all_cleanups_attempted": len(scenarios_results) > 0 and cleanups_attempted == len(scenarios_results),
+            "all_baselines_verified": (
+                len(scenarios_results) > 0
+                and baselines_attempted == len(scenarios_results)
+                and baseline_failures == 0
+                and baselines_verified == len(scenarios_results)
+            ),
             "cleanups_attempted": cleanups_attempted,
             "cleanups_succeeded": cleanups_succeeded,
+            "baselines_attempted": baselines_attempted,
             "baselines_verified": baselines_verified,
             "baseline_failures": baseline_failures,
             "cleanup_exceptions": cleanup_exceptions,

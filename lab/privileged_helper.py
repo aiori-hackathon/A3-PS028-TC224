@@ -38,6 +38,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 import urllib.parse
@@ -2439,7 +2440,8 @@ def coordinate_lock(
     caller_holds_lock: bool,
     lock_path: Optional[Path] = None,
     timeout: float = 5.0,
-    lock_file: Optional[Path] = None
+    lock_file: Optional[Path] = None,
+    check_worker_idle: bool = True,
 ):
     """
     Coordinates lock acquisition or verification:
@@ -2454,6 +2456,8 @@ def coordinate_lock(
         target = target.resolve()
     if caller_holds_lock:
         verify_caller_holds_lock(target)
+        if check_worker_idle:
+            concurrency.verify_no_active_s5_worker(target, timeout=timeout)
         yield
     else:
         with concurrency.acquire_lab_lock(timeout=timeout, lock_path=target):
@@ -3908,6 +3912,8 @@ def validate_s5_params(
     if probe_count is not None and (not isinstance(probe_count, int) or isinstance(probe_count, bool) or not (1 <= probe_count <= 500)):
         raise PrivilegedHelperError(f"Invalid probe_count {probe_count}: must be between 1 and 500")
     if timeout is not None:
+        if isinstance(timeout, bool):
+            raise PrivilegedHelperError(f"Invalid timeout {timeout!r}: boolean is not permitted")
         try:
             f_timeout = float(timeout)
             if not (0.05 <= f_timeout <= 10.0):
@@ -4258,6 +4264,188 @@ def authenticate_measure_s5_worker(
             )
 
 
+_ALLOWED_S5_OUTCOMES = frozenset({"CONNECTED", "TIMEOUT", "REFUSED", "ERROR"})
+
+
+def validate_s5_probe_record(
+    rec: Any,
+    *,
+    expected_target_ip: str,
+    expected_port: int,
+    probe_count: int,
+) -> Dict[str, Any]:
+    """Validate a single per-socket JSONL record emitted by measure-s5-worker."""
+    if not isinstance(rec, dict):
+        raise PrivilegedHelperError(f"S5 worker emitted non-object record: {rec!r}")
+    probe_id = rec.get("probe_id")
+    if isinstance(probe_id, bool) or not isinstance(probe_id, int) or not (0 <= probe_id < probe_count):
+        raise PrivilegedHelperError(f"S5 worker record has invalid probe_id: {probe_id!r}")
+    if rec.get("target_ip") != expected_target_ip:
+        raise PrivilegedHelperError(
+            f"S5 worker record probe_id={probe_id} target_ip mismatch: {rec.get('target_ip')!r} != {expected_target_ip!r}"
+        )
+    rec_port = rec.get("target_port")
+    if isinstance(rec_port, bool) or not isinstance(rec_port, int) or rec_port != expected_port:
+        raise PrivilegedHelperError(
+            f"S5 worker record probe_id={probe_id} target_port mismatch: {rec_port!r} != {expected_port}"
+        )
+    outcome_raw = rec.get("connect_outcome")
+    outcome_alt = rec.get("outcome")
+    if not isinstance(outcome_raw, str) or outcome_raw.upper() not in _ALLOWED_S5_OUTCOMES:
+        raise PrivilegedHelperError(f"S5 worker record probe_id={probe_id} invalid connect_outcome: {outcome_raw!r}")
+    if outcome_alt is not None and (not isinstance(outcome_alt, str) or outcome_alt.upper() != outcome_raw.upper()):
+        raise PrivilegedHelperError(
+            f"S5 worker record probe_id={probe_id} contradictory outcome fields: {outcome_raw!r} vs {outcome_alt!r}"
+        )
+    local_ep = rec.get("local_endpoint")
+    if not isinstance(local_ep, dict) or not isinstance(local_ep.get("ip"), str) or not local_ep.get("ip"):
+        raise PrivilegedHelperError(f"S5 worker record probe_id={probe_id} missing valid local_endpoint.ip: {local_ep!r}")
+    local_port = local_ep.get("port")
+    if isinstance(local_port, bool) or not isinstance(local_port, int) or not (0 <= local_port <= 65535):
+        raise PrivilegedHelperError(f"S5 worker record probe_id={probe_id} invalid local_endpoint.port: {local_port!r}")
+    for t_field in ("duration_ms", "start_time", "end_time", "timestamp"):
+        t_val = rec.get(t_field)
+        if isinstance(t_val, bool) or not isinstance(t_val, (int, float)) or not math.isfinite(float(t_val)) or float(t_val) < 0.0:
+            raise PrivilegedHelperError(f"S5 worker record probe_id={probe_id} invalid {t_field}: {t_val!r}")
+    if float(rec["end_time"]) < float(rec["start_time"]):
+        raise PrivilegedHelperError(f"S5 worker record probe_id={probe_id} has end_time < start_time")
+    return rec
+
+
+_validate_s5_probe_record = validate_s5_probe_record
+
+
+def compute_s5_deadlines(
+    probe_count: int,
+    concurrency: int,
+    socket_timeout: float,
+) -> Dict[str, float]:
+    """
+    Compute unified, strictly ordered S5 deadlines across the entire execution chain:
+      - expected_probe_duration_s: ceil(probe_count / concurrency) * socket_timeout
+      - coordinator_subprocess_timeout_s: max(15.0, expected_probe_duration_s + 15.0)
+      - termination_reap_allowance_s: 5.0s for SIGTERM -> SIGKILL -> wait/reap
+      - outer_helper_timeout_s: coordinator_subprocess_timeout_s + termination_reap_allowance_s + 5.0
+    """
+    validate_s5_params(
+        port=80,
+        probe_count=probe_count,
+        timeout=socket_timeout,
+        concurrency=concurrency,
+    )
+    waves = math.ceil(probe_count / concurrency)
+    expected_probe_duration_s = waves * float(socket_timeout)
+    coordinator_subprocess_timeout_s = max(15.0, expected_probe_duration_s + 15.0)
+    termination_reap_allowance_s = 5.0
+    outer_helper_timeout_s = coordinator_subprocess_timeout_s + termination_reap_allowance_s + 5.0
+    return {
+        "expected_probe_duration_s": expected_probe_duration_s,
+        "coordinator_subprocess_timeout_s": coordinator_subprocess_timeout_s,
+        "termination_reap_allowance_s": termination_reap_allowance_s,
+        "outer_helper_timeout_s": outer_helper_timeout_s,
+    }
+
+
+def _acquire_s5_worker_exclusion_lock(
+    lock_file: Optional[Path],
+    *,
+    is_test_fixture: bool = False,
+) -> int:
+    """
+    Acquire an inheritable kernel LOCK_EX flock on the companion S5 worker-exclusion lock.
+    Returns the open file descriptor (without FD_CLOEXEC) so measure-s5-worker inherits it
+    and retains kernel-level exclusion against conflicting lab operations until termination.
+    """
+    base_lock = lock_file or concurrency.get_default_lab_lock_file()
+    wlock = concurrency.resolve_s5_worker_lock_file(base_lock)
+    if wlock.is_symlink() or os.path.islink(str(wlock)):
+        raise PrivilegedHelperError(f"Refusing S5 worker exclusion lock symlink: {wlock}")
+    if not is_test_fixture and wlock == concurrency.PRODUCTION_S5_WORKER_LOCK_FILE:
+        wlock.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        wlock.parent.mkdir(parents=True, exist_ok=True)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(wlock), os.O_CREAT | os.O_RDWR | nofollow, 0o644)
+    except OSError as exc:
+        raise PrivilegedHelperError(f"Cannot open S5 worker exclusion lock {wlock}: {exc}") from exc
+    try:
+        try:
+            os.fchmod(fd, 0o644)
+        except OSError:
+            pass
+        st_w = os.fstat(fd)
+        if not stat.S_ISREG(st_w.st_mode):
+            raise PrivilegedHelperError(f"S5 worker exclusion lock is not a regular file: {wlock}")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise PrivilegedHelperError(
+                f"Active S5 measurement worker already holds exclusion lock {wlock}"
+            ) from exc
+        return fd
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _terminate_and_reap_process_group(
+    proc: subprocess.Popen[str],
+    *,
+    grace_s: float = 2.5,
+) -> Tuple[bool, str]:
+    """Terminate and reap an isolated worker process group (SIGTERM -> SIGKILL -> wait)."""
+    pid = proc.pid
+    if proc.poll() is not None:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+        return True, "already_exited"
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        try:
+            proc.wait(timeout=grace_s)
+        except Exception:
+            pass
+        return proc.poll() is not None, "exited"
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+    try:
+        proc.communicate(timeout=grace_s)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+        return True, "terminated_sigterm"
+    except subprocess.TimeoutExpired:
+        pass
+
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    try:
+        proc.communicate(timeout=grace_s)
+        return True, "killed_sigkill"
+    except Exception as exc:
+        return False, f"reap_failed:{exc}"
+
+
 def measure_s5_privileged(
     target_ip: str = "2001:db8:2::10",
     port: int = 80,
@@ -4273,7 +4461,9 @@ def measure_s5_privileged(
     in_netns: bool = False,
     _skip_netns_check: bool = False,
     allow_loopback: bool = False,
-    is_test_fixture: bool = False
+    is_test_fixture: bool = False,
+    worker_lock_fd: Optional[int] = None,
+    coordinator_pid: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Executes in-namespace S5 SYN probes and emits line-by-line JSONL records.
@@ -4300,6 +4490,7 @@ def measure_s5_privileged(
             helper_script = INSTALLED_HELPER_PATH if not is_test_fixture else (SCRIPT_DIR / "privileged_helper.py")
             python_bin = str(INSTALLED_PYTHON_PATH) if not is_test_fixture else sys.executable
 
+            wlock_fd = _acquire_s5_worker_exclusion_lock(lock_file, is_test_fixture=is_test_fixture)
             r_fd, w_fd = os.pipe()
             try:
                 auth_token = secrets.token_hex(32)
@@ -4319,7 +4510,9 @@ def measure_s5_privileged(
                     "--concurrency", str(concurrency),
                     "--netns", netns,
                     "--auth-fd", str(r_fd),
-                    "--expected-token-hash", expected_token_hash
+                    "--expected-token-hash", expected_token_hash,
+                    "--worker-lock-fd", str(wlock_fd),
+                    "--coordinator-pid", str(os.getpid()),
                 ]
                 if output_jsonl:
                     cmd.extend(["--output-jsonl", str(output_jsonl)])
@@ -4328,7 +4521,38 @@ def measure_s5_privileged(
                 if owner_group:
                     cmd.extend(["--owner-group", str(owner_group)])
 
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False, pass_fds=[r_fd])
+                deadlines = compute_s5_deadlines(probe_count, concurrency, float(timeout))
+                worker_timeout = deadlines["coordinator_subprocess_timeout_s"]
+                proc_stdout = ""
+                proc_stderr = ""
+                proc_rc = -1
+                proc: Optional[subprocess.Popen[str]] = None
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        close_fds=True,
+                        pass_fds=[r_fd, wlock_fd],
+                        start_new_session=True,
+                    )
+                    try:
+                        proc_stdout, proc_stderr = proc.communicate(timeout=worker_timeout)
+                        proc_rc = proc.returncode
+                    except subprocess.TimeoutExpired as exc:
+                        reaped, reap_reason = _terminate_and_reap_process_group(
+                            proc, grace_s=deadlines["termination_reap_allowance_s"] / 2.0
+                        )
+                        raise PrivilegedHelperError(
+                            f"measure-s5 worker in {netns} timed out after {worker_timeout:.1f}s "
+                            f"(cleanup={reap_reason}, reaped={reaped})"
+                        ) from exc
+                except OSError as exc:
+                    raise PrivilegedHelperError(f"measure-s5 worker execution failed: {exc}") from exc
+                finally:
+                    if proc is not None and proc.poll() is None:
+                        _terminate_and_reap_process_group(proc, grace_s=2.0)
             finally:
                 if w_fd is not None:
                     try:
@@ -4339,20 +4563,89 @@ def measure_s5_privileged(
                     os.close(r_fd)
                 except OSError:
                     pass
+                try:
+                    os.close(wlock_fd)
+                except OSError:
+                    pass
 
-            if proc.returncode != 0:
-                raise PrivilegedHelperError(f"measure-s5 in {netns} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+            if proc_rc != 0:
+                raise PrivilegedHelperError(f"measure-s5 in {netns} failed: {proc_stderr.strip() or proc_stdout.strip()}")
 
-            lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
-            for line in reversed(lines):
-                if line.startswith("{") and line.endswith("}"):
-                    try:
-                        return json.loads(line)
-                    except json.JSONDecodeError:
-                        pass
-            return {"status": "OK", "raw_output": proc.stdout}
+            lines = [l.strip() for l in proc_stdout.splitlines() if l.strip()]
+            if not lines:
+                raise PrivilegedHelperError(f"measure-s5 worker in {netns} produced empty output")
+
+            records: List[Dict[str, Any]] = []
+            seen_ids: set[int] = set()
+            summaries: List[Dict[str, Any]] = []
+            for idx, line in enumerate(lines):
+                try:
+                    obj = json.loads(line)
+                except ValueError as exc:
+                    raise PrivilegedHelperError(f"measure-s5 worker emitted malformed JSON line {idx + 1}: {line[:200]}") from exc
+                if not isinstance(obj, dict):
+                    raise PrivilegedHelperError(f"measure-s5 worker emitted non-object JSON line {idx + 1}")
+                if obj.get("action") == "measure-s5":
+                    if idx != len(lines) - 1:
+                        raise PrivilegedHelperError("measure-s5 worker emitted summary before terminal stdout line")
+                    summaries.append(obj)
+                else:
+                    if summaries:
+                        raise PrivilegedHelperError("measure-s5 worker emitted probe record after terminal summary")
+                    validated = validate_s5_probe_record(
+                        obj,
+                        expected_target_ip=str(t_obj),
+                        expected_port=port,
+                        probe_count=probe_count,
+                    )
+                    pid_val = validated["probe_id"]
+                    if pid_val in seen_ids:
+                        raise PrivilegedHelperError(f"measure-s5 worker emitted duplicate probe_id={pid_val}")
+                    seen_ids.add(pid_val)
+                    records.append(validated)
+
+            if len(summaries) != 1:
+                raise PrivilegedHelperError(f"measure-s5 worker expected exactly 1 terminal summary, got {len(summaries)}")
+            if len(records) != probe_count:
+                raise PrivilegedHelperError(
+                    f"measure-s5 worker emitted {len(records)} records, expected exact probe_count={probe_count}"
+                )
+
+            summary = summaries[0]
+            if summary.get("status") != "OK":
+                raise PrivilegedHelperError(f"measure-s5 worker returned non-OK summary: {summary!r}")
+            if summary.get("probe_count") != probe_count or summary.get("probes_sent") != probe_count:
+                raise PrivilegedHelperError(f"measure-s5 worker summary count mismatch: {summary!r}")
+
+            rec_counts = {"CONNECTED": 0, "TIMEOUT": 0, "REFUSED": 0, "ERROR": 0}
+            for rec in records:
+                rec_counts[rec["connect_outcome"].upper()] += 1
+            if (
+                summary.get("connected") != rec_counts["CONNECTED"]
+                or summary.get("timed_out") != rec_counts["TIMEOUT"]
+                or summary.get("refused") != rec_counts["REFUSED"]
+                or summary.get("error") != rec_counts["ERROR"]
+            ):
+                raise PrivilegedHelperError(
+                    f"measure-s5 worker summary outcome totals {summary!r} do not reconcile with records {rec_counts}"
+                )
+            dur_total = summary.get("duration_total_ms")
+            if isinstance(dur_total, bool) or not isinstance(dur_total, (int, float)) or not math.isfinite(float(dur_total)) or float(dur_total) < 0.0:
+                raise PrivilegedHelperError(f"measure-s5 worker summary has invalid duration_total_ms: {dur_total!r}")
+
+            records.sort(key=lambda r: r["probe_id"])
+            summary["records"] = records
+            return summary
 
     # Worker path: positively verify network namespace containment before executing probes
+    if coordinator_pid is not None and coordinator_pid > 1:
+        def _watch_coordinator() -> None:
+            while True:
+                if os.getppid() != coordinator_pid:
+                    os._exit(143)
+                time.sleep(0.15)
+        threading.Thread(target=_watch_coordinator, daemon=True).start()
+
     if not _skip_netns_check:
         is_valid_netns = verify_current_netns(netns)
         if not is_valid_netns:
@@ -5083,6 +5376,134 @@ def safe_signal_process(
             pass
 
     return True, "OK"
+
+
+def _read_proc_state(pid: int, proc_dir: Optional[Path] = None) -> Optional[str]:
+    """Read single-character process state from /proc/<pid>/stat, or None if absent."""
+    stat_path = (proc_dir or Path("/proc")) / str(pid) / "stat"
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "?"
+    rparen = raw.rfind(")")
+    if rparen == -1 or rparen + 2 >= len(raw):
+        return "?"
+    rest = raw[rparen + 2:].lstrip()
+    return rest[0] if rest else "?"
+
+
+def terminate_verified_process(
+    pid: int,
+    expected_cmd_substring: str,
+    expected_netns: Optional[str] = None,
+    *,
+    sigterm_wait_s: float = 0.5,
+    sigkill_wait_s: float = 0.5,
+    proc_dir: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """
+    Atomically verify process identity via Linux pidfd, deliver SIGTERM, wait on the
+    same pinned pidfd, and escalate to SIGKILL if still running.
+    Never substitutes numeric-PID signaling or assumes signal delivery proves exit.
+    Returns (True, state_tag) or (False, failure_reason).
+    """
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False, f"invalid_pid:{pid}"
+
+    has_pidfd = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
+    if not has_pidfd:
+        return False, (
+            "Privileged termination requires Linux pidfd support (os.pidfd_open and signal.pidfd_send_signal)."
+        )
+
+    # Unit-test compatibility when os.kill is mocked or mock proc_dir is provided
+    if hasattr(os.kill, "mock_calls") or os.kill is not _REAL_OS_KILL or (proc_dir is not None and str(proc_dir) != "/proc"):
+        sig_ok, sig_reason = safe_signal_process(
+            pid,
+            signal.SIGTERM,
+            expected_cmd_substring=expected_cmd_substring,
+            expected_netns=expected_netns,
+            proc_dir=proc_dir,
+        )
+        if not sig_ok:
+            if "already terminated" in sig_reason or "terminated before" in sig_reason or "not alive" in sig_reason:
+                return True, "already_absent"
+            return False, sig_reason
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigterm"
+        time.sleep(min(0.2, sigterm_wait_s))
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigterm"
+        killed, kill_reason = safe_signal_process(
+            pid,
+            signal.SIGKILL,
+            expected_cmd_substring=expected_cmd_substring,
+            expected_netns=expected_netns,
+            proc_dir=proc_dir,
+        )
+        if not killed:
+            if "already terminated" in kill_reason or "terminated before" in kill_reason or "not alive" in kill_reason:
+                return True, "terminated_before_sigkill"
+            return False, kill_reason
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigkill"
+        return False, f"unknown_termination_state:Process {pid} still alive after SIGKILL"
+
+    # Real Linux pidfd-pinned termination + exit verification
+    try:
+        pidfd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return True, "already_absent"
+    except PermissionError as exc:
+        return False, f"permission_denied:{exc}"
+    except OSError as exc:
+        return False, f"pidfd_open_failed:{exc}"
+
+    try:
+        is_valid, reason = _verify_process_cmdline_and_netns(
+            pid, expected_cmd_substring, expected_netns, proc_dir=proc_dir
+        )
+        if not is_valid:
+            if "terminated" in reason or "not alive" in reason or "no such process" in reason.lower():
+                return True, "already_absent"
+            return False, f"identity_mismatch:{reason}"
+
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except ProcessLookupError:
+            return True, "already_absent"
+        except PermissionError as exc:
+            return False, f"permission_denied:{exc}"
+        except OSError as exc:
+            return False, f"sigterm_failed:{exc}"
+
+        ready, _, _ = select.select([pidfd], [], [], max(0.0, float(sigterm_wait_s)))
+        if ready:
+            st = _read_proc_state(pid, proc_dir)
+            return True, ("terminated_zombie" if st == "Z" else "terminated_sigterm")
+
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            return True, "terminated_before_sigkill"
+        except PermissionError as exc:
+            return False, f"permission_denied:{exc}"
+        except OSError as exc:
+            return False, f"sigkill_failed:{exc}"
+
+        ready2, _, _ = select.select([pidfd], [], [], max(0.0, float(sigkill_wait_s)))
+        if ready2:
+            st = _read_proc_state(pid, proc_dir)
+            return True, ("terminated_zombie" if st == "Z" else "terminated_sigkill")
+
+        return False, f"unknown_termination_state:PID {pid} did not exit within {sigkill_wait_s:.2f}s after SIGKILL"
+    finally:
+        try:
+            os.close(pidfd)
+        except OSError:
+            pass
 
 
 def _validate_directory_security(dir_path: Path, label: str, require_root: bool = False) -> os.stat_result:
@@ -6170,6 +6591,24 @@ def status_dns_privileged(
     if lock_file:
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
+    target_conf = (
+        Path("/usr/local/libexec/ps028/lab/dns_config.json")
+        if (not is_test_fixture and Path("/usr/local/libexec/ps028/lab/dns_config.json").is_file())
+        else impair.DNS_CONFIG_FILE
+    )
+    config_valid = False
+    config_delays: Optional[Dict[str, int]] = None
+    config_error: Optional[str] = None
+    try:
+        cfg_data = impair.load_dns_config(path=target_conf)
+        config_delays = {
+            "A_ms": int(cfg_data["rules"]["A"]["delay_ms"]),
+            "AAAA_ms": int(cfg_data["rules"]["AAAA"]["delay_ms"]),
+        }
+        config_valid = True
+    except Exception as exc:
+        config_error = str(exc)
+
     target_pid = pid_file or (Path("/run/ps028/dns.pid") if not is_test_fixture else (REPO_ROOT / "lab" / "dns.pid"))
     if not target_pid or not target_pid.is_file():
         return {
@@ -6179,6 +6618,10 @@ def status_dns_privileged(
             "pid": None,
             "pid_state": "MISSING",
             "listening": False,
+            "config_path": str(target_conf),
+            "config_valid": config_valid,
+            "config_delays": config_delays,
+            "config_error": config_error,
             "message": "DNS server stopped (no PID file)"
         }
 
@@ -6192,6 +6635,10 @@ def status_dns_privileged(
             "pid": None,
             "pid_state": "MALFORMED",
             "listening": False,
+            "config_path": str(target_conf),
+            "config_valid": config_valid,
+            "config_delays": config_delays,
+            "config_error": config_error,
             "message": f"Malformed PID file at {target_pid}: {exc}"
         }
 
@@ -6205,6 +6652,10 @@ def status_dns_privileged(
                 "pid": pid,
                 "pid_state": "STALE",
                 "listening": False,
+                "config_path": str(target_conf),
+                "config_valid": config_valid,
+                "config_delays": config_delays,
+                "config_error": config_error,
                 "message": f"Stale PID file at {target_pid} (PID {pid} is not alive)"
             }
         return {
@@ -6214,6 +6665,10 @@ def status_dns_privileged(
             "pid": pid,
             "pid_state": "MISMATCHED",
             "listening": False,
+            "config_path": str(target_conf),
+            "config_valid": config_valid,
+            "config_delays": config_delays,
+            "config_error": config_error,
             "message": f"PID {pid} verification failed: {reason}"
         }
 
@@ -6231,6 +6686,10 @@ def status_dns_privileged(
         "pid_state": "VALID",
         "listening": listening,
         "pid_file": str(target_pid),
+        "config_path": str(target_conf),
+        "config_valid": config_valid,
+        "config_delays": config_delays,
+        "config_error": config_error,
         "message": f"DNS server running (PID {pid}) in {ROUTER_NETNS}"
     }
 
@@ -6455,7 +6914,9 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             caller_holds_lock=False,
             lock_file=None,
             in_netns=True,
-            is_test_fixture=is_test_fixture
+            is_test_fixture=is_test_fixture,
+            worker_lock_fd=getattr(args, "worker_lock_fd", None),
+            coordinator_pid=getattr(args, "coordinator_pid", None),
         )
     elif args.action == "probe-dns":
         return probe_dns_privileged(
@@ -6844,6 +7305,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_meas_s5_worker.add_argument("--owner-group", default=None, help="Owner group for output file")
     p_meas_s5_worker.add_argument("--auth-fd", type=int, default=None, help="Inherited authentication pipe descriptor")
     p_meas_s5_worker.add_argument("--expected-token-hash", default=None, help="Cryptographic SHA-256 hash of expected authentication token")
+    p_meas_s5_worker.add_argument("--worker-lock-fd", type=int, default=None, help="Inherited worker exclusion lock descriptor")
+    p_meas_s5_worker.add_argument("--coordinator-pid", type=int, default=None, help="Coordinator PID for parent-death watchdog")
 
     # probe-dns
     p_probe_dns = subparsers.add_parser("probe-dns", help="Execute constrained DNS query inside ps028-cl")

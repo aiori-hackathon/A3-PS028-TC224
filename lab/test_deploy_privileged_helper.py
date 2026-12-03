@@ -5422,5 +5422,322 @@ TIMESTAMP=1794900000
         self.assertEqual(st_after.st_nlink, 1)
 
 
+class TestRootLevelPycacheCompatibility(TestDeployPrivilegedHelperTransactional):
+    """Focused regression coverage for root-level __pycache__/privileged_helper.<tag>.pyc compatibility."""
+
+    def test_109_root_level_helper_cache_accepted_alongside_lab_caches_and_upgrade(self):
+        """Genuine root-level helper cache + lab caches pass dry-run and transactional upgrade without copying old cache."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        # Generate genuine root-level helper cache + canonical lab-module cache
+        root_cache_dir = self.target_dir / "__pycache__"
+        root_cache_dir.mkdir(mode=0o755)
+        helper_src = self.target_dir / "privileged_helper.py"
+        helper_pyc = Path(importlib.util.cache_from_source(str(helper_src)))
+        py_compile.compile(str(helper_src), cfile=str(helper_pyc))
+        helper_pyc.chmod(0o640)
+
+        lab_cache_dir = self.target_dir / "lab" / "__pycache__"
+        lab_cache_dir.mkdir(mode=0o755)
+        id_src = self.target_dir / "lab" / "identity.py"
+        id_pyc = Path(importlib.util.cache_from_source(str(id_src)))
+        py_compile.compile(str(id_src), cfile=str(id_pyc))
+        id_pyc.chmod(0o644)
+
+        res_dry = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+        self.assertEqual(res_dry.returncode, 0, f"Dry-run failed:\n{res_dry.stderr}")
+
+        # Transactional upgrade from installation with root-level cache succeeds and does not copy old cache
+        (self.mock_repo / "lab" / "identity.py").write_text("# v2 identity\n")
+        subprocess.run(["git", "add", "."], cwd=self.mock_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "v2"], cwd=self.mock_repo, check=True, capture_output=True)
+        v2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mock_repo, text=True).strip()
+
+        res_up = self._run_deploy(extra_args=["--release-sha", v2_sha])
+        self.assertEqual(res_up.returncode, 0, f"Upgrade failed:\n{res_up.stderr}")
+        self.assertFalse((self.target_dir / "__pycache__").exists(), "New release must not inherit old __pycache__")
+        manifest = json.loads((self.target_dir / "deployment_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["release_sha"], v2_sha)
+        self.assertFalse(any("__pycache__" in f["path"] for f in manifest["files"]))
+
+    def test_110_root_level_helper_cache_security_rejection_matrix(self):
+        """Reject unpermitted modules, wrong tag, non-pyc, malformed/bad magic, stale/mismatched source, symlinks, bad modes, hard links, nested dirs, modified source, unmanifested files."""
+        res1 = self._run_deploy()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        root_cache_dir = self.target_dir / "__pycache__"
+        root_cache_dir.mkdir(mode=0o755)
+        helper_src = self.target_dir / "privileged_helper.py"
+        helper_pyc = Path(importlib.util.cache_from_source(str(helper_src)))
+        py_compile.compile(str(helper_src), cfile=str(helper_pyc))
+        helper_pyc.chmod(0o640)
+        valid_pyc_bytes = helper_pyc.read_bytes()
+
+        def assert_dry_run_fails(substr: str):
+            res = self._run_deploy(extra_args=["--dry-run", "--release-sha", self.commit_sha])
+            self.assertNotEqual(res.returncode, 0, f"Expected failure containing {substr!r}, got rc=0")
+            self.assertIn(substr, res.stderr)
+
+        # 1. Unexpected root-level module
+        other_pyc = root_cache_dir / f"other_module.{sys.implementation.cache_tag}.pyc"
+        other_pyc.write_bytes(valid_pyc_bytes)
+        other_pyc.chmod(0o640)
+        try:
+            assert_dry_run_fails("Unexpected or unpermitted file in bytecode cache")
+        finally:
+            other_pyc.unlink()
+
+        # 2. Incorrect interpreter cache tag
+        wrong_tag = root_cache_dir / "privileged_helper.cpython-399.pyc"
+        wrong_tag.write_bytes(valid_pyc_bytes)
+        wrong_tag.chmod(0o640)
+        try:
+            assert_dry_run_fails("Unexpected or unpermitted file in bytecode cache")
+        finally:
+            wrong_tag.unlink()
+
+        # 3. Non-pyc file
+        txt_file = root_cache_dir / "notes.txt"
+        txt_file.write_text("not bytecode\n")
+        txt_file.chmod(0o640)
+        try:
+            assert_dry_run_fails("Unexpected or unpermitted file in bytecode cache")
+        finally:
+            txt_file.unlink()
+
+        # 4. Truncated / invalid magic
+        helper_pyc.write_bytes(b"BAD!" + valid_pyc_bytes[4:])
+        try:
+            assert_dry_run_fails("invalid magic number or corrupted header")
+        finally:
+            helper_pyc.write_bytes(valid_pyc_bytes)
+
+        helper_pyc.write_bytes(valid_pyc_bytes[:10])
+        try:
+            assert_dry_run_fails("invalid magic number or corrupted header")
+        finally:
+            helper_pyc.write_bytes(valid_pyc_bytes)
+
+        # 5. Malformed marshalled code object (valid header, corrupt body)
+        helper_pyc.write_bytes(valid_pyc_bytes[:16] + b"\xff\xff\xff\xff")
+        try:
+            assert_dry_run_fails("invalid marshalled code object")
+        finally:
+            helper_pyc.write_bytes(valid_pyc_bytes)
+
+        # 6. Source-correspondence mismatch (compiled from another source file)
+        other_src = self.temp_dir / "other_src.py"
+        other_src.write_text("x = 1\n")
+        alt_pyc = self.temp_dir / "alt.pyc"
+        py_compile.compile(str(other_src), cfile=str(alt_pyc))
+        helper_pyc.write_bytes(alt_pyc.read_bytes())
+        try:
+            assert_dry_run_fails("header mismatch with source")
+        finally:
+            helper_pyc.write_bytes(valid_pyc_bytes)
+
+        # 7. Hard-linked cache file (st_nlink > 1)
+        hard_link = self.temp_dir / "hard_link.pyc"
+        os.link(helper_pyc, hard_link)
+        try:
+            assert_dry_run_fails("unexpected hard link count")
+        finally:
+            hard_link.unlink()
+
+        # 8. Symlink file inside __pycache__
+        helper_pyc.unlink()
+        sym_target = self.temp_dir / "sym_target.pyc"
+        sym_target.write_bytes(valid_pyc_bytes)
+        helper_pyc.symlink_to(sym_target)
+        try:
+            assert_dry_run_fails("Symlink detected")
+        finally:
+            helper_pyc.unlink()
+            helper_pyc.write_bytes(valid_pyc_bytes)
+            helper_pyc.chmod(0o640)
+
+        # 9. Unsafe file permissions (0666) and special bits (04640)
+        helper_pyc.chmod(0o666)
+        try:
+            assert_dry_run_fails("group- or world-writable")
+        finally:
+            helper_pyc.chmod(0o640)
+
+        helper_pyc.chmod(0o4640)
+        try:
+            assert_dry_run_fails("special bits")
+        finally:
+            helper_pyc.chmod(0o640)
+
+        # 10. Nested directory inside __pycache__
+        nested = root_cache_dir / "nested"
+        nested.mkdir(mode=0o755)
+        try:
+            assert_dry_run_fails("Nested directory inside bytecode cache is forbidden")
+        finally:
+            nested.rmdir()
+
+        # 11. Unsafe directory permissions (0777) and symlink __pycache__ directory
+        root_cache_dir.chmod(0o777)
+        try:
+            assert_dry_run_fails("group- or world-writable")
+        finally:
+            root_cache_dir.chmod(0o755)
+
+        # 12. Unmanifested executable source file alongside valid cache
+        rogue_py = self.target_dir / "rogue.py"
+        rogue_py.write_text("print('rogue')\n")
+        rogue_py.chmod(0o755)
+        try:
+            assert_dry_run_fails("Unmanifested file detected")
+        finally:
+            rogue_py.unlink()
+
+        # 13. Modified manifested source rejected even when cache is freshly recompiled for it
+        orig_src = helper_src.read_bytes()
+        try:
+            helper_src.write_text("# tampered helper\n")
+            py_compile.compile(str(helper_src), cfile=str(helper_pyc))
+            helper_pyc.chmod(0o640)
+            assert_dry_run_fails("hash mismatch")
+        finally:
+            helper_src.write_bytes(orig_src)
+            py_compile.compile(str(helper_src), cfile=str(helper_pyc))
+            helper_pyc.chmod(0o640)
+
+        # 14. Symlink __pycache__ directory
+        shutil.rmtree(root_cache_dir)
+        ext_cache = self.temp_dir / "ext_cache"
+        ext_cache.mkdir(mode=0o755)
+        root_cache_dir.symlink_to(ext_cache)
+        try:
+            assert_dry_run_fails("Symlink directory detected")
+        finally:
+            root_cache_dir.unlink()
+
+    def test_111_companion_s5_worker_lock_guard_matrix(self):
+        """
+        Verify strict O_NOFOLLOW/O_NONBLOCK/O_CLOEXEC + flock(LOCK_EX|LOCK_NB) inspection
+        of the companion s5_worker.lock in an isolated fixture runtime directory.
+        """
+        rdir_run = self.temp_dir / "rt_run"
+        rdir_log = self.temp_dir / "rt_log"
+        rdir_lib = self.temp_dir / "rt_lib"
+        for d in (rdir_run, rdir_log, rdir_lib):
+            d.mkdir(mode=0o755)
+        rt_env = self.env.copy()
+        rt_env["PS028_TEST_RUNTIME_DIRS"] = f"{rdir_run} {rdir_log} {rdir_lib}"
+
+        def run_with_rt(extra_env=None):
+            e = rt_env.copy()
+            if extra_env:
+                e.update(extra_env)
+            return subprocess.run(
+                [str(DEPLOY_SCRIPT)],
+                env=e,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+
+        # 1. Absent companion lock accepted
+        res_abs = run_with_rt()
+        self.assertEqual(res_abs.returncode, 0, res_abs.stderr)
+
+        wlock = rdir_run / "s5_worker.lock"
+
+        # 2. Valid unlocked companion lock (0644 regular single-link) accepted
+        wlock.write_text("", encoding="utf-8")
+        wlock.chmod(0o644)
+        res_ok = run_with_rt()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        # 3. Actively held companion lock (real kernel flock contention) rejected
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl, sys, time; f=open(sys.argv[1],'r'); fcntl.flock(f, fcntl.LOCK_EX); print('HELD', flush=True); time.sleep(10)", str(wlock)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "HELD")
+            res_held = run_with_rt()
+            self.assertNotEqual(res_held.returncode, 0)
+            self.assertIn("Active S5 measurement worker holds exclusion lock", res_held.stderr)
+        finally:
+            holder.kill()
+            holder.wait(timeout=2.0)
+
+        # 4. Symlink and dangling symlink rejected
+        wlock.unlink()
+        target_f = self.temp_dir / "sym_target.lock"
+        target_f.write_text("", encoding="utf-8")
+        wlock.symlink_to(target_f)
+        res_sym = run_with_rt()
+        self.assertNotEqual(res_sym.returncode, 0)
+        self.assertIn("symlink", res_sym.stderr.lower())
+
+        wlock.unlink()
+        wlock.symlink_to(self.temp_dir / "dangling_target.lock")
+        res_dang = run_with_rt()
+        self.assertNotEqual(res_dang.returncode, 0)
+        self.assertIn("symlink", res_dang.stderr.lower())
+        wlock.unlink()
+
+        # 5. FIFO rejected without hanging (O_NONBLOCK)
+        os.mkfifo(str(wlock), 0o644)
+        res_fifo = run_with_rt()
+        self.assertNotEqual(res_fifo.returncode, 0)
+        self.assertIn("not a regular file", res_fifo.stderr)
+        wlock.unlink()
+
+        # 6. Directory and hard-linked file rejected
+        wlock.mkdir(mode=0o755)
+        res_dir = run_with_rt()
+        self.assertNotEqual(res_dir.returncode, 0)
+        self.assertIn("not a regular file", res_dir.stderr)
+        wlock.rmdir()
+
+        wlock.write_text("", encoding="utf-8")
+        wlock.chmod(0o644)
+        hard_link = self.temp_dir / "s5_worker_hardlink.lock"
+        os.link(wlock, hard_link)
+        res_hl = run_with_rt()
+        self.assertNotEqual(res_hl.returncode, 0)
+        self.assertIn("hard link count", res_hl.stderr)
+        hard_link.unlink()
+
+        # 7. Unsafe mode rejected (0666, 0640, 04644)
+        for bad_mode in (0o666, 0o640, 0o4644):
+            wlock.chmod(bad_mode)
+            res_mode = run_with_rt()
+            self.assertNotEqual(res_mode.returncode, 0, f"Mode {oct(bad_mode)} should be rejected")
+            self.assertIn("unsafe mode", res_mode.stderr.lower())
+        wlock.chmod(0o644)
+
+        # 8. Unexpected ownership rejected when AUDIT_ROOT_FLAG=1 (non-root owner of wlock)
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        guard_start = '    local s5_wlock="${RUNTIME_DIRS[0]}/s5_worker.lock"\n    python3 -I -c \'\n'
+        guard_end = '\n\' "${s5_wlock}" "${AUDIT_ROOT_FLAG}" "${IS_TEST_FIXTURE}"'
+        g_idx = script_text.index(guard_start) + len(guard_start)
+        ge_idx = script_text.index(guard_end, g_idx)
+        guard_py = script_text[g_idx:ge_idx]
+        res_own = subprocess.run(
+            [sys.executable, "-I", "-c", guard_py, str(wlock), "1", "0"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res_own.returncode, 0)
+        self.assertIn("unexpected ownership", res_own.stderr.lower())
+
+        # 9. Unexpected inspection failure (unreadable mode 0000 -> open EACCES or unsafe mode) fails closed without deleting lock
+        wlock.chmod(0o000)
+        res_perm = run_with_rt()
+        self.assertNotEqual(res_perm.returncode, 0)
+        self.assertTrue(wlock.exists(), "Malformed lock must not be deleted automatically")
+        wlock.chmod(0o644)
+
+
 if __name__ == "__main__":
     unittest.main()

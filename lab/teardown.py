@@ -199,43 +199,26 @@ def stop_process_by_pid_file(
             pid_file.unlink(missing_ok=True)
             return True, None
 
-    # Send SIGTERM via race-free pidfd signaling
+    # Send SIGTERM/SIGKILL via pinned pidfd and positively verify exit
     try:
         if SCRIPT_DIR == Path("/usr/local/libexec/ps028/lab"):
-            from privileged_helper import safe_signal_process
+            from privileged_helper import terminate_verified_process
         else:
-            from lab.privileged_helper import safe_signal_process
+            from lab.privileged_helper import terminate_verified_process
         cmd_sub = "dns_server.py" if "dns" in process_name.lower() else "nginx"
         netns_val = "ps028-rt" if "dns" in process_name.lower() else "ps028-sv"
-        sig_ok, sig_reason = safe_signal_process(
+        term_ok, term_state = terminate_verified_process(
             pid,
-            signal.SIGTERM,
             expected_cmd_substring=cmd_sub,
-            expected_netns=netns_val
+            expected_netns=netns_val,
         )
-        if not sig_ok and "already terminated" not in sig_reason and "terminated before" not in sig_reason:
-            return False, f"Safe signaling failed for PID {pid}: {sig_reason}"
-        time.sleep(0.2)
-        try:
-            if _is_process_alive(pid):
-                time.sleep(0.3)
-                killed, reason = safe_signal_process(
-                    pid,
-                    signal.SIGKILL,
-                    expected_cmd_substring=cmd_sub,
-                    expected_netns=netns_val
-                )
-                if not killed and _is_process_alive(pid):
-                    return False, f"Cannot stop {process_name}: {reason}"
-        except OSError as exc:
-            return False, f"Cannot verify shutdown of {process_name}: {exc}"
-    except ProcessLookupError:
-        pass
+        if not term_ok:
+            return False, f"Failed to stop {process_name} (PID {pid}): {term_state}"
     except Exception as e:
         return False, f"Failed to signal {process_name} (PID {pid}): {e}"
 
     pid_file.unlink(missing_ok=True)
-    impair.log_ok(f"Stopped verified {process_name} (PID {pid}).")
+    impair.log_ok(f"Stopped verified {process_name} (PID {pid}) ({term_state}).")
     return True, None
 
 
@@ -534,6 +517,7 @@ def teardown_lab(
                     can_delete_namespaces = False
 
         # Stage 2: Stop Lab-Managed Services
+        service_stop_failed = False
         if topo_status != "ABSENT":
             impair.log_info("Teardown Stage 2: Stopping verified lab-managed services...")
             dns_pid_path = dns_pid_file or DEFAULT_DNS_PID_FILE
@@ -543,23 +527,36 @@ def teardown_lab(
             )
             if not dns_ok:
                 failures.append(f"stop_dns:{dns_err}")
+                service_stop_failed = True
 
             nginx_ok, nginx_err = stop_process_by_pid_file(
                 nginx_pid_path, "Nginx Measurement Endpoint", dry_run=dry_run, verifier=process_verifier
             )
             if not nginx_ok:
                 failures.append(f"stop_nginx:{nginx_err}")
+                service_stop_failed = True
+
+            if service_stop_failed:
+                impair.log_error(
+                    "Service termination failed or could not be positively verified. "
+                    "Aborting resolver cleanup and namespace deletion to preserve recovery state."
+                )
+                failures.append("abort_topology_deletion:service_termination_failed")
+                can_delete_namespaces = False
 
         # Stage 3: Clean Owned Resolver Configuration
-        impair.log_info("Teardown Stage 3: Cleaning owned client resolver configuration...")
-        resolv_ok, resolv_err = clean_owned_resolver(dry_run=dry_run)
-        if not resolv_ok:
-            failures.append(f"clean_resolver:{resolv_err}")
+        if service_stop_failed:
+            impair.log_warn("Skipping resolver configuration cleanup because service termination failed.")
+        else:
+            impair.log_info("Teardown Stage 3: Cleaning owned client resolver configuration...")
+            resolv_ok, resolv_err = clean_owned_resolver(dry_run=dry_run)
+            if not resolv_ok:
+                failures.append(f"clean_resolver:{resolv_err}")
 
         # Stage 4: Remove Project Network Topology
         impair.log_info("Teardown Stage 4: Removing project network namespaces and interfaces...")
         if not can_delete_namespaces:
-            impair.log_warn("Skipping removal of project network namespaces because restoration failed or active scenario could not be cleared.")
+            impair.log_warn("Skipping removal of project network namespaces because restoration or service termination failed.")
         elif topo_status == "ABSENT":
             # Only clean dangling host interfaces, skip namespace deletion calls
             dangling_failures = []
