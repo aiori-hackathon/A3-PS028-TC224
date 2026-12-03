@@ -7485,6 +7485,84 @@ with c.acquire_lab_lock(lock_path=lf):
                 except ProcessLookupError:
                     pass
 
+    def test_s5_worker_coordinator_watchdog_real_subprocess_and_import(self):
+        """
+        Real isolated subprocess regression for S5 worker parent-death watchdog initialization:
+        exercises genuine threading.Thread creation (no mocks) and parent-PID monitoring
+        against a local 127.0.0.1 listening socket without requiring live netns.
+        """
+        import socket as _sock
+        srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        open_port = srv.getsockname()[1]
+        try:
+            worker_code = (
+                "import json, os, sys\n"
+                "import lab.privileged_helper as ph\n"
+                "res = ph.measure_s5_privileged(\n"
+                "    target_ip='127.0.0.1',\n"
+                "    port=int(sys.argv[1]),\n"
+                "    probe_count=1,\n"
+                "    timeout=0.5,\n"
+                "    concurrency=1,\n"
+                "    netns='ps028-cl',\n"
+                "    in_netns=True,\n"
+                "    _skip_netns_check=True,\n"
+                "    allow_loopback=True,\n"
+                "    is_test_fixture=True,\n"
+                "    coordinator_pid=os.getppid(),\n"
+                ")\n"
+                "print(json.dumps(res), flush=True)\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = f"{priv_helper.REPO_ROOT}:{priv_helper.REPO_ROOT / 'lab'}"
+            proc = subprocess.run(
+                [sys.executable, "-c", worker_code, str(open_port)],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                env=env,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Worker watchdog initialization failed (rc={proc.returncode}): stderr={proc.stderr!r}",
+            )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            summary = json.loads(lines[-1])
+            self.assertEqual(summary["status"], "OK")
+            self.assertEqual(summary["connected"], 1)
+
+            # Parent-death watchdog exits 143 when coordinator_pid does not match os.getppid()
+            mismatch_code = (
+                "import sys\n"
+                "import lab.privileged_helper as ph\n"
+                "ph.measure_s5_privileged(\n"
+                "    target_ip='127.0.0.1',\n"
+                "    port=int(sys.argv[1]),\n"
+                "    probe_count=1,\n"
+                "    timeout=2.0,\n"
+                "    concurrency=1,\n"
+                "    netns='ps028-cl',\n"
+                "    in_netns=True,\n"
+                "    _skip_netns_check=True,\n"
+                "    allow_loopback=True,\n"
+                "    is_test_fixture=True,\n"
+                "    coordinator_pid=999999,\n"
+                ")\n"
+            )
+            proc_dead = subprocess.run(
+                [sys.executable, "-c", mismatch_code, str(open_port)],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                env=env,
+            )
+            self.assertEqual(proc_dead.returncode, 143)
+        finally:
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()
