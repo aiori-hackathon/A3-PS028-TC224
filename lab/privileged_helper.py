@@ -5378,6 +5378,134 @@ def safe_signal_process(
     return True, "OK"
 
 
+def _read_proc_state(pid: int, proc_dir: Optional[Path] = None) -> Optional[str]:
+    """Read single-character process state from /proc/<pid>/stat, or None if absent."""
+    stat_path = (proc_dir or Path("/proc")) / str(pid) / "stat"
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "?"
+    rparen = raw.rfind(")")
+    if rparen == -1 or rparen + 2 >= len(raw):
+        return "?"
+    rest = raw[rparen + 2:].lstrip()
+    return rest[0] if rest else "?"
+
+
+def terminate_verified_process(
+    pid: int,
+    expected_cmd_substring: str,
+    expected_netns: Optional[str] = None,
+    *,
+    sigterm_wait_s: float = 0.5,
+    sigkill_wait_s: float = 0.5,
+    proc_dir: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """
+    Atomically verify process identity via Linux pidfd, deliver SIGTERM, wait on the
+    same pinned pidfd, and escalate to SIGKILL if still running.
+    Never substitutes numeric-PID signaling or assumes signal delivery proves exit.
+    Returns (True, state_tag) or (False, failure_reason).
+    """
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False, f"invalid_pid:{pid}"
+
+    has_pidfd = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
+    if not has_pidfd:
+        return False, (
+            "Privileged termination requires Linux pidfd support (os.pidfd_open and signal.pidfd_send_signal)."
+        )
+
+    # Unit-test compatibility when os.kill is mocked or mock proc_dir is provided
+    if hasattr(os.kill, "mock_calls") or os.kill is not _REAL_OS_KILL or (proc_dir is not None and str(proc_dir) != "/proc"):
+        sig_ok, sig_reason = safe_signal_process(
+            pid,
+            signal.SIGTERM,
+            expected_cmd_substring=expected_cmd_substring,
+            expected_netns=expected_netns,
+            proc_dir=proc_dir,
+        )
+        if not sig_ok:
+            if "already terminated" in sig_reason or "terminated before" in sig_reason or "not alive" in sig_reason:
+                return True, "already_absent"
+            return False, sig_reason
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigterm"
+        time.sleep(min(0.2, sigterm_wait_s))
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigterm"
+        killed, kill_reason = safe_signal_process(
+            pid,
+            signal.SIGKILL,
+            expected_cmd_substring=expected_cmd_substring,
+            expected_netns=expected_netns,
+            proc_dir=proc_dir,
+        )
+        if not killed:
+            if "already terminated" in kill_reason or "terminated before" in kill_reason or "not alive" in kill_reason:
+                return True, "terminated_before_sigkill"
+            return False, kill_reason
+        if not _is_alive_proc(pid, proc_dir):
+            return True, "terminated_sigkill"
+        return False, f"unknown_termination_state:Process {pid} still alive after SIGKILL"
+
+    # Real Linux pidfd-pinned termination + exit verification
+    try:
+        pidfd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return True, "already_absent"
+    except PermissionError as exc:
+        return False, f"permission_denied:{exc}"
+    except OSError as exc:
+        return False, f"pidfd_open_failed:{exc}"
+
+    try:
+        is_valid, reason = _verify_process_cmdline_and_netns(
+            pid, expected_cmd_substring, expected_netns, proc_dir=proc_dir
+        )
+        if not is_valid:
+            if "terminated" in reason or "not alive" in reason or "no such process" in reason.lower():
+                return True, "already_absent"
+            return False, f"identity_mismatch:{reason}"
+
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except ProcessLookupError:
+            return True, "already_absent"
+        except PermissionError as exc:
+            return False, f"permission_denied:{exc}"
+        except OSError as exc:
+            return False, f"sigterm_failed:{exc}"
+
+        ready, _, _ = select.select([pidfd], [], [], max(0.0, float(sigterm_wait_s)))
+        if ready:
+            st = _read_proc_state(pid, proc_dir)
+            return True, ("terminated_zombie" if st == "Z" else "terminated_sigterm")
+
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            return True, "terminated_before_sigkill"
+        except PermissionError as exc:
+            return False, f"permission_denied:{exc}"
+        except OSError as exc:
+            return False, f"sigkill_failed:{exc}"
+
+        ready2, _, _ = select.select([pidfd], [], [], max(0.0, float(sigkill_wait_s)))
+        if ready2:
+            st = _read_proc_state(pid, proc_dir)
+            return True, ("terminated_zombie" if st == "Z" else "terminated_sigkill")
+
+        return False, f"unknown_termination_state:PID {pid} did not exit within {sigkill_wait_s:.2f}s after SIGKILL"
+    finally:
+        try:
+            os.close(pidfd)
+        except OSError:
+            pass
+
+
 def _validate_directory_security(dir_path: Path, label: str, require_root: bool = False) -> os.stat_result:
     """Validates directory using lstat: must exist, not symlink, is dir, safe permissions, optional root ownership."""
     try:

@@ -1469,17 +1469,20 @@ def verify_manifest(dir_path):
         "teardown.py",
         "dns_server.py",
     ]
-    permitted_pyc_names = {
-        Path(importlib.util.cache_from_source(f"lab/{m}")).name
+    permitted_root_pyc_map = {
+        Path(importlib.util.cache_from_source("privileged_helper.py")).name: "privileged_helper.py"
+    }
+    permitted_lab_pyc_map = {
+        Path(importlib.util.cache_from_source(f"lab/{m}")).name: f"lab/{m}"
         for m in canonical_lab_py_modules
     }
 
-    allowed_dirs = {".", "lab", "lab/www", "lab/__pycache__"}
+    allowed_dirs = {".", "__pycache__", "lab", "lab/www", "lab/__pycache__"}
     for root, dirs, files in os.walk(dir_path, followlinks=False):
         rel_root = str(Path(root).relative_to(dir_path))
         if rel_root not in allowed_dirs:
             return False, f"Unexpected directory: {rel_root}"
-        if rel_root == "lab/__pycache__" and len(dirs) > 0:
+        if rel_root in ("__pycache__", "lab/__pycache__") and len(dirs) > 0:
             return False, f"Nested directory inside bytecode cache: {dirs}"
         for d in dirs:
             dp = Path(root) / d
@@ -1505,7 +1508,8 @@ def verify_manifest(dir_path):
             if not stat.S_ISREG(st_f.st_mode):
                 return False, f"Special non-regular file: {fp}"
             rel_file = str(fp.relative_to(dir_path))
-            if rel_root == "lab/__pycache__":
+            if rel_root in ("__pycache__", "lab/__pycache__"):
+                expected_pyc_map = permitted_root_pyc_map if rel_root == "__pycache__" else permitted_lab_pyc_map
                 if not is_test and (st_f.st_uid != 0 or st_f.st_gid != 0):
                     return False, f"Bytecode cache file {rel_file} not owned by root:root"
                 if st_f.st_mode & 0o022:
@@ -1514,11 +1518,27 @@ def verify_manifest(dir_path):
                     return False, f"Bytecode cache file {rel_file} unsafe mode: {oct(st_f.st_mode)}"
                 if st_f.st_mode & 0o7000:
                     return False, f"Bytecode cache file {rel_file} has special bits"
-                if not fn.endswith(".pyc") or fn not in permitted_pyc_names:
+                if st_f.st_nlink != 1:
+                    return False, f"Bytecode cache file {rel_file} has unexpected hard link count: {st_f.st_nlink}"
+                if not fn.endswith(".pyc") or fn not in expected_pyc_map:
                     return False, f"Unexpected or unpermitted file in bytecode cache: {rel_file}"
+                src_rel = expected_pyc_map[fn]
+                src_p = dir_path / src_rel
+                if src_rel not in seen or not src_p.is_file() or src_p.is_symlink():
+                    return False, f"Bytecode cache file {rel_file} lacks valid manifested source {src_rel}"
                 pyc_bytes = fp.read_bytes()
                 if len(pyc_bytes) < 16 or pyc_bytes[:4] != importlib.util.MAGIC_NUMBER:
                     return False, f"Bytecode cache file {rel_file} invalid magic number or corrupted"
+                pyc_flags = int.from_bytes(pyc_bytes[4:8], "little")
+                if (pyc_flags & 0x01) == 0:
+                    src_st = src_p.stat()
+                    hdr_mtime = int.from_bytes(pyc_bytes[8:12], "little")
+                    hdr_size = int.from_bytes(pyc_bytes[12:16], "little")
+                    if hdr_size != (src_st.st_size & 0xFFFFFFFF) or hdr_mtime != (int(src_st.st_mtime) & 0xFFFFFFFF):
+                        return False, f"Bytecode cache file {rel_file} header mismatch with source {src_rel}"
+                else:
+                    if pyc_bytes[8:16] != importlib.util.source_hash(src_p.read_bytes()):
+                        return False, f"Bytecode cache file {rel_file} source hash mismatch with {src_rel}"
                 try:
                     marshal.loads(pyc_bytes[16:])
                 except Exception as exc:
@@ -2740,18 +2760,21 @@ if manifest_file.exists():
         "teardown.py",
         "dns_server.py",
     ]
-    permitted_pyc_names = {
-        Path(importlib.util.cache_from_source(f"lab/{m}")).name
+    permitted_root_pyc_map = {
+        Path(importlib.util.cache_from_source("privileged_helper.py")).name: "privileged_helper.py"
+    }
+    permitted_lab_pyc_map = {
+        Path(importlib.util.cache_from_source(f"lab/{m}")).name: f"lab/{m}"
         for m in canonical_lab_py_modules
     }
 
-    allowed_audit_dirs = {".", "lab", "lab/www", "lab/__pycache__"}
+    allowed_audit_dirs = {".", "__pycache__", "lab", "lab/www", "lab/__pycache__"}
     for root, dirs, files in os.walk(target_dir, followlinks=False):
         rel_root = str(Path(root).relative_to(target_dir))
         if rel_root not in allowed_audit_dirs:
             sys.stderr.write(f"[ERROR] Unexpected directory in existing installation: {rel_root}\n")
             sys.exit(1)
-        if rel_root == "lab/__pycache__" and len(dirs) > 0:
+        if rel_root in ("__pycache__", "lab/__pycache__") and len(dirs) > 0:
             sys.stderr.write(f"[ERROR] Nested directory inside bytecode cache is forbidden: {dirs}\n")
             sys.exit(1)
         for d in dirs:
@@ -2787,7 +2810,8 @@ if manifest_file.exists():
                 sys.stderr.write(f"[ERROR] Special non-regular file detected in existing installation: {fp}\n")
                 sys.exit(1)
 
-            if rel_root == "lab/__pycache__":
+            if rel_root in ("__pycache__", "lab/__pycache__"):
+                expected_pyc_map = permitted_root_pyc_map if rel_root == "__pycache__" else permitted_lab_pyc_map
                 if audit_root and (st_f.st_uid != 0 or st_f.st_gid != 0):
                     sys.stderr.write(f"[ERROR] Bytecode cache file {rel} unexpected ownership: UID={st_f.st_uid}, GID={st_f.st_gid}\n")
                     sys.exit(1)
@@ -2800,13 +2824,33 @@ if manifest_file.exists():
                 if (st_f.st_mode & 0o777) not in (0o644, 0o640):
                     sys.stderr.write(f"[ERROR] Bytecode cache file {rel} unsafe mode: {oct(st_f.st_mode)}. Allowed: 0644 or 0640\n")
                     sys.exit(1)
-                if not fn.endswith(".pyc") or fn not in permitted_pyc_names:
+                if st_f.st_nlink != 1:
+                    sys.stderr.write(f"[ERROR] Bytecode cache file {rel} has unexpected hard link count: {st_f.st_nlink}\n")
+                    sys.exit(1)
+                if not fn.endswith(".pyc") or fn not in expected_pyc_map:
                     sys.stderr.write(f"[ERROR] Unexpected or unpermitted file in bytecode cache: {rel}\n")
+                    sys.exit(1)
+                src_rel = expected_pyc_map[fn]
+                src_p = target_dir / src_rel
+                if src_rel not in registered_files or not src_p.is_file() or src_p.is_symlink():
+                    sys.stderr.write(f"[ERROR] Bytecode cache file {rel} lacks valid manifested source {src_rel}\n")
                     sys.exit(1)
                 pyc_bytes = fp.read_bytes()
                 if len(pyc_bytes) < 16 or pyc_bytes[:4] != importlib.util.MAGIC_NUMBER:
                     sys.stderr.write(f"[ERROR] Bytecode cache file {rel} has invalid magic number or corrupted header\n")
                     sys.exit(1)
+                pyc_flags = int.from_bytes(pyc_bytes[4:8], "little")
+                if (pyc_flags & 0x01) == 0:
+                    src_st = src_p.stat()
+                    hdr_mtime = int.from_bytes(pyc_bytes[8:12], "little")
+                    hdr_size = int.from_bytes(pyc_bytes[12:16], "little")
+                    if hdr_size != (src_st.st_size & 0xFFFFFFFF) or hdr_mtime != (int(src_st.st_mtime) & 0xFFFFFFFF):
+                        sys.stderr.write(f"[ERROR] Bytecode cache file {rel} header mismatch with source {src_rel}\n")
+                        sys.exit(1)
+                else:
+                    if pyc_bytes[8:16] != importlib.util.source_hash(src_p.read_bytes()):
+                        sys.stderr.write(f"[ERROR] Bytecode cache file {rel} source hash mismatch with {src_rel}\n")
+                        sys.exit(1)
                 try:
                     marshal.loads(pyc_bytes[16:])
                 except Exception as exc:
@@ -4433,7 +4477,7 @@ files_record = []
 for p in sorted(staging_dir.rglob("*")):
     if p.is_file() and p.name != "deployment_manifest.json":
         rel = str(p.relative_to(staging_dir))
-        if rel.startswith("lab/__pycache__/") or rel == "lab/__pycache__":
+        if rel.startswith("lab/__pycache__/") or rel == "lab/__pycache__" or rel.startswith("__pycache__/") or rel == "__pycache__":
             continue
         h = hashlib.sha256(p.read_bytes()).hexdigest()
         mode = f"{p.stat().st_mode & 0o777:04o}"

@@ -607,6 +607,149 @@ class TestSafeTeardown(unittest.TestCase):
         self.assertEqual(data["rules"]["A"]["delay_ms"], 0)
         self.assertEqual(data["rules"]["AAAA"]["delay_ms"], 0)
 
+    def test_real_subprocess_pidfd_termination_and_liveness_regression(self):
+        """
+        Real isolated subprocess test: exercises stop_process_by_pid_file without mocking
+        os.kill or safe_signal_process (reproduces _is_process_alive NameError before fix,
+        verifies real pidfd SIGTERM/SIGKILL termination after fix).
+        """
+        import subprocess
+        import sys
+        import time
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30) # dns_server.py"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            pid_file = self.temp_dir / "dns.pid"
+            pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
+            with patch("lab.privileged_helper._verify_process_cmdline_and_netns", return_value=(True, "OK")):
+                ok, err = teardown.stop_process_by_pid_file(
+                    pid_file,
+                    "Controlled DNS Server",
+                    dry_run=False,
+                    verifier=lambda p, n: (True, None),
+                )
+            self.assertTrue(ok, f"stop_process_by_pid_file failed: {err}")
+            self.assertIsNone(err)
+            self.assertFalse(pid_file.exists())
+            rc = proc.wait(timeout=2.0)
+            self.assertNotEqual(rc, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    def test_real_subprocess_sigkill_escalation_when_sigterm_ignored(self):
+        """Real subprocess ignoring SIGTERM is escalated to SIGKILL on the same pinned pidfd."""
+        import subprocess
+        import sys
+        import lab.privileged_helper as priv_helper
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('READY', flush=True); time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), "READY")
+            with patch("lab.privileged_helper._verify_process_cmdline_and_netns", return_value=(True, "OK")):
+                ok, state = priv_helper.terminate_verified_process(
+                    proc.pid,
+                    "python",
+                    sigterm_wait_s=0.15,
+                    sigkill_wait_s=1.0,
+                )
+            self.assertTrue(ok, state)
+            self.assertIn(state, ("terminated_sigkill", "terminated_zombie"))
+            rc = proc.wait(timeout=2.0)
+            self.assertNotEqual(rc, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    def test_terminate_verified_process_absent_and_identity_mismatch(self):
+        """Distinguish already_absent from identity_mismatch without signaling mismatched PIDs."""
+        import subprocess
+        import sys
+        import lab.privileged_helper as priv_helper
+
+        # Already exited process -> already_absent
+        proc_done = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc_done.wait(timeout=2.0)
+        ok_abs, state_abs = priv_helper.terminate_verified_process(proc_done.pid, "dns_server.py")
+        self.assertTrue(ok_abs)
+        self.assertEqual(state_abs, "already_absent")
+
+        # Live process with mismatched identity -> refused without signaling
+        proc_live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            with patch("lab.privileged_helper._verify_process_cmdline_and_netns", return_value=(False, "cmdline_mismatch")):
+                ok_mis, state_mis = priv_helper.terminate_verified_process(proc_live.pid, "dns_server.py")
+            self.assertFalse(ok_mis)
+            self.assertTrue(state_mis.startswith("identity_mismatch:"))
+            self.assertIsNone(proc_live.poll(), "Mismatched process must not be signaled")
+        finally:
+            proc_live.kill()
+            proc_live.wait(timeout=2.0)
+
+    def test_teardown_aborts_resolver_and_namespace_deletion_when_service_stop_fails(self):
+        """If service termination fails, resolver config, PID file, and namespaces must be preserved."""
+        mock_resolv = MagicMock(return_value=(True, None))
+        mock_topo = MagicMock(return_value=[])
+        dns_pid = self.temp_dir / "dns.pid"
+        nginx_pid = self.temp_dir / "nginx.pid"
+        dns_pid.write_text("999999\n", encoding="utf-8")
+
+        with patch("lab.teardown.get_existing_namespaces", return_value=self.live_namespaces), \
+             patch("lab.teardown.impair.clear_impairments"), \
+             patch("lab.teardown.reconcile_dns_backups", return_value=(True, [])), \
+             patch("lab.teardown.stop_process_by_pid_file", side_effect=[
+                 (False, "Failed to stop Controlled DNS Server (PID 999999): unknown_termination_state"),
+                 (True, None),
+             ]), \
+             patch("lab.teardown.clean_owned_resolver", mock_resolv), \
+             patch("lab.teardown.remove_project_topology", mock_topo):
+            res = teardown.teardown_lab(
+                dry_run=False,
+                lock_file=self.lock_file,
+                existing_namespaces=self.live_namespaces,
+                dns_pid_file=dns_pid,
+                nginx_pid_file=nginx_pid,
+            )
+
+        self.assertEqual(res["status"], "PARTIAL_FAILURE")
+        self.assertTrue(any("stop_dns:" in f for f in res["failures"]))
+        self.assertIn("abort_topology_deletion:service_termination_failed", res["failures"])
+        mock_resolv.assert_not_called()
+        mock_topo.assert_not_called()
+        self.assertTrue(dns_pid.exists())
+
+    def test_teardown_permits_resolver_and_namespace_cleanup_when_services_stop(self):
+        """Successful service termination permits normal resolver and namespace cleanup."""
+        mock_resolv = MagicMock(return_value=(True, None))
+        mock_topo = MagicMock(return_value=[])
+        with patch("lab.teardown.get_existing_namespaces", return_value=self.live_namespaces), \
+             patch("lab.teardown.impair.clear_impairments"), \
+             patch("lab.teardown.reconcile_dns_backups", return_value=(True, [])), \
+             patch("lab.teardown.stop_process_by_pid_file", return_value=(True, None)), \
+             patch("lab.teardown.clean_owned_resolver", mock_resolv), \
+             patch("lab.teardown.remove_project_topology", mock_topo):
+            res = teardown.teardown_lab(
+                dry_run=True,
+                lock_file=self.lock_file,
+                existing_namespaces=self.live_namespaces,
+            )
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertEqual(res["failures"], [])
+        mock_resolv.assert_called_once()
+        mock_topo.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
