@@ -330,6 +330,7 @@ li {
     <li class="toc-item-h3"><a href="#linux-verification-steps">Linux Verification Steps</a></li>
     <li class="toc-item-h3"><a href="#windows-offline-analysis-workflow">Windows Offline Analysis Workflow</a></li>
     <li class="toc-item-h2"><a href="#23--conclusion">23. Conclusion</a></li>
+    <li class="toc-item-h2"><a href="#24--partner-replication--amp--comparative-research-addendum--december-2026">24. Partner Replication &amp; Comparative Research Addendum (December 2026)</a></li>
   </ul>
 </div>
 
@@ -1011,7 +1012,7 @@ Measures the total trial-level elapsed time from the first target-host TCP SYN o
 </tr>
 <tr>
 <td style="text-align:left"><strong>S4</strong></td>
-<td style="text-align:left">IPv6 RTT 600ms, IPv4 10ms (delay racing)</td>
+<td style="text-align:left">IPv6 RTT 600ms, IPv4 RTT 20ms (delay racing)</td>
 <td style="text-align:center">20.82 ms</td>
 <td style="text-align:center">321.72 ms</td>
 <td style="text-align:center">20.48 ms</td>
@@ -1392,6 +1393,16 @@ python lab\analyze.py --campaign-dir lab\campaigns\ps028-a10-live-20261030-01
 <li><strong>Delayed DNS Resolution:</strong> Neither browser initiated an IPv4 fallback after the RFC 8305 Section 3 recommended 50ms Resolution Delay when AAAA records were delayed by 500ms; both waited for the late AAAA response and connected directly over IPv6.</li>
 <li><strong>Measurement Integrity:</strong> The testbed architecture demonstrated robust isolation, zero packet capture loss, atomic manifest tracking, and complete preservation of historical evidence.</li>
 </ol>
+<hr />
+<h2 id="24--partner-replication--amp--comparative-research-addendum--december-2026">24. Partner Replication &amp; Comparative Research Addendum (December 2026)</h2>
+<p>Following the October 2026 historical campaign documented above, an independent 280-trial partner replication campaign (<code>ps028-jarvis-fa673da-20261203T075250Z</code>, measurement release <code>fa673daf2dec2f028d31117159b38782cd3f1467</code>) completed on JARVIS (<code>280/280</code> <code>VALID_LIVE</code> trials, <code>769</code> TCP streams, <code>93</code> S5 streams, <code>28,840</code> timeline rows, handover <code>PASS</code>) and was exported using the campaign-agnostic exporter (<code>e9a211585581c7870f46be1257243006fd3e000c</code>).</p>
+<p>The combined 560-trial comparative analysis (<code>publications/comparative-research-v1.0.0/HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md</code>) confirms:</p>
+<ul>
+<li><strong>Address-family consistency</strong>: <code>154/280</code> historical vs <code>155/280</code> partner <code>DIRECT_IPV6</code> (<code>diff = -0.36 pp</code>, 95% Newcombe-Wilson CI <code>[-8.54, +7.83] pp</code>, Fisher <code>p = 1.0</code>), with <code>12/14</code> scenario-browser cells showing identical fallback proportions.</li>
+<li><strong>S4 Firefox CAD shift</strong>: Firefox median CAD increased from <code>397.94 ms</code> to <code>483.04 ms</code> (<code>+85.10 ms</code>, <code>p = 0.006153</code>, BH-adjusted <code>q = 0.016408</code> across 8 testable CAD cells), while Chrome remained invariant (<code>300.81</code> vs <code>300.96 ms</code>).</li>
+<li><strong>Network vs. harness separation</strong>: Overall <code>t_connect_ms</code> medians agree within <code>+0.06 ms</code> (<code>20.60</code> vs <code>20.66 ms</code>), whereas <code>browser_harness_duration_ms</code> differs by <code>+2,131.60 ms</code> (<code>1,305.73</code> vs <code>3,437.33 ms</code>).</li>
+<li><strong>Qualifications</strong>: Historical physical-host identity remains unresolved from schema <code>1.0.0</code> raw records, and non-significance in <code>n = 20</code> cells is not proof of formal statistical equivalence.</li>
+</ul>
 
 </div>
 

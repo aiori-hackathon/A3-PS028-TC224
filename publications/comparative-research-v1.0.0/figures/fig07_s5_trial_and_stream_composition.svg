@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="500" viewBox="0 0 1080 500" style="background:#ffffff;font-family:Arial,Helvetica,sans-serif;">
+<text x="540.0" y="32" text-anchor="middle" font-size="18" font-weight="bold" fill="#111827">Figure 7. Scenario S5 (50% IPv6 SYN Loss): Trial-Level Fallback vs Stream-Level Composition</text>
+<text x="540.0" y="54" text-anchor="middle" font-size="12" fill="#4b5563">Panel A: Trial fallback % (n=20/browser, 40 pooled). Panel B: Stream categories (95 Historical vs 93 Partner streams clustered in 40 trials each)</text>
+<rect x="80" y="95" width="380" height="330" fill="none" stroke="#9ca3af"/>
+<text x="270.0" y="85" text-anchor="middle" font-size="13" font-weight="bold" fill="#111827">A. Trial-Level IPv4 Fallback (%)</text>
+<line x1="80" y1="425.0" x2="460" y2="425.0" stroke="#e5e7eb"/>
+<text x="72" y="429.0" text-anchor="end" font-size="10.5" fill="#4b5563">0%</text>
+<line x1="80" y1="342.5" x2="460" y2="342.5" stroke="#e5e7eb"/>
+<text x="72" y="346.5" text-anchor="end" font-size="10.5" fill="#4b5563">10%</text>
+<line x1="80" y1="260.0" x2="460" y2="260.0" stroke="#e5e7eb"/>
+<text x="72" y="264.0" text-anchor="end" font-size="10.5" fill="#4b5563">20%</text>
+<line x1="80" y1="177.5" x2="460" y2="177.5" stroke="#e5e7eb"/>
+<text x="72" y="181.5" text-anchor="end" font-size="10.5" fill="#4b5563">30%</text>
+<line x1="80" y1="95.0" x2="460" y2="95.0" stroke="#e5e7eb"/>
+<text x="72" y="99.0" text-anchor="end" font-size="10.5" fill="#4b5563">40%</text>
+<rect x="110" y="342.5" width="32" height="82.5" fill="#1f4e78"/>
+<text x="126" y="337.5" text-anchor="middle" font-size="10" fill="#1f4e78">10.0%</text>
+<rect x="148" y="342.5" width="32" height="82.5" fill="#d95f02"/>
+<text x="164" y="337.5" text-anchor="middle" font-size="10" fill="#d95f02">10.0%</text>
+<text x="145" y="445" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">Chrome</text>
+<rect x="225" y="218.75" width="32" height="206.25" fill="#1f4e78"/>
+<text x="241" y="213.75" text-anchor="middle" font-size="10" fill="#1f4e78">25.0%</text>
+<rect x="263" y="301.25" width="32" height="123.75" fill="#d95f02"/>
+<text x="279" y="296.25" text-anchor="middle" font-size="10" fill="#d95f02">15.0%</text>
+<text x="260" y="445" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">Firefox</text>
+<rect x="340" y="280.625" width="32" height="144.375" fill="#1f4e78"/>
+<text x="356" y="275.625" text-anchor="middle" font-size="10" fill="#1f4e78">17.5%</text>
+<rect x="378" y="321.875" width="32" height="103.125" fill="#d95f02"/>
+<text x="394" y="316.875" text-anchor="middle" font-size="10" fill="#d95f02">12.5%</text>
+<text x="375" y="445" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">Pooled</text>
+<rect x="540" y="95" width="480" height="330" fill="none" stroke="#9ca3af"/>
+<text x="780.0" y="85" text-anchor="middle" font-size="13" font-weight="bold" fill="#111827">B. S5 Stream Category Composition (%)</text>
+<rect x="565" y="305.012" width="44" height="119.988" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="565" y="233.006" width="44" height="72.006" fill="#386cb0" stroke="#ffffff"/>
+<rect x="565" y="215.02100000000002" width="44" height="17.985" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="565" y="95.03300000000002" width="44" height="119.988" fill="#d95f02" stroke="#ffffff"/>
+<text x="587" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">Chr-H</text>
+<rect x="639" y="290.294" width="44" height="134.706" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="639" y="222.94099999999997" width="44" height="67.353" fill="#386cb0" stroke="#ffffff"/>
+<rect x="639" y="216.20899999999997" width="44" height="6.732" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="639" y="94.99999999999999" width="44" height="121.20899999999999" fill="#d95f02" stroke="#ffffff"/>
+<text x="661" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">Chr-P</text>
+<rect x="713" y="260.0" width="44" height="165.0" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="713" y="260.0" width="44" height="0.0" fill="#386cb0" stroke="#ffffff"/>
+<rect x="713" y="235.25" width="44" height="24.75" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="713" y="95.0" width="44" height="140.25" fill="#d95f02" stroke="#ffffff"/>
+<text x="735" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">FF-H</text>
+<rect x="787" y="275.015" width="44" height="149.985" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="787" y="222.512" width="44" height="52.503" fill="#386cb0" stroke="#ffffff"/>
+<rect x="787" y="185.024" width="44" height="37.488" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="787" y="95.033" width="44" height="89.991" fill="#d95f02" stroke="#ffffff"/>
+<text x="809" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">FF-P</text>
+<rect x="861" y="286.03700000000003" width="44" height="138.963" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="861" y="244.35800000000003" width="44" height="41.679" fill="#386cb0" stroke="#ffffff"/>
+<rect x="861" y="223.50200000000004" width="44" height="20.856" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="861" y="94.96700000000004" width="44" height="128.535" fill="#d95f02" stroke="#ffffff"/>
+<text x="883" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">All-H</text>
+<rect x="935" y="283.067" width="44" height="141.933" fill="#1b9e77" stroke="#ffffff"/>
+<rect x="935" y="222.743" width="44" height="60.324000000000005" fill="#386cb0" stroke="#ffffff"/>
+<rect x="935" y="201.458" width="44" height="21.285" fill="#e6ab02" stroke="#ffffff"/>
+<rect x="935" y="95.0" width="44" height="106.458" fill="#d95f02" stroke="#ffffff"/>
+<text x="957" y="445" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#111827">All-P</text>
+<rect x="540" y="467" width="12" height="12" fill="#1b9e77"/>
+<text x="557" y="477" font-size="10.5" fill="#111827">PRIMARY</text>
+<rect x="660" y="467" width="12" height="12" fill="#386cb0"/>
+<text x="677" y="477" font-size="10.5" fill="#111827">ANCILLARY</text>
+<rect x="780" y="467" width="12" height="12" fill="#e6ab02"/>
+<text x="797" y="477" font-size="10.5" fill="#111827">SPECULATIVE</text>
+<rect x="900" y="467" width="12" height="12" fill="#d95f02"/>
+<text x="917" y="477" font-size="10.5" fill="#111827">UNMATCHED</text>
+</svg>

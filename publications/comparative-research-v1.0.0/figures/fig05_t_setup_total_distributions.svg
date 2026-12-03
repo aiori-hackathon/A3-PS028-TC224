@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 1120 560" style="background:#ffffff;font-family:Arial,Helvetica,sans-serif;">
+<text x="560.0" y="32" text-anchor="middle" font-size="18" font-weight="bold" fill="#111827">Figure 5. Total Connection Setup (T_setup_total) Distributions by Scenario, Browser, and Campaign</text>
+<text x="560.0" y="54" text-anchor="middle" font-size="12" fill="#4b5563">First SYN across any family to winning primary handshake completion (n = 20 trials per cell)</text>
+<rect x="90" y="95" width="990" height="375" fill="none" stroke="#9ca3af"/>
+<text x="28" y="282.5" text-anchor="middle" transform="rotate(-90 28 282.5)" font-size="13" fill="#111827">T_setup_total (ms)</text>
+<line x1="90" y1="470.0" x2="1080" y2="470.0" stroke="#e5e7eb"/>
+<text x="82" y="474.0" text-anchor="end" font-size="11" fill="#4b5563">0</text>
+<line x1="90" y1="395.0" x2="1080" y2="395.0" stroke="#e5e7eb"/>
+<text x="82" y="399.0" text-anchor="end" font-size="11" fill="#4b5563">140</text>
+<line x1="90" y1="320.0" x2="1080" y2="320.0" stroke="#e5e7eb"/>
+<text x="82" y="324.0" text-anchor="end" font-size="11" fill="#4b5563">280</text>
+<line x1="90" y1="245.0" x2="1080" y2="245.0" stroke="#e5e7eb"/>
+<text x="82" y="249.0" text-anchor="end" font-size="11" fill="#4b5563">420</text>
+<line x1="90" y1="170.0" x2="1080" y2="170.0" stroke="#e5e7eb"/>
+<text x="82" y="174.0" text-anchor="end" font-size="11" fill="#4b5563">560</text>
+<line x1="90" y1="95.0" x2="1080" y2="95.0" stroke="#e5e7eb"/>
+<text x="82" y="99.0" text-anchor="end" font-size="11" fill="#4b5563">700</text>
+<text x="160.71428571428572" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S0</text>
+<line x1="107.67857142857143" y1="459.11" x2="107.67857142857143" y2="458.7577678571429" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="99.67857142857143" y="459.0473214285714" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="99.67857142857143" y1="459.07678571428573" x2="115.67857142857143" y2="459.07678571428573" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="107.67857142857143" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="143.03571428571428" y1="459.14160714285714" x2="143.03571428571428" y2="458.4947321428571" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="135.03571428571428" y="458.984375" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="135.03571428571428" y1="459.0526785714286" x2="151.03571428571428" y2="459.0526785714286" stroke="#d95f02" stroke-width="2.5"/>
+<text x="143.03571428571428" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="178.39285714285714" y1="459.1113392857143" x2="178.39285714285714" y2="458.601875" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="170.39285714285714" y="458.97232142857143" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="170.39285714285714" y1="459.0232142857143" x2="186.39285714285714" y2="459.0232142857143" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="178.39285714285714" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="213.75" y1="459.0449107142857" x2="213.75" y2="458.07473214285716" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="205.75" y="458.86651785714287" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="205.75" y1="458.9642857142857" x2="221.75" y2="458.9642857142857" stroke="#d95f02" stroke-width="2.5"/>
+<text x="213.75" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="231.42857142857142" y1="95" x2="231.42857142857142" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="302.1428571428571" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S1</text>
+<line x1="249.10714285714283" y1="297.8519642857143" x2="249.10714285714283" y2="296.9972321428571" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="241.10714285714283" y="297.33660714285713" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="241.10714285714283" y1="297.5" x2="257.10714285714283" y2="297.5" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="249.10714285714283" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="284.46428571428567" y1="298.01696428571427" x2="284.46428571428567" y2="295.3777678571429" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="276.46428571428567" y="297.0044642857143" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="276.46428571428567" y1="297.38750000000005" x2="292.46428571428567" y2="297.38750000000005" stroke="#d95f02" stroke-width="2.5"/>
+<text x="284.46428571428567" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="319.82142857142856" y1="251.7058035714286" x2="319.82142857142856" y2="100.81196428571428" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="311.82142857142856" y="227.9950892857143" width="16" height="19.190624999999983" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="311.82142857142856" y1="239.78482142857143" x2="327.82142857142856" y2="239.78482142857143" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="319.82142857142856" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="355.1785714285714" y1="246.60098214285713" x2="355.1785714285714" y2="133.94723214285716" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="347.1785714285714" y="197.43928571428575" width="16" height="38.09866071428567" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="347.1785714285714" y1="211.45089285714283" x2="363.1785714285714" y2="211.45089285714283" stroke="#d95f02" stroke-width="2.5"/>
+<text x="355.1785714285714" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="372.85714285714283" y1="95" x2="372.85714285714283" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="443.57142857142856" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S2</text>
+<line x1="390.5357142857143" y1="458.85767857142855" x2="390.5357142857143" y2="457.93651785714286" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="382.5357142857143" y="458.49017857142854" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="382.5357142857143" y1="458.68839285714284" x2="398.5357142857143" y2="458.68839285714284" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="390.5357142857143" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="425.8928571428571" y1="458.88473214285716" x2="425.8928571428571" y2="457.8283035714286" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="417.8928571428571" y="458.49017857142854" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="417.8928571428571" y1="458.63482142857146" x2="433.8928571428571" y2="458.63482142857146" stroke="#d95f02" stroke-width="2.5"/>
+<text x="425.8928571428571" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="461.25" y1="386.19607142857143" x2="461.25" y2="315.62589285714284" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="453.25" y="359.084375" width="16" height="24.4111607142857" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="453.25" y1="372.5723214285714" x2="469.25" y2="372.5723214285714" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="461.25" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="496.60714285714283" y1="377.53276785714286" x2="496.60714285714283" y2="232.18919642857142" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="488.60714285714283" y="309.51473214285716" width="16" height="51.709821428571445" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="488.60714285714283" y1="339.84017857142857" x2="504.60714285714283" y2="339.84017857142857" stroke="#d95f02" stroke-width="2.5"/>
+<text x="496.60714285714283" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="514.2857142857142" y1="95" x2="514.2857142857142" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="584.9999999999999" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S3</text>
+<line x1="531.9642857142857" y1="389.3699107142857" x2="531.9642857142857" y2="387.1975892857143" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="523.9642857142857" y="389.09241071428573" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="523.9642857142857" y1="389.23303571428573" x2="539.9642857142857" y2="389.23303571428573" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="531.9642857142857" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="567.3214285714284" y1="389.4682142857143" x2="567.3214285714284" y2="388.709375" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="559.3214285714284" y="389.234375" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="559.3214285714284" y1="389.2732142857143" x2="575.3214285714284" y2="389.2732142857143" stroke="#d95f02" stroke-width="2.5"/>
+<text x="567.3214285714284" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="602.6785714285713" y1="389.49901785714286" x2="602.6785714285713" y2="388.9014285714286" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="594.6785714285713" y="389.2651785714286" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="594.6785714285713" y1="389.4017857142857" x2="610.6785714285713" y2="389.4017857142857" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="602.6785714285713" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="638.0357142857142" y1="389.48267857142855" x2="638.0357142857142" y2="389.11330357142856" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="630.0357142857142" y="389.2785714285714" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="630.0357142857142" y1="389.3589285714286" x2="646.0357142857142" y2="389.3589285714286" stroke="#d95f02" stroke-width="2.5"/>
+<text x="638.0357142857142" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="655.7142857142857" y1="95" x2="655.7142857142857" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="726.4285714285713" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S4</text>
+<line x1="673.3928571428571" y1="298.1016071428571" x2="673.3928571428571" y2="295.71500000000003" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="665.3928571428571" y="297.39553571428576" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="665.3928571428571" y1="297.65" x2="681.3928571428571" y2="297.65" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="673.3928571428571" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="708.75" y1="298.03544642857145" x2="708.75" y2="295.7792857142857" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="700.75" y="297.2991071428571" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="700.75" y1="297.65535714285716" x2="716.75" y2="297.65535714285716" stroke="#d95f02" stroke-width="2.5"/>
+<text x="708.75" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="744.1071428571428" y1="253.203125" x2="744.1071428571428" y2="176.17330357142856" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="736.1071428571428" y="223.54464285714283" width="16" height="25.031250000000057" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="736.1071428571428" y1="244.9625" x2="752.1071428571428" y2="244.9625" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="744.1071428571428" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="779.4642857142857" y1="254.4205357142857" x2="779.4642857142857" y2="175.2392857142857" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="771.4642857142857" y="193.33705357142856" width="16" height="37.558928571428595" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="771.4642857142857" y1="200.3" x2="787.4642857142857" y2="200.3" stroke="#d95f02" stroke-width="2.5"/>
+<text x="779.4642857142857" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="797.1428571428571" y1="95" x2="797.1428571428571" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="867.8571428571428" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S5</text>
+<line x1="814.8214285714286" y1="459.0416964285714" x2="814.8214285714286" y2="298.1353571428571" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="806.8214285714286" y="423.0941964285714" width="16" height="35.874107142857156" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="806.8214285714286" y1="457.625" x2="822.8214285714286" y2="457.625" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="814.8214285714286" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="850.1785714285713" y1="459.11053571428573" x2="850.1785714285713" y2="298.1385714285714" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="842.1785714285713" y="457.13214285714287" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="842.1785714285713" y1="458.9455357142857" x2="858.1785714285713" y2="458.9455357142857" stroke="#d95f02" stroke-width="2.5"/>
+<text x="850.1785714285713" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="885.5357142857142" y1="459.0733035714286" x2="885.5357142857142" y2="245.03107142857144" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="877.5357142857142" y="313.17098214285716" width="16" height="145.78526785714286" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="877.5357142857142" y1="423.41964285714283" x2="893.5357142857142" y2="423.41964285714283" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="885.5357142857142" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="920.8928571428571" y1="459.03982142857143" x2="920.8928571428571" y2="179.22821428571427" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="912.8928571428571" y="342.68348214285714" width="16" height="116.29821428571427" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="912.8928571428571" y1="458.82232142857146" x2="928.8928571428571" y2="458.82232142857146" stroke="#d95f02" stroke-width="2.5"/>
+<text x="920.8928571428571" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<line x1="938.5714285714284" y1="95" x2="938.5714285714284" y2="470" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+<text x="1009.2857142857141" y="492" text-anchor="middle" font-size="12" font-weight="bold" fill="#111827">S6</text>
+<line x1="956.2499999999999" y1="459.06125" x2="956.2499999999999" y2="458.44839285714284" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="948.2499999999999" y="458.6924107142857" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="948.2499999999999" y1="458.90267857142857" x2="964.2499999999999" y2="458.90267857142857" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="956.2499999999999" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-H</text>
+<line x1="991.6071428571427" y1="459.0280357142857" x2="991.6071428571427" y2="458.62410714285716" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="983.6071428571427" y="458.7995535714286" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="983.6071428571427" y1="458.8625" x2="999.6071428571427" y2="458.8625" stroke="#d95f02" stroke-width="2.5"/>
+<text x="991.6071428571427" y="508" text-anchor="middle" font-size="9" fill="#4b5563">C-P</text>
+<line x1="1026.9642857142856" y1="459.1094642857143" x2="1026.9642857142856" y2="458.3385714285714" stroke="#1f4e78" stroke-width="1.5"/>
+<rect x="1018.9642857142856" y="458.8625" width="16" height="2.0" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.6"/>
+<line x1="1018.9642857142856" y1="458.97767857142856" x2="1034.9642857142856" y2="458.97767857142856" stroke="#1f4e78" stroke-width="2.5"/>
+<text x="1026.9642857142856" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-H</text>
+<line x1="1062.3214285714284" y1="459.08964285714285" x2="1062.3214285714284" y2="456.80294642857143" stroke="#d95f02" stroke-width="1.5"/>
+<rect x="1054.3214285714284" y="458.7446428571429" width="16" height="2.0" fill="#fce5cd" stroke="#d95f02" stroke-width="1.6"/>
+<line x1="1054.3214285714284" y1="458.9669642857143" x2="1070.3214285714284" y2="458.9669642857143" stroke="#d95f02" stroke-width="2.5"/>
+<text x="1062.3214285714284" y="508" text-anchor="middle" font-size="9" fill="#4b5563">F-P</text>
+<rect x="90" y="66" width="14" height="12" fill="#cfe2f3" stroke="#1f4e78" stroke-width="1.5"/>
+<text x="110" y="76" font-size="11.5" fill="#111827">Historical (box: IQR, line: median, whiskers: p05-p95)</text>
+<rect x="480" y="66" width="14" height="12" fill="#fce5cd" stroke="#d95f02" stroke-width="1.5"/>
+<text x="500" y="76" font-size="11.5" fill="#111827">Partner JARVIS (C=Chrome, F=Firefox)</text>
+</svg>

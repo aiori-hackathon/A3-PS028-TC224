@@ -106,6 +106,51 @@ jobs:
         run: |
           python3 -B -m unittest discover -s research -p "test_*.py" -v
 
+      - name: Verify comparative scientific publication integrity
+        working-directory: publications/comparative-research-v1.0.0
+        run: |
+          sha256sum -c SHA256SUMS
+          python3 -B - << 'EOF'
+          import json, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          pub = Path(".")
+          listed = []
+          for line in (pub / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              if not line.strip():
+                  continue
+              _, rel = line.split(None, 1)
+              p = pub / rel
+              if rel.startswith("/") or ".." in Path(rel).parts or p.is_symlink() or not p.is_file():
+                  print(f"[ERROR] Invalid publication path in SHA256SUMS: {rel}", file=sys.stderr)
+                  sys.exit(1)
+              listed.append(rel)
+
+          actual = sorted(p.relative_to(pub).as_posix() for p in pub.rglob("*") if (p.is_file() or p.is_symlink()) and p.name != "SHA256SUMS")
+          if sorted(listed) != actual:
+              print(f"[ERROR] Publication file inventory mismatch: {set(listed) ^ set(actual)}", file=sys.stderr)
+              sys.exit(1)
+
+          for forbidden in ("trial_level_comparative_metrics.csv", "dataset_inventory_provenance.json", "capture.pcap"):
+              if any(forbidden in f for f in actual):
+                  print(f"[ERROR] Forbidden private artifact in publication directory: {forbidden}", file=sys.stderr)
+                  sys.exit(1)
+
+          svgs = sorted((pub / "figures").glob("*.svg"))
+          if len(svgs) != 9:
+              print(f"[ERROR] Expected 9 SVG figures, got {len(svgs)}", file=sys.stderr)
+              sys.exit(1)
+          for s in svgs:
+              ET.parse(s)
+
+          prov = json.loads((pub / "PUBLICATION_PROVENANCE.json").read_text(encoding="utf-8"))
+          if prov.get("redistribution_status") != "APPROVED_FOR_PUBLICATION":
+              print(f"[ERROR] Unexpected redistribution_status: {prov.get('redistribution_status')}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"[PASS] Publication integrity verified: {len(actual)} files, {len(svgs)} SVGs XML-valid")
+          EOF
+
   frontend-validation:
     name: Frontend WebTester Validation
     runs-on: ubuntu-24.04

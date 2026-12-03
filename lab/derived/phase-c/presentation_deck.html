@@ -231,8 +231,8 @@
   <div class="sub-title">Controlled Empirical Evaluation, Selected RFC 8305 Requirements Assessment, and Dual-Stack Transport Racing</div>
   <div class="team-info">
     <strong>Team AlgoRhythm (TC224)</strong><br>
-    Repository: <code>aiori-hackathon/A3-PS028-TC224</code> · Integration Branch: <code>fix/phase-e-bundle-timeline-mapping</code> (P1 Source: <code>work/ps028-p1-remediation</code> · Derivation: <code>regional/ps028-phase-cd</code>)<br>
-    Authoritative Campaign: <code>ps028-a10-live-20261030-01</code> · Verified: November 2026
+    Repository: <code>aiori-hackathon/A3-PS028-TC224</code> · Branch: <code>main</code> · Comparative Release: <code>publications/comparative-research-v1.0.0</code><br>
+    Campaigns: <code>ps028-a10-live-20261030-01</code> (280 Valid) + <code>ps028-jarvis-fa673da-20261203T075250Z</code> (280 Valid) · 560 Trials Total
   </div>
 </div>
 
@@ -375,9 +375,9 @@
       <div class="block">
         <div class="block-title">Controlled Scenarios (S0–S6)</div>
         <div class="content-text">
-          <strong>S0:</strong> Baseline dual-stack (10 ms RTT) &nbsp;|&nbsp; <strong>S1:</strong> IPv6 SYN blackhole (drop)
-          <br><strong>S2:</strong> IPv6 TCP RST rejection &nbsp;|&nbsp; <strong>S3:</strong> Symmetric delay (100 ms)
-          <br><strong>S4:</strong> Asymmetric delay (IPv6 600 ms, IPv4 10 ms)
+          <strong>S0:</strong> Baseline dual-stack (20 ms RTT; 10 ms/link) &nbsp;|&nbsp; <strong>S1:</strong> IPv6 SYN blackhole (drop)
+          <br><strong>S2:</strong> IPv6 TCP RST rejection &nbsp;|&nbsp; <strong>S3:</strong> 150 ms IPv6 RTT (75 ms/link)
+          <br><strong>S4:</strong> Asymmetric delay (IPv6 600 ms RTT, IPv4 20 ms RTT)
           <br><strong>S5:</strong> 50% IPv6 SYN loss &nbsp;|&nbsp; <strong>S6:</strong> Delayed AAAA DNS (500 ms)
         </div>
       </div>
@@ -666,9 +666,9 @@
   </div>
   <div class="team-info" style="font-size: 7.5pt; line-height: 1.45; background: rgba(255,255,255,0.1); padding: 2.5mm 5mm; border-radius: 2mm; border: 0.5pt solid rgba(255,255,255,0.25);">
     <strong>Deliverable Status & Evidence Integrity:</strong><br>
-    ✓ Phase C: 280 Valid Live Trials Reconciled & Dissected from Authentic PCAPs (0 Indeterminate Flows)<br>
+    ✓ Historical & Partner Campaigns: 560 Valid Live Trials (280 Historical + 280 Partner; 12/14 Cells Identical; S4 Firefox CAD +85.10 ms)<br>
     ✓ Historical Integrity: 705 Campaign Files Sealed with 100% Cryptographic SHA-256 Proof (Rule R2)<br>
-    ✓ Automated Test Suite: 929 Unique Tests (805 lab, 93 integration, 31 frontend; 929 passed, 0 failures, 0 errors; 100% PASS on commit <code>ee59362ac3f5</code>; separate 16 static checks & 8-stage / 53-assertion real-browser suite; remote CI not configured/recorded)<br>
+    ✓ Dated P1 Snapshot (<code>ee59362ac3f5</code>): 929 Unique Tests (805 lab, 93 integration, 31 frontend; 100% PASS; separate 16 static checks &amp; 8-stage / 53-assertion real-browser suite) + Current CI (12 Research Tests + Publication Integrity)<br>
     ✓ Phase D Sweeps: Pre-Registered Simulation Mode (Zero Live Network/Sudo Operations Executed; Rule R1 Disclosed)
   </div>
 </div>

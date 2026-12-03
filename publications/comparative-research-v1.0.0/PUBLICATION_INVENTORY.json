@@ -1,0 +1,57 @@
+{
+  "release_tag": "research-replication-v1.0.0",
+  "release_title": "PS-028 \u2014 Comparative Happy Eyeballs Research v1.0.0",
+  "redistribution_status": "APPROVED_FOR_PUBLICATION",
+  "artifacts": {
+    "reports_and_docs": [
+      "README.md",
+      "HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md",
+      "scientific_findings_and_limitations.md",
+      "figure_captions.md",
+      "statistical_reference_validation.md",
+      "RESEARCH_EXECUTION.md",
+      "SANITIZATION_REPORT.md",
+      "RELEASE_NOTES.md",
+      "CITATION.md"
+    ],
+    "metadata_and_provenance": [
+      "PUBLICATION_PROVENANCE.json",
+      "PUBLICATION_INVENTORY.json",
+      "metric_comparability_report.json"
+    ],
+    "aggregate_tables": [
+      "r1_outcome_comparison.csv",
+      "r2_timing_summary.csv",
+      "r3_binary_statistical_comparison.csv",
+      "r3_timing_statistical_comparison.csv",
+      "s5_trial_level_comparison.csv",
+      "s5_stream_level_comparison.csv",
+      "s5_causal_mechanisms.csv"
+    ],
+    "figures_svg": [
+      "figures/fig01_fallback_heatmap.svg",
+      "figures/fig02_proportion_diff_forest.svg",
+      "figures/fig03_t_connect_distributions.svg",
+      "figures/fig04_cad_ecdf.svg",
+      "figures/fig05_t_setup_total_distributions.svg",
+      "figures/fig06_dns_latency_comparison.svg",
+      "figures/fig07_s5_trial_and_stream_composition.svg",
+      "figures/fig08_browser_harness_duration.svg",
+      "figures/fig09_metric_eligibility_missingness.svg"
+    ],
+    "figures_png": [
+      "figures/fig01_fallback_heatmap.png",
+      "figures/fig02_proportion_diff_forest.png",
+      "figures/fig03_t_connect_distributions.png",
+      "figures/fig04_cad_ecdf.png",
+      "figures/fig05_t_setup_total_distributions.png",
+      "figures/fig06_dns_latency_comparison.png",
+      "figures/fig07_s5_trial_and_stream_composition.png",
+      "figures/fig08_browser_harness_duration.png",
+      "figures/fig09_metric_eligibility_missingness.png"
+    ],
+    "checksum_manifest": [
+      "SHA256SUMS"
+    ]
+  }
+}

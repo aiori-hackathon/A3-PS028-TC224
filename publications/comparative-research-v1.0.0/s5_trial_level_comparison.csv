@@ -1,0 +1,4 @@
+browser,hist_trials,hist_direct_ipv6,hist_fallback_ipv4,hist_fallback_pct,hist_trials_with_syn_retrans,hist_multi_stream_trials,part_trials,part_direct_ipv6,part_fallback_ipv4,part_fallback_pct,part_trials_with_syn_retrans,part_multi_stream_trials,diff_fallback_pp,newcombe_95_low_pp,newcombe_95_high_pp,fisher_exact_p
+google-chrome,20,18,2,10.0,0,20,20,18,2,10.0,0,20,0.0,-21.36,21.36,1.0
+firefox,20,15,5,25.0,0,13,20,17,3,15.0,2,16,-10.0,-33.95,15.17,0.694765
+ALL,40,33,7,17.5,0,33,40,35,5,12.5,2,36,-5.0,-21.07,11.18,0.755453

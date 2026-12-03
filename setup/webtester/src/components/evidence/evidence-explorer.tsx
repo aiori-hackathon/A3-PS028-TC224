@@ -775,7 +775,7 @@ export const EvidenceExplorer: React.FC = () => {
               Qualification on Scenarios S1 &amp; S4 Pre-Primary-ACK Family SYN Offsets:
             </div>
             <p className="text-black">
-              In Scenarios S1 (IPv6 SYN blackhole) and S4 (IPv6 RTT 600 ms / IPv4 10 ms), cross-family attempts are verified to have been dispatched prior to primary handshake completion (100% in S1; 100% of dual-family trials in S4). However, captured packet evidence does not record internal browser socket/request correlation IDs linking specific TCP streams to a single attempt chain. To avoid inferring logical pairing where per-stream evidence is silent, these measurements are classified as <strong className="text-foreground">Pre-Primary-ACK Family SYN Offsets (PRE_PRIMARY_ACK_FAMILY_SYN_OFFSET)</strong> rather than certified logical CAD.
+              In Scenarios S1 (IPv6 SYN blackhole) and S4 (IPv6 RTT 600 ms / IPv4 RTT 20 ms), cross-family attempts are verified to have been dispatched prior to primary handshake completion (100% in S1; 100% of dual-family trials in S4). However, captured packet evidence does not record internal browser socket/request correlation IDs linking specific TCP streams to a single attempt chain. To avoid inferring logical pairing where per-stream evidence is silent, these measurements are classified as <strong className="text-foreground">Pre-Primary-ACK Family SYN Offsets (PRE_PRIMARY_ACK_FAMILY_SYN_OFFSET)</strong> rather than certified logical CAD.
             </p>
           </div>
 

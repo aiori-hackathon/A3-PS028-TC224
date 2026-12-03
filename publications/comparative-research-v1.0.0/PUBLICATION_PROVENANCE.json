@@ -1,0 +1,61 @@
+{
+  "publication_tag": "research-replication-v1.0.0",
+  "publication_title": "PS-028 \u2014 Comparative Happy Eyeballs Research v1.0.0",
+  "redistribution_status": "APPROVED_FOR_PUBLICATION",
+  "repository": "https://github.com/aiori-hackathon/A3-PS028-TC224",
+  "merged_main_commit": "84432c69505f6d2e92abe6267376f1f51bba186b",
+  "research_implementation_commit": "0d4070fc6dfd5db74dbe9d00a5197eeaaaf5ee1d",
+  "exporter_implementation_commit": "e9a211585581c7870f46be1257243006fd3e000c",
+  "partner_measurement_release": "fa673daf2dec2f028d31117159b38782cd3f1467",
+  "historical_measurement_release": "UNRESOLVED_FROM_RAW_RECORDS",
+  "campaigns": {
+    "historical": {
+      "campaign_id": "ps028-a10-live-20261030-01",
+      "schema_version": "1.0.0",
+      "planned_slots": 280,
+      "valid_trials": 280,
+      "incomplete_attempts_excluded_from_stats": 2,
+      "recorded_browser_versions": {
+        "google-chrome :: Google Chrome 156.0.8078.73": 140,
+        "firefox :: Mozilla Firefox 159.0": 140
+      },
+      "physical_host_identity": "UNRESOLVED_FROM_RAW_RECORDS"
+    },
+    "partner": {
+      "campaign_id": "ps028-jarvis-fa673da-20261203T075250Z",
+      "schema_version": "1.1.0",
+      "planned_slots": 280,
+      "valid_trials": 280,
+      "incomplete_attempts_excluded_from_stats": 0,
+      "recorded_browser_versions": {
+        "google-chrome :: Google Chrome 156.0.8078.73": 140,
+        "firefox :: Mozilla Firefox 159.0": 140
+      },
+      "physical_host_identity": "CONFIRMED_PARTNER_HOST_REDACTED"
+    }
+  },
+  "statistical_design": {
+    "statistical_unit": "VALID_LIVE experimental trial (280 per campaign; 2 historical CLEANUP_FAILURE attempts excluded from valid-trial statistics and preserved separately)",
+    "resampling_unit": "Trial within scenario x browser stratum (trial metrics) and whole trial cluster within browser stratum (S5 stream composition)",
+    "stratification": "14 scenario x browser cells; pooled continuous bootstrap preserves all 14 strata; pooled S5 stream bootstrap preserves browser strata and trial clusters",
+    "confidence_interval_method": "Wilson score (single proportion), Newcombe-Wilson (proportion diff), fixed-seed stratified percentile bootstrap (median/mean diff), stratified trial-cluster bootstrap (S5 streams)",
+    "estimands": "Median difference (distinct from Hodges-Lehmann location shift), mean difference, Cliff's delta, proportion difference (pp)",
+    "multiple_testing_family": "Per-metric Benjamini-Hochberg FDR across testable scenario x browser cells: 14 cells for binary fallback and non-CAD continuous metrics; 8 testable cells (S1, S2, S4, S5 x Chrome/Firefox) for continuous CAD (unadjusted p and adjusted q reported separately)",
+    "inferential_scope": "Exploratory comparative analysis across fixed 280-slot matrix; failure to reject null hypotheses is not proof of equivalence",
+    "bootstrap_seed": 20261203,
+    "bootstrap_iterations": 2000,
+    "mann_whitney_method": "Two-sided continuity-corrected normal approximation with tie correction and log-space Mill's ratio tail for |z| > 25"
+  },
+  "validation_methodology": {
+    "ci_research_tests": "12/12 passed in GitHub Actions workflow #63 (run 47123793919)",
+    "historical_integrity_manifest": "705/705 SHA-256 entries verified",
+    "source_release_checksums": "35/35 SHA-256 entries verified"
+  },
+  "qualifications": [
+    "No formal statistical equivalence claim; exploratory fixed-matrix comparison (n=20/cell).",
+    "Historical physical-host identity and acquisition release remain unresolved from raw records.",
+    "Identical recorded browser version strings do not establish executable binary identity.",
+    "Timeline-derived DNS intervals are earliest-response minus earliest-query, not transaction-ID-correlated RTT.",
+    "S5 individual dropped-packet causal attribution remains unresolved."
+  ]
+}

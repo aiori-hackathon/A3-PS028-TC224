@@ -1,9 +1,12 @@
 # Independent Partner Core Campaign Replication Runbook
 
 - **Document ID**: `PS028-RUNBOOK-CORE-REPLICATION`
-- **Status**: **STANDARD OPERATING PROCEDURE (PENDING AUTHENTIC PARTNER EVIDENCE)**
+- **Status**: **COMPLETED & VERIFIED (Partner Campaign `ps028-jarvis-fa673da-20261203T075250Z` on Release `fa673daf`; Comparative R1–R5 Publication Integrated)**
 - **Governing Requirements**: AIORI-3 PS-028 Core Campaign Replication Matrix (Requirements #1–#6, #18)
 - **Rule Compliance**: Rule R1 (No Fabricated Data), Rule R6 (Evidence Classes Separated), Rule R7 (No Conformance Claims)
+
+> [!NOTE]
+> **Completed Execution Status (2026-12-03):** The partner replication campaign (`ps028-jarvis-fa673da-20261203T075250Z`, `280/280` `VALID_LIVE` trials) executed on JARVIS under measurement release `fa673daf2dec2f028d31117159b38782cd3f1467`, passed `lab/verify_partner_handover.py`, and is analyzed alongside the historical campaign in `publications/comparative-research-v1.0.0/`. Historical physical-host identity remains unresolved from schema `1.0.0` raw records. The procedure below is retained as the authoritative replication SOP.
 
 ---
 

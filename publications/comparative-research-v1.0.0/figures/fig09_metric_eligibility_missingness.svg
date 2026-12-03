@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="580" viewBox="0 0 1080 580" style="background:#ffffff;font-family:Arial,Helvetica,sans-serif;">
+<text x="540.0" y="32" text-anchor="middle" font-size="18" font-weight="bold" fill="#111827">Figure 9. Metric Eligibility and Availability Matrix (Avail / Eligible; Hist | Part)</text>
+<text x="540.0" y="54" text-anchor="middle" font-size="12" fill="#4b5563">Distinguishes structurally inapplicable observations (gray) from eligible/available (green/amber) and eligible-unavailable (red)</text>
+<text x="316.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S0</text>
+<text x="428.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S1</text>
+<text x="540.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S2</text>
+<text x="652.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S3</text>
+<text x="764.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S4</text>
+<text x="876.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S5</text>
+<text x="988.0" y="85" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#111827">S6</text>
+<text x="250" y="117.0" text-anchor="end" font-size="11" fill="#111827">t_connect_ms</text>
+<rect x="260" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="95" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="117.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="153.0" text-anchor="end" font-size="11" fill="#111827">t_setup_total_ms</text>
+<rect x="260" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="131" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="153.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="189.0" text-anchor="end" font-size="11" fill="#111827">syn_to_synack_ms</text>
+<rect x="260" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="167" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="189.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="225.0" text-anchor="end" font-size="11" fill="#111827">cad_ms</text>
+<rect x="260" y="203" width="108" height="32" rx="3" fill="#e5e7eb" stroke="#d1d5db"/>
+<text x="314.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">0/0 | 0/0</text>
+<rect x="372" y="203" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="203" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="203" width="108" height="32" rx="3" fill="#e5e7eb" stroke="#d1d5db"/>
+<text x="650.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">0/0 | 0/0</text>
+<rect x="708" y="203" width="108" height="32" rx="3" fill="#fef3c7" stroke="#d1d5db"/>
+<text x="762.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">39/39 | 40/40</text>
+<rect x="820" y="203" width="108" height="32" rx="3" fill="#fef3c7" stroke="#d1d5db"/>
+<text x="874.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">12/12 | 10/10</text>
+<rect x="932" y="203" width="108" height="32" rx="3" fill="#e5e7eb" stroke="#d1d5db"/>
+<text x="986.0" y="225.0" text-anchor="middle" font-size="10.2" fill="#111827">0/0 | 0/0</text>
+<text x="250" y="261.0" text-anchor="end" font-size="11" fill="#111827">dns_a_latency_ms</text>
+<rect x="260" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="239" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="261.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="297.0" text-anchor="end" font-size="11" fill="#111827">dns_aaaa_latency_ms</text>
+<rect x="260" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="275" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="297.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="333.0" text-anchor="end" font-size="11" fill="#111827">dns_resolution_window_ms</text>
+<rect x="260" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="311" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="333.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="369.0" text-anchor="end" font-size="11" fill="#111827">dns_query_to_first_payload_ms</text>
+<rect x="260" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="347" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="369.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="405.0" text-anchor="end" font-size="11" fill="#111827">dns_resp_to_first_payload_ms</text>
+<rect x="260" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="383" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="405.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="441.0" text-anchor="end" font-size="11" fill="#111827">primary_tcp_handshake_ms</text>
+<rect x="260" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="419" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="441.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<text x="250" y="477.0" text-anchor="end" font-size="11" fill="#111827">browser_harness_duration_ms</text>
+<rect x="260" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="314.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="372" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="426.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="484" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="538.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="596" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="650.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="708" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="762.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="820" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="874.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="932" y="455" width="108" height="32" rx="3" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="986.0" y="477.0" text-anchor="middle" font-size="10.2" fill="#111827">40/40 | 40/40</text>
+<rect x="260" y="513" width="14" height="14" fill="#d1fae5" stroke="#d1d5db"/>
+<text x="280" y="524" font-size="10.5" fill="#111827">100% Eligible &amp; Available (0 inapplicable)</text>
+<rect x="525" y="513" width="14" height="14" fill="#fef3c7" stroke="#d1d5db"/>
+<text x="545" y="524" font-size="10.5" fill="#111827">Partial Eligible (single-family inapplicable)</text>
+<rect x="785" y="513" width="14" height="14" fill="#e5e7eb" stroke="#d1d5db"/>
+<text x="805" y="524" font-size="10.5" fill="#111827">0 Eligible (structurally inapplicable)</text>
+</svg>

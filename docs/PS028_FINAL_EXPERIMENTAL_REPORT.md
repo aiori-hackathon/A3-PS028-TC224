@@ -332,7 +332,7 @@ The table below reports the median values directly computed from `lab/derived/ph
 | **S1** | IPv6 SYN Blackhole (silent drop) | 21.08 ms | 322.00 ms | 20.55 ms | 429.74 ms | 20 / 20 |
 | **S2** | IPv6 TCP RST (active network rejection) | 20.37 ms | 21.12 ms | 20.50 ms | 181.87 ms | 20 / 20 |
 | **S3** | IPv6 RTT 150ms (symmetric link delay) | 150.76 ms | 150.76 ms | 150.45 ms | 150.45 ms | 20 / 20 |
-| **S4** | IPv6 RTT 600ms, IPv4 10ms (delay racing) | 20.82 ms | 321.72 ms | 20.48 ms | 420.07 ms | 20 / 20 |
+| **S4** | IPv6 RTT 600ms, IPv4 RTT 20ms (delay racing) | 20.82 ms | 321.72 ms | 20.48 ms | 420.07 ms | 20 / 20 |
 | **S5** | IPv6 50% SYN Loss (probabilistic loss) | 20.54 ms | 23.10 ms | 20.58 ms | 86.95 ms | 20 / 20 |
 | **S6** | Delayed AAAA 500ms (Resolution Delay) | 20.71 ms | 20.71 ms | 20.47 ms | 20.58 ms | 20 / 20 |
 
@@ -654,3 +654,15 @@ The PS-028 live measurement campaign (`ps028-a10-live-20261030-01`) successfully
 3. **Active Rejection (TCP RST):** Under TCP RST, Chrome initiated an IPv4 attempt rapidly (< 1ms family-first-SYN offset), while Firefox introduced an observable delay (~160ms). Neither RFC 8305 nor HEv3 mandates immediate retry upon TCP RST; because wire packets capture family-first-SYN offsets without verified logical attempt pairing, S2 cannot be evaluated for the 10 ms floor and remains NOT_ASSESSED.
 4. **Delayed DNS Resolution:** Neither browser initiated an IPv4 fallback after the RFC 8305 Section 3 recommended 50ms Resolution Delay when AAAA records were delayed by 500ms; both waited for the late AAAA response and connected directly over IPv6.
 5. **Measurement Integrity:** The testbed architecture demonstrated robust isolation, zero packet capture loss, atomic manifest tracking, and complete preservation of historical evidence.
+
+---
+
+## 24. Partner Replication & Comparative Research Addendum (December 2026)
+
+Following the October 2026 historical campaign documented above, an independent 280-trial partner replication campaign (`ps028-jarvis-fa673da-20261203T075250Z`, measurement release `fa673daf2dec2f028d31117159b38782cd3f1467`) completed on JARVIS (`280/280` `VALID_LIVE` trials, `769` TCP streams, `93` S5 streams, `28,840` timeline rows, handover `PASS`) and was exported using the campaign-agnostic exporter (`e9a211585581c7870f46be1257243006fd3e000c`).
+
+The combined 560-trial comparative analysis (`publications/comparative-research-v1.0.0/HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md`) confirms:
+- **Address-family consistency**: `154/280` historical vs `155/280` partner `DIRECT_IPV6` (`diff = -0.36 pp`, 95% Newcombe-Wilson CI `[-8.54, +7.83] pp`, Fisher `p = 1.0`), with `12/14` scenario-browser cells showing identical fallback proportions.
+- **S4 Firefox CAD shift**: Firefox median CAD increased from `397.94 ms` to `483.04 ms` (`+85.10 ms`, `p = 0.006153`, BH-adjusted `q = 0.016408` across 8 testable CAD cells), while Chrome remained invariant (`300.81` vs `300.96 ms`).
+- **Network vs. harness separation**: Overall `t_connect_ms` medians agree within `+0.06 ms` (`20.60` vs `20.66 ms`), whereas `browser_harness_duration_ms` differs by `+2,131.60 ms` (`1,305.73` vs `3,437.33 ms`).
+- **Qualifications**: Historical physical-host identity remains unresolved from schema `1.0.0` raw records, and non-significance in `n = 20` cells is not proof of formal statistical equivalence.

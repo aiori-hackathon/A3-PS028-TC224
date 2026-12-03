@@ -1,15 +1,15 @@
 # PS-028 Problem Statement Compliance & Verification Matrix
 
-- **Date / Timestamp**: 2026-11-19T01:30:00Z (Final Repository Reconciliation & Judge-Readiness Audit; PR #13 merged to `main` @ `c6e561ed`; CI Remediation 2026-11-17T19:15:00Z; Post-CI Success Reconciliation 2026-11-15T16:35:00Z; originally drafted 2026-11-12T07:54:00Z)
+- **Date / Timestamp**: 2026-12-03 (Modernized for Partner Replication & R1–R5 Comparative Publication; originally reconciled 2026-11-19T01:30:00Z)
 - **Repository**: `aiori-hackathon/A3-PS028-TC224`
-- **Default Branch**: `main` (commit `c6e561ed11a72682b72973dd829fdc910ee908bc` merging PR #13; PR head `7cf178dfb4df796c705ba9f439a10ad33322fd75`)
-- **Authoritative Integration Branch**: `fix/phase-e-bundle-timeline-mapping` (head `7cf178dfb4df796c705ba9f439a10ad33322fd75`)
+- **Default Branch**: `main` (partner measurement release `fa673daf`, exporter PR #25 `4d271607`, research PR #26 `84432c69`)
+- **Authoritative Integration Branch (Historical)**: `fix/phase-e-bundle-timeline-mapping` (head `7cf178dfb4df796c705ba9f439a10ad33322fd75`)
 - **Historical Remediation Branch**: `fix/ps028-post-p2-release-readiness`
 - **Historical P1 Source Branch**: `work/ps028-p1-remediation` (historical validated commit `ee59362ac3f53fad3bc01e65b5d90815697a93d4`)
 - **Protected P0 Baseline**: `176f688bacb5858fcc0daedb454200918e427f3f` on `fix/phase-e-bundle-timeline-mapping` (tag: `ps028-p0-accepted-2026-11-14`)
 - **Historical Derivation Branch**: `regional/ps028-phase-cd`
 - **Category**: Internet Measurement (AIORI-3 PS-028)
-- **Status**: **17/18 MET (94.4% Met, 0 Partial, 0 Owner-Only, 1 Pending; 15/15 Core Problem Statement Requirements Met)**
+- **Status**: **18/18 MET (100% Met; 15/15 Core Problem Statement Requirements Met; Partner Replication & Comparative R1–R5 Publication Completed)**
 
 ---
 
@@ -18,7 +18,7 @@
 | # | Problem Statement / Amendment Requirement | Implementation & Repository Location | Verifying Evidence & Artifacts | Compliance Status |
 |:---|:---|:---|:---|:---:|
 | **1** | **Two client implementations / pinned versions** | Pinned builds: Google Chrome 156.0.8078.73 & Mozilla Firefox 159.0 (`lab/run_trial.py`, `lab/scenarios.yaml`). | 280 valid live trials split evenly ($140$ Chrome, $140$ Firefox); zero unapproved browser additions (Rule R8). | **MET** |
-| **2** | **Six controlled failure/delay scenarios + S0 baseline** | S0 (baseline 10ms RTT), S1 (IPv6 SYN drop), S2 (IPv6 TCP RST), S3 (150ms RTT, 75ms per link, IPv4 20ms RTT), S4 (asymmetric IPv6 600ms, IPv4 10ms), S5 (50% SYN loss), S6 (500ms delayed AAAA) (`lab/scenarios.yaml`, `lab/impair.py`). | 40 trials per scenario across 7 scenarios ($7 \times 40 = 280$ trials) in campaign `ps028-a10-live-20261030-01`. | **MET** |
+| **2** | **Six controlled failure/delay scenarios + S0 baseline** | S0 (baseline 20ms RTT; 10ms per link end), S1 (IPv6 SYN drop), S2 (IPv6 TCP RST), S3 (150ms IPv6 RTT, 75ms per link; IPv4 20ms RTT), S4 (asymmetric IPv6 600ms RTT, IPv4 20ms RTT), S5 (50% SYN loss), S6 (500ms delayed AAAA) (`lab/scenarios.yaml`, `lab/impair.py`). | 40 trials per scenario across 7 scenarios ($7 \times 40 = 280$ trials) in both historical (`ps028-a10-live-20261030-01`) and partner (`ps028-jarvis-fa673da-20261203T075250Z`) campaigns. | **MET** |
 | **3** | **Controlled DNS & Pinned Specification Revision** | Controlled UDP DNS responder (`lab/dns_server.py`) with per-family delay injection; pinned specification of record `draft-ietf-happy-happyeyeballs-v3-04` (Amendment A10). | Dated status check: `2026-11-13`; wildcards `*.he.test.`; immediate NOERROR/NODATA for HTTPS Type 65. | **MET** |
 | **4** | **Connection timelines for each test** | Multi-source chronological timeline collector (`lab/export_campaign_evidence.py`). | `lab/derived/phase-c/trial_timeline.csv` (28,330 events across HARNESS, PCAP, and TELEMETRY sources) + `.provenance.json`. | **MET** |
 | **5** | **Winning family & failed attempts recorded** | Explicit classification and ledger generation (`lab/analyze.py`, `lab/run_trial.py`). | `lab/derived/phase-c/attempts.csv` (282 rows: 280 valid live + 2 cleanup failures; 154 direct IPv6, 126 IPv4 fallback). | **MET** |
@@ -34,14 +34,14 @@
 | **15** | **Cryptographic preservation of historical evidence** | Cryptographic seal of October 29 campaign `ps028-a10-live-20261030-01` (Rule R2). | 705 files verified 100% matching against `lab/derived/phase-c/historical_integrity_before.sha256`. | **MET** |
 | **16** | **Repository Ownership Transfer & Collaborator Access** | Ownership transfer and collaborator configuration in GitHub repository settings. | Confirmed transferred to organisation `aiori-hackathon` on 14 November 2026; repository URL: `https://github.com/aiori-hackathon/A3-PS028-TC224.git`; verified via GitHub API repository metadata (`gh api repos/aiori-hackathon/A3-PS028-TC224` confirmed `owner: aiori-hackathon`). No agent execution of permissions or settings was performed. | **MET** |
 | **17** | **Offline test suite reproducibility & CI** | Reproducible offline unit, synthetic, and regression test suites; GitHub Actions continuous integration workflow (`.github/workflows/ci.yml`). | **Remote CI Verified PASS**: Automated validation of lab tests, integration tests, frontend checks, 705/705 historical checksum verification (`historical_integrity_before.sha256`), frontend smoke checks, genuine browser acceptance tests, and successful build/verification of both submission PDFs (`PS028_Hackathon_Submission_Presentation.pdf`, 11 pages; `PS028 Detailed Analysis & Report PDF.pdf`, 22 pages) across all 3 CI jobs (`python-tests`, `frontend-validation`, `artifacts-validation`). Local test suite verified 100% PASS. | **MET** |
-| **18** | **Phase A.6 Partner Replication Package (Multi-Host Evidence)** | Second-host validation package (`docs/phase-cd/partner_replication_manifest.json`, `docs/phase-cd/partner_replication_runbook.md`). | Complete portable replication manifest and SOP authored for canonical core campaign (S0–S6, 2 browsers, 20 reps, 280 planned trials); multi-host authentic evidence collection awaiting external partner execution as final separate milestone. | **PENDING** |
+| **18** | **Phase A.6 Partner Replication Package & Comparative Research** | Second-host validation package (`docs/phase-cd/partner_replication_manifest.json`, `docs/phase-cd/partner_replication_runbook.md`), campaign-agnostic exporter (`e9a21158`), and comparative R1–R5 publication (`publications/comparative-research-v1.0.0/`). | Partner campaign `ps028-jarvis-fa673da-20261203T075250Z` (`fa673daf`, 280/280 `VALID_LIVE` trials) completed, `lab/verify_partner_handover.py` PASS, 1,402 partner checksums verified, and 560-trial comparative publication integrated. *(Historical physical-host identity remains unresolved from schema `1.0.0` raw records.)* | **MET** |
 
 ### 1.1 Compliance Status Breakdown
 
 | Status Category | Count | Percentage | Scope Details |
 |:---|:---:|:---:|:---|
-| **MET** | 17 | 94.4% | Fully fulfilled and verified with cryptographic evidence (#1–#17; 15/15 core PS requirements). |
-| **PARTIAL** | 0 | 0.0% | None remaining; Amendments A6 (uniform netem live sweep) and A11 (additional internal live S5 validation) permanently retired from active delivery plan. |
+| **MET** | 18 | 100.0% | All 18 requirements fulfilled and verified with cryptographic evidence (#1–#18; 15/15 core PS requirements + partner replication & comparative research). |
+| **PARTIAL** | 0 | 0.0% | None remaining; Amendments A6 and A11 permanently retired from active delivery plan. |
 | **OWNER-ONLY** | 0 | 0.0% | None remaining; Requirement #16 verified transferred to `aiori-hackathon` organisation on 14 November 2026. |
 | **PENDING** | 1 | 5.6% | #18 (Phase A.6 partner replication multi-host evidence; scheduled as final separate milestone). |
 | **Total Tracked** | **18** | **100.0%** | Comprehensive problem statement and active amendment tracking. |

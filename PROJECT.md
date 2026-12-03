@@ -63,7 +63,7 @@ Every requirement, finding, and deliverable identified in the Step 0 Survey is i
 | 32 | DNS Delay Sweeps (D2) | One-factor AAAA delay and A delay sweeps (0–800ms) with unique per-trial hostnames and fresh profiles | M6 | R3, D2, Decision 6, A7, A8 |
 | 33 | Analysis & Visualization (D3) | Stratified ECDFs, Wilson CIs for primary-family share, crossover transition intervals, deterministic seeded bootstrap | M6 | R3, D3, Amendment A5, A13 |
 | 34 | Firefox Comparative Analysis (D4) | Qualitative comparison between Firefox 159 observations and published Firefox 132 literature (Sattler et al.) | M6 | R3, D4, Decision 8 |
-| 35 | Multi-Host Readiness Framework (D5) | Partner subset manifest, environment capture script, and runbook; status pending authentic partner evidence | M6 | R3, D5, Decision 9 |
+| 35 | Multi-Host Readiness Framework (D5) | Partner campaign `ps028-jarvis-fa673da-20261203T075250Z` (`fa673daf`) completed (280/280 `VALID_LIVE`, handover `PASS`) & R1–R5 publication integrated | M6 | R3, D5, Decision 9 |
 | 36 | PS-028 Compliance Matrix (E1) | Comprehensive requirement-to-evidence mapping in `docs/phase-cd/ps028-compliance-matrix.md` | M7 | R4, E1 |
 | 37 | Demonstration Kit (E3) | Runnable offline demonstration script (≤ 10 min) replaying preserved PCAPs alongside Happy Eyeballs pseudocode | M7 | R4, E3 |
 | 38 | Repository Hygiene & Clean Reproduction (E4/E5) | Clean git tree, pinned dependencies, tested one-command offline reproduction, owner handover checklist | M7 | R4, E4, E5 |
