@@ -398,12 +398,12 @@ def _write_academic_report_and_pdf(output_dir: Path, res: Dict[str, Any], prov: 
 
     fig_list_md = "\n".join(f"- `{Path(f['svg']).name}` / `{Path(f['png']).name}` ({f['width']}x{f['height']})" for f in figs)
 
-    report_md = f"""# RACOG: A Readiness-Adjusted, Policy-Relative Measurement Methodology for Dual-Stack Connection Establishment
+    report_template = r"""# RACOG: A Readiness-Adjusted, Policy-Relative Measurement Methodology for Dual-Stack Connection Establishment
 
-> **Version**: RACOG v0.3 | **Status**: Implementation Complete; Retrospective 560-Trial Reconstruction Complete; Live Laboratory Calibration & Prospective Confirmatory Validation Pending Host Privilege Authorization (`RACOG_V0_3_IMPLEMENTATION_COMPLETE_VALIDATION_PENDING`) | **Git Revision**: `{prov['git_commit']}` (`{prov['git_branch']}`)
+> **Version**: RACOG v0.3 | **Status**: Implementation Complete; Retrospective 560-Trial Reconstruction Complete; Live Laboratory Calibration & Prospective Confirmatory Validation Pending Host Privilege Authorization (`RACOG_V0_3_IMPLEMENTATION_COMPLETE_VALIDATION_PENDING`) | **Git Revision**: `__GIT_COMMIT__` (`__GIT_BRANCH__`)
 
 ## 1. Abstract
-Conventional dual-stack TCP metrics such as winning-flow handshake duration (`T_connect`), total setup duration (`T_setup_total`), and observed Connection Attempt Delay (`CAD`) lack an explicit DNS-readiness-conditioned policy baseline and cannot separate non-clairvoyant scheduling overhead from client-specific timing deviations. We formulate and implement **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)**, a packet-derived measurement methodology anchored to an explicitly parameterized Happy Eyeballs reference policy (`D04-TCP-RD50-CAD250-FT` and `FR`, inspired by `draft-ietf-happy-happyeyeballs-v3-04`) and a secondary clairvoyant oracle (`CO`). RACOG decomposes the signed policy-relative gap $G_P = C_w - C_\\pi = \\Delta_I + \\Delta_F + \\Delta_S + \\Delta_T$ alongside the dual-reference identity $G_O = K_\\pi + G_P$. Applying RACOG offline to 562 authentic capture attempts (560 completed `VALID_LIVE` trials + 2 excluded historical cleanup failures) yields zero reconciliation discrepancies against accepted project ledgers, 240/280 `ELIGIBLE` trials per campaign under fixed-timer `FT`, 40/280 `REFERENCE_NOT_MODELLED_STOCHASTIC` (`S5`), and 280/280 observed `HTTPS` (RR 65) `NOERROR/NODATA` coverage per campaign. Live forced-family calibration and controlled `RVC` ground-truth validation remain blocked by non-interactive privilege and helper confinement boundaries on JARVIS and are explicitly preserved as pending rather than fabricated.
+Conventional dual-stack TCP metrics such as winning-flow handshake duration (`T_connect`), total setup duration (`T_setup_total`), and observed Connection Attempt Delay (`CAD`) lack an explicit DNS-readiness-conditioned policy baseline and cannot separate non-clairvoyant scheduling overhead from client-specific timing deviations. We formulate and implement **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)**, a packet-derived measurement methodology anchored to an explicitly parameterized Happy Eyeballs reference policy (`D04-TCP-RD50-CAD250-FT` and `FR`, inspired by `draft-ietf-happy-happyeyeballs-v3-04`) and a secondary clairvoyant oracle (`CO`). RACOG decomposes the signed policy-relative gap $G_P = C_w - C_\pi = \Delta_I + \Delta_F + \Delta_S + \Delta_T$ alongside the dual-reference identity $G_O = K_\pi + G_P$. Applying RACOG offline to 562 authentic capture attempts (560 completed `VALID_LIVE` trials + 2 excluded historical cleanup failures) yields zero reconciliation discrepancies against accepted project ledgers, 240/280 `ELIGIBLE` trials per campaign under fixed-timer `FT`, 40/280 `REFERENCE_NOT_MODELLED_STOCHASTIC` (`S5`), and 280/280 observed `HTTPS` (RR 65) `NOERROR/NODATA` coverage per campaign. Live forced-family calibration and controlled `RVC` ground-truth validation remain blocked by non-interactive privilege and helper confinement boundaries on JARVIS and are explicitly preserved as pending rather than fabricated.
 
 ## 2. Introduction
 Dual-stack TCP connection establishment depends on asynchronous DNS resolution (`A`, `AAAA`, and service-binding `HTTPS`/`SVCB` records), connection pacing timers (`RD`, `CAD`), path round-trip times, and explicit rejection handling. Understanding whether an observed client delay stems from network impairment, DNS asymmetry, browser connection-pacing policy, or transport variability requires comparing wire-observed events against an explicit counterfactual benchmark.
@@ -419,23 +419,23 @@ Prior work measures absolute connect latency (Bajpai & Schönwälder), behaviora
 
 ## 6. Proposed Metric
 RACOG defines two complementary gaps on a single capture-clock timeline (ms):
-- **Primary policy-relative gap**: $\\text{RACOG-P} = G_P = C_w - C_\\pi$
-- **Secondary oracle-relative regret**: $\\text{RACOG-O} = G_O = C_w - C_O$
-RACOG is strictly scoped to controlled plain-TCP handshake completion (`SYN` $\\to$ `SYN/ACK` $\\to$ sequence-validated final `ACK`) and is NOT an RFC conformance score.
+- **Primary policy-relative gap**: $\text{RACOG-P} = G_P = C_w - C_\pi$
+- **Secondary oracle-relative regret**: $\text{RACOG-O} = G_O = C_w - C_O$
+RACOG is strictly scoped to controlled plain-TCP handshake completion (`SYN` $\to$ `SYN/ACK` $\to$ sequence-validated final `ACK`) and is NOT an RFC conformance score.
 
 ## 7. Mathematical Formulation
 Full definitions and proofs appear in `research/racog/specification/RACOG_V0_3_SPECIFICATION.md`:
-- $A_0 = \\min(A_4, A_6)$, $\\text{DR} = A_0 + \\text{RD}$, $\\text{ER} = \\max(A_0, B_6, B_H)$, $L_0 = \\min(\\text{ER}, \\text{DR})$.
-- $C_\\pi = \\min_{f \\in \\mathcal{S}_\\pi}(L_f + H_f)$ over attempts launched by non-clairvoyant policy $\\pi$.
-- $C_O = \\min_{f \\in \\mathcal{V}_O}(A_f + H_f)$ over oracle-viable paths.
-- Invariance theorems prove exact shift invariance under arbitrary clock origin offsets and exact invariance under equal common-mode DNS shifts $\\delta_{\\text{dns}}$.
+- $A_0 = \min(A_4, A_6)$, $\text{DR} = A_0 + \text{RD}$, $\text{ER} = \max(A_0, B_6, B_H)$, $L_0 = \min(\text{ER}, \text{DR})$.
+- $C_\pi = \min_{f \in \mathcal{S}_\pi}(L_f + H_f)$ over attempts launched by non-clairvoyant policy $\pi$.
+- $C_O = \min_{f \in \mathcal{V}_O}(A_f + H_f)$ over oracle-viable paths.
+- Invariance theorems prove exact shift invariance under arbitrary clock origin offsets and exact invariance under equal common-mode DNS shifts $\delta_{\text{dns}}$.
 
 ## 8. Four-Component Decomposition
-$$G_P = \\Delta_I + \\Delta_F + \\Delta_S + \\Delta_T$$
-where $\\Delta_I = S_0 - L_0$, $\\Delta_F = (S_w - S_0) - (L_p - L_0)$, $\\Delta_S = H_w - H_p$, and $\\Delta_T = (C_w - S_w) - H_w$. Components remain signed (never clamped to zero) and are aggregated via arithmetic means and joint per-trial component-vector bootstrap resampling.
+$$G_P = \Delta_I + \Delta_F + \Delta_S + \Delta_T$$
+where $\Delta_I = S_0 - L_0$, $\Delta_F = (S_w - S_0) - (L_p - L_0)$, $\Delta_S = H_w - H_p$, and $\Delta_T = (C_w - S_w) - H_w$. Components remain signed (never clamped to zero) and are aggregated via arithmetic means and joint per-trial component-vector bootstrap resampling.
 
 ## 9. Oracle Versus Policy Reference
-$K_\\pi = C_\\pi - C_O$ quantifies the latency cost imposed by the reference policy's non-clairvoyance (e.g., waiting `RD = 50 ms` or `CAD = 250 ms`), satisfying $G_O = K_\\pi + G_P$ identically across all jointly eligible trials.
+$K_\pi = C_\pi - C_O$ quantifies the latency cost imposed by the reference policy's non-clairvoyance (e.g., waiting `RD = 50 ms` or `CAD = 250 ms`), satisfying $G_O = K_\pi + G_P$ identically across all jointly eligible trials.
 
 ## 10. Reference Simulator
 `research/racog/reference_simulator.py` implements an event-driven discrete-event priority queue covering 13 event types with declared deterministic tie-breaking (`HANDSHAKE_SUCCESS` < `EXPLICIT_CONNECTION_FAILURE` < `DNS_ARRIVAL` < `RD_EXPIRATION` < `CAD_EXPIRATION`). Policies `D04-TCP-RD50-CAD250-FT`, `FR-D10`, and `FR-D100` are evaluated distinctly.
@@ -453,13 +453,13 @@ $K_\\pi = C_\\pi - C_O$ quantifies the latency cost imposed by the reference pol
 `research/racog/calibration.py` implements forced-family handshake median summarization (`Hf = median(valid)`), strict zero-success protection (`median=None`), combined standard uncertainty budgeting $u_c$, and bootstrap uncertainty propagation through the full simulator. **Live lab calibration (Gate D) could not execute due to non-interactive privilege/helper blockers.**
 
 ## 15. Prespecified Validation Protocol
-`RACOG_VALIDATION_PROTOCOL.md` freezes the E1–E9 experimental matrix, pilot/calibration/confirmatory separation, randomization design, equivalence margin formula $M_{\\text{eq}} = \\max(5.0\\text{ ms}, 2.5 u_c)$, and recovery regression criteria (`x_hat = alpha + beta*x + error`).
+`RACOG_VALIDATION_PROTOCOL.md` freezes the E1–E9 experimental matrix, pilot/calibration/confirmatory separation, randomization design, equivalence margin formula $M_{\text{eq}} = \max(5.0\text{ ms}, 2.5 u_c)$, and recovery regression criteria (`x_hat = alpha + beta*x + error`).
 
 ## 16. Retrospective Experimental Findings
 Across 560 valid original trials (`280` historical + `280` partner) plus `2` excluded historical `CLEANUP_FAILURE` attempts:
 - **Reconciliation**: 0 discrepancies across all 562 attempts against accepted `attempts.csv` ledgers.
-- **Historical `D04-FT` (`n=240` eligible)**: overall mean `GP = {h_ov.get('mean_gp_ms', 'N/A')} ms` (`ΔI = {h_ov.get('mean_delta_i_ms')}`, `ΔF = {h_ov.get('mean_delta_f_ms')}`, `ΔS = {h_ov.get('mean_delta_s_ms')}`, `ΔT = {h_ov.get('mean_delta_t_ms')}`), mean `GO = {h_ov.get('mean_go_ms')} ms`, mean `Kπ = {h_ov.get('mean_kpi_ms')} ms`.
-- **Partner `D04-FT` (`n=240` eligible)**: overall mean `GP = {p_ov.get('mean_gp_ms', 'N/A')} ms` (`ΔI = {p_ov.get('mean_delta_i_ms')}`, `ΔF = {p_ov.get('mean_delta_f_ms')}`, `ΔS = {p_ov.get('mean_delta_s_ms')}`, `ΔT = {p_ov.get('mean_delta_t_ms')}`), mean `GO = {p_ov.get('mean_go_ms')} ms`, mean `Kπ = {p_ov.get('mean_kpi_ms')} ms`.
+- **Historical `D04-FT` (`n=240` eligible)**: overall mean `GP = __H_GP__ ms` (`ΔI = __H_DI__`, `ΔF = __H_DF__`, `ΔS = __H_DS__`, `ΔT = __H_DT__`), mean `GO = __H_GO__ ms`, mean `Kπ = __H_KPI__ ms`.
+- **Partner `D04-FT` (`n=240` eligible)**: overall mean `GP = __P_GP__ ms` (`ΔI = __P_DI__`, `ΔF = __P_DF__`, `ΔS = __P_DS__`, `ΔT = __P_DT__`), mean `GO = __P_GO__ ms`, mean `Kπ = __P_KPI__ ms`.
 - See `racog_scientific_findings.md` and `racog_campaign_statistics.csv` for complete cell-level breakdowns.
 
 ## 17. Ground-Truth Validation Results
@@ -470,7 +470,7 @@ Pending authorized live execution of E2 (`CAD` sweep) and E3–E4 (`RD` / dispat
 
 ## 19. Campaign Repeatability
 Across 12 testable `scenario x browser` cells (`S0–S4, S6`):
-- Chrome cells replicate tightly (`|Partner - Historical|` mean `GP` diff $\\le 1.89\\text{ ms}$, all BH $q \\ge 0.296$).
+- Chrome cells replicate tightly (`|Partner - Historical|` mean `GP` diff $\le 1.89\text{ ms}$, all BH $q \ge 0.296$).
 - Firefox `S2` (`+73.22 ms`, $p=0.00163, q=0.0195$) and `S4` (`+39.00 ms` `GP`, $p=0.0179, q=0.0668$; `+68.28 ms` `ΔF`, $p=0.00364, q=0.0218$) diverge significantly in connection progression (`ΔF`).
 
 ## 20. Browser-Specific Findings
@@ -494,7 +494,7 @@ See `racog_limitations.md` (uncalibrated retrospective RTTs, unresolved historic
 All deterministic tests, retrospective reconstruction scripts, provenance metadata (`racog_research_provenance.json`), and cryptographic SHA-256 inventories (`SHA256SUMS`) are self-contained and documented in `RACOG_REPRODUCIBILITY_RUNBOOK.md`.
 
 ### Generated Figures
-{fig_list_md}
+__FIG_LIST__
 *(Prospective calibration/RVC figure families 3, 4, 5, 6, 12, and 18 are withheld and not fabricated because Gates D & E are blocked.)*
 
 ## 26. Future Research
@@ -519,6 +519,28 @@ RACOG v0.3 establishes a mathematically rigorous, packet-derived, DNS-readiness-
 11. Sattler, P., Kirstein, M., Wüstrich, L., Zirngibl, J., & Carle, G. (2025). Lazy Eye Inspection: Capturing the State of Happy Eyeballs Implementations. *ACM IMC 2025* (DOI: 10.1145/3730567.3732925).
 12. Piraux, M., & Bonaventure, O. (2024). Adaptive Address Family Selection for Latency-Sensitive Applications on Dual-stack Hosts. *ACM SIGCOMM CCR*, 54(4) (DOI: 10.1145/3717512.3717514).
 """
+    replacements = {
+        "__GIT_COMMIT__": str(prov["git_commit"]),
+        "__GIT_BRANCH__": str(prov["git_branch"]),
+        "__H_GP__": str(h_ov.get("mean_gp_ms", "N/A")),
+        "__H_DI__": str(h_ov.get("mean_delta_i_ms", "N/A")),
+        "__H_DF__": str(h_ov.get("mean_delta_f_ms", "N/A")),
+        "__H_DS__": str(h_ov.get("mean_delta_s_ms", "N/A")),
+        "__H_DT__": str(h_ov.get("mean_delta_t_ms", "N/A")),
+        "__H_GO__": str(h_ov.get("mean_go_ms", "N/A")),
+        "__H_KPI__": str(h_ov.get("mean_kpi_ms", "N/A")),
+        "__P_GP__": str(p_ov.get("mean_gp_ms", "N/A")),
+        "__P_DI__": str(p_ov.get("mean_delta_i_ms", "N/A")),
+        "__P_DF__": str(p_ov.get("mean_delta_f_ms", "N/A")),
+        "__P_DS__": str(p_ov.get("mean_delta_s_ms", "N/A")),
+        "__P_DT__": str(p_ov.get("mean_delta_t_ms", "N/A")),
+        "__P_GO__": str(p_ov.get("mean_go_ms", "N/A")),
+        "__P_KPI__": str(p_ov.get("mean_kpi_ms", "N/A")),
+        "__FIG_LIST__": fig_list_md,
+    }
+    report_md = report_template
+    for k, v in replacements.items():
+        report_md = report_md.replace(k, v)
     md_path = output_dir / "RACOG_RESEARCH_REPORT.md"
     md_path.write_text(report_md, encoding="utf-8")
 
