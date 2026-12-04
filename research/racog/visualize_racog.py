@@ -115,9 +115,9 @@ def _fig02_timelines(out_dir: Path) -> Dict[str, Any]:
         return x0 + (ms / t_max) * (x1 - x0)
 
     tracks = [
-        ("Clairvoyant Oracle (O)", 120, [(1, "A4", COLORS["muted"]), (21, "CO=21 ms", COLORS["go"])], [(1, 21, "#94a3b8", "H4=20")]),
-        ("Reference Policy (π, FT)", 210, [(2, "L0=L6=2", COLORS["di"]), (252, "Lp=L4=252", COLORS["df"]), (272, "Cπ=272 ms", COLORS["gp"])], [(2, 252, "#cbd5e1", "CAD=250 ms"), (252, 272, COLORS["dt"], "H4=20")]),
-        ("Actual Client (Observed)", 300, [(3, "S0=3", COLORS["di"]), (303, "Sw=303", COLORS["df"]), (324, "Cw=324 ms", COLORS["text"])], [(3, 303, "#fde68a", "obs CAD=300 ms"), (303, 324, "#a7f3d0", "21 ms")]),
+        ("Clairvoyant Oracle (O)", 120, [(1, "A4", COLORS["muted"], "top"), (21, "CO=21 ms", COLORS["go"], "bot")], [(1, 21, "#94a3b8", "H4=20")]),
+        ("Reference Policy (π, FT)", 210, [(2, "L0=L6=2", COLORS["di"], "top"), (252, "Lp=L4=252", COLORS["df"], "top"), (272, "Cπ=272 ms", COLORS["gp"], "bot")], [(2, 252, "#cbd5e1", "CAD=250 ms"), (252, 272, COLORS["dt"], "H4=20")]),
+        ("Actual Client (Observed)", 300, [(3, "S0=3", COLORS["di"], "top"), (303, "Sw=303", COLORS["df"], "top"), (324, "Cw=324 ms", COLORS["text"], "bot")], [(3, 303, "#fde68a", "obs CAD=300 ms"), (303, 324, "#a7f3d0", "21 ms")]),
     ]
     for t_tick in (0, 50, 100, 150, 200, 250, 300, 350):
         px = tx(t_tick)
@@ -132,10 +132,11 @@ def _fig02_timelines(out_dir: Path) -> Dict[str, Any]:
             body.append(f'<rect x="{sx}" y="{y-10}" width="{max(2.0, ex-sx)}" height="20" fill="{col}" rx="3"/>')
             if ex - sx > 38:
                 body.append(f'<text x="{(sx+ex)/2}" y="{y+4}" text-anchor="middle" font-size="10.5" fill="{COLORS["text"]}">{_esc(txt)}</text>')
-        for p_ms, p_lbl, p_col in pts:
+        for p_ms, p_lbl, p_col, pos in pts:
             px = tx(p_ms)
             body.append(f'<circle cx="{px}" cy="{y}" r="5" fill="{p_col}"/>')
-            body.append(f'<text x="{px}" y="{y-16}" text-anchor="middle" font-size="11" font-weight="bold" fill="{p_col}">{_esc(p_lbl)}</text>')
+            ly = y - 16 if pos == "top" else y + 24
+            body.append(f'<text x="{px}" y="{ly}" text-anchor="middle" font-size="11" font-weight="bold" fill="{p_col}">{_esc(p_lbl)}</text>')
 
     body.append(f'<text x="520" y="415" text-anchor="middle" font-size="12" fill="{COLORS["text"]}">Kπ = Cπ - CO = +251 ms   |   GP = Cw - Cπ = +52 ms (ΔI=+1, ΔF=+50, ΔS=0, ΔT=+1)   |   GO = Kπ + GP = +303 ms</text>')
     return _save_and_render(out_dir / "fig02_timeline_comparison.svg", out_dir / "fig02_timeline_comparison.png", w, h, body)
@@ -222,7 +223,7 @@ def _fig07_signed_decomposition(camp_stats: Sequence[Dict[str, Any]], out_dir: P
             gy = sy(gp)
             cx = bx + bw / 2
             body.append(f'<polygon points="{cx},{gy-6} {cx+6},{gy} {cx},{gy+6} {cx-6},{gy}" fill="{COLORS["gp"]}" stroke="#ffffff" stroke-width="1.2"/>')
-            lbl_y = gy - 10 if gp >= 0 else gy + 16
+            lbl_y = sy(max(pos_cur, gp)) - 8 if gp >= 0 else sy(min(neg_cur, gp)) + 15
             body.append(f'<text x="{cx}" y="{lbl_y}" text-anchor="middle" font-size="10.5" font-weight="bold" fill="{COLORS["gp"]}">{gp:+.1f}</text>')
 
     body.append(f'<text x="24" y="295" transform="rotate(-90 24 295)" text-anchor="middle" font-size="12" fill="{COLORS["text"]}">Mean Signed Duration (ms)</text>')
@@ -274,7 +275,7 @@ def _fig08_browser_distributions(camp_stats: Sequence[Dict[str, Any]], out_dir: 
         for si, sc in enumerate(scenarios):
             cx_grp = px0 + (si + 0.5) * grp_w
             body.append(f'<text x="{cx_grp}" y="{y_bot+18}" text-anchor="middle" font-size="12" font-weight="bold" fill="{COLORS["text"]}">{sc}</text>')
-            for bi, (br, col, dx) in enumerate((("google-chrome", COLORS["hist"], -14), ("firefox", COLORS["part"], 14))):
+            for bi, (br, col, dx, lbl_dx) in enumerate((("google-chrome", COLORS["hist"], -16, -21), ("firefox", COLORS["part"], 16, 21))):
                 r = lookup.get((cid, sc, br))
                 if not r or r.get("mean_gp_ms") is None:
                     continue
@@ -284,7 +285,7 @@ def _fig08_browser_distributions(camp_stats: Sequence[Dict[str, Any]], out_dir: 
                 px = cx_grp + dx
                 body.append(f'<line x1="{px}" y1="{sy(lo)}" x2="{px}" y2="{sy(hi)}" stroke="{col}" stroke-width="2.5"/>')
                 body.append(f'<circle cx="{px}" cy="{sy(mg)}" r="5" fill="{col}" stroke="#ffffff" stroke-width="1.2"/>')
-                body.append(f'<text x="{px}" y="{sy(hi)-6}" text-anchor="middle" font-size="9.5" fill="{col}">{mg:+.1f}</text>')
+                body.append(f'<text x="{cx_grp + lbl_dx}" y="{sy(hi)-7}" text-anchor="middle" font-size="9.5" fill="{col}">{mg:+.1f}</text>')
 
     body.append(f'<text x="24" y="290" transform="rotate(-90 24 290)" text-anchor="middle" font-size="12" fill="{COLORS["text"]}">Mean RACOG-P-N (ms)</text>')
     return _save_and_render(out_dir / "fig08_browser_racog_distributions.svg", out_dir / "fig08_browser_racog_distributions.png", w, h, body)
@@ -304,7 +305,7 @@ def _fig09_campaign_comparison(camp_stats: Sequence[Dict[str, Any]], out_dir: Pa
         x_min = min(-40.0, lo_v - 20.0)
         x_max = max(40.0, hi_v + 20.0)
 
-    x_left, x_right = 240, 960
+    x_left, x_right = 230, 880
     def sx(v: float) -> float:
         return x_left + ((v - x_min) / (x_max - x_min)) * (x_right - x_left)
 
@@ -610,7 +611,9 @@ def _fig15_racog_vs_conventional(records: Sequence[Dict[str, Any]], out_dir: Pat
         if r["companion"].get("t_setup_total_ms") is not None:
             by_sc[r["scenario_id"]]["t_setup_total_ms"].append(float(r["companion"]["t_setup_total_ms"]))
 
-    y_min, y_max = -50.0, 550.0
+    all_meds = [quantile_linear(sorted(v), 0.50) for d in by_sc.values() for v in d.values() if v]
+    y_min = min(-230.0, min(all_meds) - 40.0) if all_meds else -230.0
+    y_max = max(500.0, max(all_meds) + 40.0) if all_meds else 520.0
     y_top, y_bot = 105, 430
     x0, x1 = 90, 980
 
@@ -624,7 +627,7 @@ def _fig15_racog_vs_conventional(records: Sequence[Dict[str, Any]], out_dir: Pat
         f'<rect x="420" y="68" width="12" height="12" fill="{COLORS["kpi"]}" rx="2"/><text x="438" y="79" font-size="12" fill="{COLORS["text"]}">T_setup_total (ms)</text>',
         f'<rect x="610" y="68" width="12" height="12" fill="{COLORS["gp"]}" rx="2"/><text x="628" y="79" font-size="12" fill="{COLORS["text"]}">RACOG-P-N GP (ms)</text>',
     ]
-    for tv in (0, 100, 200, 300, 400, 500):
+    for tv in (-200, -100, 0, 100, 200, 300, 400, 500):
         yy = sy(tv)
         body.append(f'<line x1="{x0}" y1="{yy}" x2="{x1}" y2="{yy}" stroke="{COLORS["grid"]}"/>')
         body.append(f'<text x="{x0-8}" y="{yy+4}" text-anchor="end" font-size="11" fill="{COLORS["muted"]}">{tv}</text>')
@@ -643,7 +646,8 @@ def _fig15_racog_vs_conventional(records: Sequence[Dict[str, Any]], out_dir: Pat
             bx = gx + 20 + bi * (bw + 8)
             y1, y2 = sy(med), sy(0.0)
             body.append(f'<rect x="{bx}" y="{min(y1,y2)}" width="{bw}" height="{max(1.0, abs(y2-y1))}" fill="{col}"/>')
-            body.append(f'<text x="{bx+bw/2}" y="{min(y1,y2)-5}" text-anchor="middle" font-size="10" fill="{col}">{med:.1f}</text>')
+            lbl_y = min(y1, y2) - 5 if med >= 0 else max(y1, y2) + 13
+            body.append(f'<text x="{bx+bw/2}" y="{lbl_y}" text-anchor="middle" font-size="10" fill="{col}">{med:.1f}</text>')
 
     body.append(f'<text x="24" y="270" transform="rotate(-90 24 270)" text-anchor="middle" font-size="12" fill="{COLORS["text"]}">Median Duration / Gap (ms)</text>')
     return _save_and_render(out_dir / "fig15_racog_vs_conventional.svg", out_dir / "fig15_racog_vs_conventional.png", w, h, body)
@@ -734,7 +738,7 @@ def _fig17_common_mode_invariance(records: Sequence[Dict[str, Any]], out_dir: Pa
     for x, a, g in zip(xs_l, abs_dur, racog_gp):
         body.append(f'<circle cx="{x}" cy="{sy(a)}" r="4" fill="{COLORS["kpi"]}"/>')
         body.append(f'<circle cx="{x}" cy="{sy(g)}" r="4" fill="{COLORS["gp"]}"/>')
-    body.append(f'<text x="330" y="{sy(350)}" font-size="11" fill="{COLORS["kpi"]}">Cw - Q (rises)</text>')
+    body.append(f'<text x="275" y="{sy(365)}" font-size="11" fill="{COLORS["kpi"]}">Cw - Q (rises)</text>')
     body.append(f'<text x="310" y="{sy(28)}" font-size="11" fill="{COLORS["gp"]}">RACOG-P (invariant)</text>')
 
     body.append(f'<text x="715" y="95" text-anchor="middle" font-size="13" font-weight="bold" fill="{COLORS["text"]}">Empirical S0 vs S6 (n=160 trials)</text>')
