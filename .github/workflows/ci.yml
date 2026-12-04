@@ -106,6 +106,21 @@ jobs:
         run: |
           python3 -B -m unittest discover -s research -p "test_*.py" -v
 
+      - name: Run RACOG v0.3 deterministic unit tests (fail on zero tests)
+        run: |
+          python3 -B - << 'EOF'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover("research/racog/tests", pattern="test_*.py")
+          count = suite.countTestCases()
+          print(f"[INFO] Discovered {count} RACOG unit tests")
+          if count == 0:
+              print("[ERROR] Zero RACOG unit tests discovered", file=sys.stderr)
+              sys.exit(1)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful():
+              sys.exit(1)
+          EOF
+
       - name: Verify comparative scientific publication integrity
         working-directory: publications/comparative-research-v1.0.0
         run: |

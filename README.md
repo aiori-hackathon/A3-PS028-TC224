@@ -179,6 +179,7 @@ Deployed at [https://ps028-happy-eyeballs.vercel.app/](https://ps028-happy-eyeba
 
 - `lab/`: Three-namespace measurement runner, privileged helper & deployment scripts, deterministic evidence exporter, handover verifier, and PDF builders.
 - `research/`: Pure-Python R1–R5 statistical, visualization, and report generation pipeline (`research/README.md`).
+- `research/racog/`: Experimental RACOG v0.3 research extension (`research/racog/README.md`, prospective live validation pending).
 - `publications/comparative-research-v1.0.0/`: Approved comparative research publication bundle (`38` files).
 - `docs/`: Technical reports, runbooks, metric contracts, compliance matrix, and archival phase records (`docs/README.md`).
 - `setup/webtester/`: Astro + React + Tailwind frontend (`setup/webtester/README.md`).
