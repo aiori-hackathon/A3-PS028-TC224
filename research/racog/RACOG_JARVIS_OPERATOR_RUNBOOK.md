@@ -3,7 +3,8 @@
 - **Target Host**: `JARVIS` (`Ubuntu 24.04.5 LTS`, `6.18.58.1-microsoft-standard-WSL2`)
 - **Authoritative Inventory**: `research/racog/RACOG_LIVE_EXPERIMENT_INVENTORY.json` (`2,710` planned total executions: `270` Pilot, `1,120` Calibration, `960` Confirmatory E1–E8 including E5 `220` trials + E7 HTTPS parity, `360` Optional Exploratory E9)
 - **Installed Helper**: `/usr/local/libexec/ps028/privileged_helper.py` (`release_sha`: `fa673daf2dec2f028d31117159b38782cd3f1467`) — **unmodified**
-- **Prerequisite Gate**: Human operator MUST review `RACOG_PRELIVE_CORRECTION_REPORT.md`, the final source diff against `3bfb215c6f368f3c9fe965d6ba24270b98e6b661`, and all `[INTERACTIVE SUDO]` commands below BEFORE executing any privileged step.
+- **Helper State-Transition Contract**: `verify-baseline` validates ONLY an unimpaired baseline (`state=None`, DNS delays `0 ms`, no nftables table, 10 ms netem); `live_acquisition.py` calls `restore-baseline -> verify-baseline` BEFORE `apply-scenario`/`apply-dns` and verifies active impaired scenarios exclusively via helper `probe-tcp-connect` and `probe-dns`. Both `start-capture` and `stop-capture` validate `--owner-user` against the invoking username (`pwd`), never numeric UID.
+- **Prerequisite Gate**: Human operator MUST review the candidate commit, exact delta patch, `source_hashes`, regression logs, and all `[INTERACTIVE SUDO]` commands below BEFORE executing any privileged step.
 
 > **Password Hygiene & Privilege Restraint**: Never store or pass the operator's `sudo` password in scripts, files, or logs. Never run mutable research Python directly as unrestricted root in place of the targeted `setpriv` unprivileged drop. Every client probe and RVC execution runs inside `ps028-cl` with `--reuid=$(id -u) --regid=$(id -g) --init-groups --no-new-privs --inh-caps=-all`.
 
@@ -19,7 +20,7 @@ ip netns list   # Expected: empty
 
 export RUN_ROOT="$HOME/ps028-racog-live-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${RUN_ROOT}/self_tests"
-# NOTE: Leave pilot, pilot_report, calibration, confirmatory_E1_E8, exploratory_E9,
+# NOTE: Leave smoke, pilot, pilot_report, calibration, confirmatory_E1_E8, exploratory_E9,
 # prospective_results, and final_report uncreated so fail-closed collision checks verify fresh dirs.
 ./lab/setup_topology.sh snapshot-host "${RUN_ROOT}/host-baseline-pre.txt"
 ./lab/setup_topology.sh check-host-invariance "$HOME/.local/state/ps028/host-network-baseline-JARVIS.txt"
@@ -66,13 +67,29 @@ sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g
   /usr/bin/dig @10.0.1.1 -p 53 he.test HTTPS +tries=1 +time=2
 sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs --inh-caps=-all \
   /usr/bin/dig @10.0.1.1 -p 53 he.test SVCB +tries=1 +time=2
+# Verify effective/permitted/inheritable/ambient/bounding capabilities inside setpriv wrapper:
+sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs --inh-caps=-all \
+  /usr/bin/grep -E '^(Uid|Gid|Cap)' /proc/self/status
 ```
+
+---
+
+## 4b. Segregated Operational Smoke Session (`${RUN_ROOT}/smoke`) `[INTERACTIVE SUDO]`
+
+Execute 8 representative smoke trials (`S0 v4`, `S0 v6`, `S0 RVC-BASE`, `S1`, `S2`, `S6 + post-completion DNS wait`, `1x E5`, `1x E7`) into a separate `${RUN_ROOT}/smoke` directory before running the 270-execution pilot (never pooled into pilot or confirmatory statistics):
+```bash
+python3 -B -m research.racog.live_acquisition \
+  --mode smoke \
+  --output-dir "${RUN_ROOT}/smoke" \
+  --seed 20261205
+```
+Verify every smoke PCAP (`capinfos`), ownership (`$(id -un):$(id -gn)`), `packets_dropped_by_kernel == 0`, RVC telemetry (`dispatch_ready_ms`, `socket_connect_invoke_ms`, `socket_dispatch_overhead_ms`), and clean baseline restoration (`verify-baseline`) before proceeding.
 
 ---
 
 ## 5. Gate D Pilot Characterization & Frozen Margin Gate (`${RUN_ROOT}/pilot`) `[INTERACTIVE SUDO]`
 
-1. Execute `270` pilot runs (`240` forced-family `curl -4`/`-6 --resolve` probes across `S0, S1, S2, S3, S4, S6` + `18` `RVC-BASE` + `12` `RVC-DISPATCH50`) strictly inside `${RUN_ROOT}/pilot/` via `live_acquisition.py`:
+1. Execute `270` pilot runs (`240` forced-family `curl -4`/`-6 --resolve` probes across `S0, S1, S2, S3, S4, S6` + `18` `RVC-BASE` + `12` `RVC-DISPATCH50`) strictly inside `${RUN_ROOT}/pilot/` via `live_acquisition.py` (recording genuine PCAP format, `capinfos` timestamp resolution distinct from clock accuracy, tool identity, and within-clock socket dispatch telemetry):
 ```bash
 python3 -B -m research.racog.live_acquisition \
   --mode pilot \
@@ -87,16 +104,18 @@ python3 -B -m research.racog.pilot_analysis \
 ```
    - Inspect `${RUN_ROOT}/pilot_report/pilot_uncertainty_report.md` and `${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json`.
    - Required upper ceiling: `u_c <= 4.0 ms` (`M_eq <= 10.0 ms`). If `u_c > 4.0 ms` or any dimension is missing, **HALT** with `INSUFFICIENT_MEASUREMENT_ENVIRONMENT` — do NOT expand `M_eq`.
-   - **OPERATOR GATE**: Review and accept the frozen contract BEFORE starting Step 6 or Step 7.
+   - **OPERATOR GATE**: Independently review, approve, and record the SHA-256 of `${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json` BEFORE starting Step 6 or Step 7.
 
 ---
 
 ## 6. Independent Forced-Family Calibration (`${RUN_ROOT}/calibration`) `[INTERACTIVE SUDO]`
 
-- Acquire `1,120` probes (`1,000` viable probes `n=100` across `S0 v4/v6, S1 v4, S2 v4, S3 v4/v6, S4 v4/v6, S6 v4/v6`, `20` `S1:IPv6` bounded blackhole probes, and `100` `S2:IPv6` RST probes) strictly inside fresh `${RUN_ROOT}/calibration`:
+- Acquire `1,120` probes (`1,000` viable probes `n=100` across `S0 v4/v6, S1 v4, S2 v4, S3 v4/v6, S4 v4/v6, S6 v4/v6`, `20` `S1:IPv6` bounded blackhole probes, and `100` `S2:IPv6` RST probes) strictly inside fresh `${RUN_ROOT}/calibration`, binding the approved frozen contract SHA-256 into `calibration/manifest.json`:
 ```bash
 python3 -B -m research.racog.live_acquisition \
   --mode calibration \
+  --frozen-contract "${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json" \
+  --pilot-dir "${RUN_ROOT}/pilot" \
   --output-dir "${RUN_ROOT}/calibration" \
   --seed 20261205
 ```
@@ -105,10 +124,12 @@ python3 -B -m research.racog.live_acquisition \
 
 ## 7. Confirmatory E1–E8 Execution & Evaluation (`${RUN_ROOT}/confirmatory_E1_E8`) `[INTERACTIVE SUDO]`
 
-1. Execute the reproducible confirmatory E1–E8 schedule (`960` trials, managing least-privilege `setpriv` inside `ps028-cl` and confined `experimental_dns_responder.py` lifecycle in `ps028-rt` with `(st_dev, st_ino)` + `stop-dns`/`start-dns` restoration automatically):
+1. Execute the reproducible confirmatory E1–E8 schedule (`960` trials, binding the approved frozen contract SHA-256 into `confirmatory_E1_E8/manifest.json`, managing least-privilege `setpriv` inside `ps028-cl` and confined `experimental_dns_responder.py` lifecycle in `ps028-rt` with `(st_dev, st_ino)` + `stop-dns`/`start-dns` restoration automatically):
 ```bash
 python3 -B -m research.racog.live_acquisition \
   --mode confirmatory \
+  --frozen-contract "${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json" \
+  --pilot-dir "${RUN_ROOT}/pilot" \
   --output-dir "${RUN_ROOT}/confirmatory_E1_E8" \
   --seed 20261205
 ```

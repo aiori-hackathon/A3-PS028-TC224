@@ -23,12 +23,15 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import datetime
+import grp
 import json
 import os
 from pathlib import Path
+import pwd
 import random
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,9 +43,11 @@ from research.racog.prospective_common import (
     REPO_ROOT,
     atomic_write_json,
     atomic_write_text,
+    authenticate_frozen_contract,
     compute_sha256,
     expand_planned_inventory,
     git_cmd_out,
+    inspect_pcap_capture_metadata,
     validate_safe_output_dir,
 )
 
@@ -415,10 +420,67 @@ def build_execution_schedule(
                 seq += 1
                 rec["schedule_index"] = seq
                 items.append(rec)
+    elif mode == "smoke":
+        # Separately labelled operational smoke session (never pooled into pilot or confirmatory)
+        smoke_defs = [
+            {"trial_id": "SMOKE-S0-IPV4-000", "probe_id": "SMOKE-S0-IPV4-000", "pool_id": "smoke", "client_kind": "curl", "scenario_id": "S0", "family": "IPv4", "repetition_index": 0, "timeout_s": 5.0},
+            {"trial_id": "SMOKE-S0-IPV6-000", "probe_id": "SMOKE-S0-IPV6-000", "pool_id": "smoke", "client_kind": "curl", "scenario_id": "S0", "family": "IPv6", "repetition_index": 0, "timeout_s": 5.0},
+            {"trial_id": "SMOKE-S0-RVC-BASE-000", "probe_id": "SMOKE-S0-RVC-BASE-000", "pool_id": "smoke", "client_kind": "rvc", "variant_id": "RVC-BASE", "scenario_id": "S0", "repetition_index": 0, "timeout_s": 5.0, "expected_ref_rd_wait_ms": 0.0, "expected_ref_progression_ms": 0.0, "post_completion_dns_wait_ms": 0.0},
+            {"trial_id": "SMOKE-S1-RVC-BASE-000", "probe_id": "SMOKE-S1-RVC-BASE-000", "pool_id": "smoke", "client_kind": "rvc", "variant_id": "RVC-BASE", "scenario_id": "S1", "repetition_index": 0, "timeout_s": 8.0, "expected_ref_rd_wait_ms": 0.0, "expected_ref_progression_ms": 250.0, "post_completion_dns_wait_ms": 0.0},
+            {"trial_id": "SMOKE-S2-RVC-BASE-000", "probe_id": "SMOKE-S2-RVC-BASE-000", "pool_id": "smoke", "client_kind": "rvc", "variant_id": "RVC-BASE", "scenario_id": "S2", "repetition_index": 0, "timeout_s": 5.0, "expected_ref_rd_wait_ms": 0.0, "expected_ref_progression_ms": 250.0, "post_completion_dns_wait_ms": 0.0},
+            {"trial_id": "SMOKE-S6-RVC-BASE-000", "probe_id": "SMOKE-S6-RVC-BASE-000", "pool_id": "smoke", "client_kind": "rvc", "variant_id": "RVC-BASE", "scenario_id": "S6", "repetition_index": 0, "timeout_s": 10.0, "expected_ref_rd_wait_ms": 50.0, "expected_ref_progression_ms": 0.0, "post_completion_dns_wait_ms": 650.0},
+            {"trial_id": "SMOKE-E5-HTTPS50-000", "probe_id": "SMOKE-E5-HTTPS50-000", "pool_id": "smoke", "client_kind": "rvc", "experiment_id": "E5", "dns_rule": "https_50ms_nodata", "variant_id": "RVC-BASE", "scenario_id": "S0", "repetition_index": 0, "timeout_s": 8.0, "expected_ref_rd_wait_ms": 50.0, "expected_ref_progression_ms": 0.0, "post_completion_dns_wait_ms": 0.0},
+            {"trial_id": "SMOKE-E7-CM100-000", "probe_id": "SMOKE-E7-CM100-000", "pool_id": "smoke", "client_kind": "rvc", "experiment_id": "E7", "common_mode_delay_ms": 100, "shifted_qtypes": ["A", "AAAA", "HTTPS"], "variant_id": "RVC-BASE", "scenario_id": "S0", "repetition_index": 0, "timeout_s": 8.0, "expected_ref_rd_wait_ms": 0.0, "expected_ref_progression_ms": 0.0, "post_completion_dns_wait_ms": 0.0},
+        ]
+        for idx, rec in enumerate(smoke_defs, start=1):
+            rec["hostname"] = _next_host(rec["trial_id"])
+            rec["schedule_index"] = idx
+            items.append(rec)
     else:
         raise ValueError(f"Unsupported acquisition mode: {mode!r}")
 
     return items
+
+
+def _detect_tool_identity(bin_name: str) -> str:
+    path = shutil.which(bin_name)
+    if not path:
+        return f"{bin_name}: unavailable"
+    try:
+        res = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5, check=False)
+        out = (res.stdout or res.stderr or "").splitlines()
+        return out[0].strip() if out else path
+    except Exception:
+        return path
+
+
+def _resolve_unprivileged_owner(
+    uid: Optional[int],
+    gid: Optional[int],
+    username: Optional[str],
+    groupname: Optional[str],
+) -> Tuple[int, int, str, str]:
+    resolved_uid = os.getuid() if uid is None else int(uid)
+    resolved_gid = os.getgid() if gid is None else int(gid)
+    if resolved_uid <= 0:
+        raise ValueError(f"Unprivileged uid > 0 required for acquisition (got {resolved_uid})")
+    if resolved_gid <= 0:
+        raise ValueError(f"Unprivileged gid > 0 required for acquisition (got {resolved_gid})")
+
+    if username is None:
+        resolved_user = pwd.getpwuid(resolved_uid).pw_name
+    else:
+        resolved_user = str(username).strip()
+    if groupname is None:
+        resolved_group = grp.getgrgid(resolved_gid).gr_name
+    else:
+        resolved_group = str(groupname).strip()
+
+    if not resolved_user or resolved_user == "root" or resolved_user.isdigit():
+        raise ValueError(f"Invalid capture owner username {resolved_user!r}; helper requires non-numeric username")
+    if not resolved_group or resolved_group in ("root", "wheel", "sudo", "0"):
+        raise ValueError(f"Invalid capture owner group {resolved_group!r}")
+    return resolved_uid, resolved_gid, resolved_user, resolved_group
 
 
 class LiveAcquisitionRunner:
@@ -436,6 +498,11 @@ class LiveAcquisitionRunner:
         experiments: Optional[Sequence[str]] = None,
         uid: Optional[int] = None,
         gid: Optional[int] = None,
+        username: Optional[str] = None,
+        groupname: Optional[str] = None,
+        frozen_contract_path: Optional[Path] = None,
+        pilot_dir: Optional[Path] = None,
+        allow_synthetic_contract_in_test: bool = False,
         dry_run: bool = False,
         runner: CommandRunner = _default_runner,
         spawner: ProcessSpawner = _default_spawner,
@@ -448,18 +515,48 @@ class LiveAcquisitionRunner:
         self.repo_root = repo_root.resolve()
         self.seed = int(seed)
         self.experiments = list(experiments) if experiments else None
-        self.uid = os.getuid() if uid is None else int(uid)
-        self.gid = os.getgid() if gid is None else int(gid)
+        self.uid, self.gid, self.username, self.groupname = _resolve_unprivileged_owner(
+            uid, gid, username, groupname
+        )
+        self.frozen_contract_path = frozen_contract_path.resolve() if frozen_contract_path else None
+        self.pilot_dir = pilot_dir.resolve() if pilot_dir else None
+        self.allow_synthetic_contract_in_test = bool(allow_synthetic_contract_in_test)
         self.dry_run = bool(dry_run)
         self.runner = runner
         self.spawner = spawner
         self.sleep_fn = sleep_fn
-        self.output_dir = validate_safe_output_dir(output_dir, [self.inventory_path, self.repo_root]) if output_dir.resolve() != self.repo_root else output_dir.resolve()
+        self.output_dir = validate_safe_output_dir(
+            output_dir,
+            [self.inventory_path, self.repo_root, self.frozen_contract_path, self.pilot_dir],
+        ) if output_dir.resolve() != self.repo_root else output_dir.resolve()
         if self.output_dir == self.repo_root:
             raise ValueError(f"Output directory cannot equal repository root: {self.output_dir}")
         self.execution_id = execution_id or f"ACQ-{mode.upper()}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         self.git_commit = git_cmd_out(["rev-parse", "HEAD"], cwd=self.repo_root) or "UNKNOWN"
         self.inventory = json.loads(self.inventory_path.read_text(encoding="utf-8"))
+        self.tool_identity = {
+            "tcpdump": _detect_tool_identity("tcpdump"),
+            "capinfos": _detect_tool_identity("capinfos"),
+            "helper_path": str(self.helper_path),
+            "installed_helper_release_sha": self.inventory.get("installed_helper_release_sha"),
+        }
+
+        self.frozen_contract: Optional[Dict[str, Any]] = None
+        self.frozen_contract_sha256: Optional[str] = None
+        if self.mode in ("calibration", "confirmatory"):
+            contract, c_errs = authenticate_frozen_contract(
+                self.frozen_contract_path,
+                self.pilot_dir,
+                self.inventory_path,
+                synthetic_fixture_mode=self.allow_synthetic_contract_in_test,
+            )
+            if contract is None or c_errs:
+                raise ValueError(
+                    f"Cannot initialize {self.mode} acquisition without an authenticated frozen pilot contract: {'; '.join(c_errs)}"
+                )
+            assert self.frozen_contract_path is not None
+            self.frozen_contract = contract
+            self.frozen_contract_sha256 = compute_sha256(self.frozen_contract_path)
 
         self._active_scenario: Optional[str] = None
         self._active_aaaa_delay: Optional[int] = None
@@ -468,19 +565,28 @@ class LiveAcquisitionRunner:
     def _helper_cmd(self, action: str, *args: str) -> List[str]:
         return ["sudo", "-n", str(DEFAULT_PYTHON_PATH), "-I", str(self.helper_path), action, *args]
 
-    def _run_helper(self, action: str, *args: str, timeout_s: float = 15.0) -> Dict[str, Any]:
+    def _run_helper_raw(self, action: str, *args: str, timeout_s: float = 15.0) -> Tuple[CommandResult, Dict[str, Any]]:
         res = self.runner(self._helper_cmd(action, *args), timeout_s)
+        txt = res.stdout.strip()
+        parsed: Dict[str, Any] = {}
+        if txt:
+            try:
+                obj = json.loads(txt.splitlines()[-1])
+                if isinstance(obj, dict):
+                    parsed = obj
+            except json.JSONDecodeError:
+                parsed = {"raw_stdout": txt}
+        return res, parsed
+
+    def _run_helper(self, action: str, *args: str, timeout_s: float = 15.0) -> Dict[str, Any]:
+        res, parsed = self._run_helper_raw(action, *args, timeout_s=timeout_s)
         if res.returncode != 0:
             raise AcquisitionCleanupError(
                 f"Helper action '{action}' failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
             )
-        txt = res.stdout.strip()
-        if not txt:
-            return {"status": "OK"}
-        try:
-            return json.loads(txt.splitlines()[-1])
-        except json.JSONDecodeError:
-            return {"status": "OK", "raw_stdout": txt}
+        if action == "verify-baseline" and parsed and parsed.get("all_passed") is False:
+            raise AcquisitionCleanupError(f"Helper verify-baseline reported failure: {parsed}")
+        return parsed or {"status": "OK"}
 
     def _ensure_standard_dns_restored(self) -> None:
         if not self._standard_dns_paused:
@@ -491,6 +597,46 @@ class LiveAcquisitionRunner:
             raise AcquisitionCleanupError(f"Standard DNS status check failed after restart: {st}")
         self._standard_dns_paused = False
 
+    def _verify_active_scenario_state(
+        self,
+        sc: str,
+        req_aaaa: Optional[int],
+        *,
+        needs_responder: bool,
+    ) -> None:
+        """
+        Verifies active impaired scenario state using dedicated helper probe subcommands.
+        Never calls `verify-baseline` when an impairment or custom DNS delay is active.
+        """
+        if sc == "S0" and req_aaaa is None:
+            return
+        if sc == "S1":
+            p4 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV4, "--port", "80", "--timeout", "2.0")
+            if p4.get("outcome") not in (None, "connected"):
+                raise AcquisitionCleanupError(f"S1 IPv4 probe unexpected outcome: {p4}")
+            p6 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV6, "--port", "80", "--timeout", "0.5")
+            if p6.get("outcome") not in (None, "timeout"):
+                raise AcquisitionCleanupError(f"S1 IPv6 blackhole probe did not time out: {p6}")
+        elif sc == "S2":
+            p4 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV4, "--port", "80", "--timeout", "2.0")
+            if p4.get("outcome") not in (None, "connected"):
+                raise AcquisitionCleanupError(f"S2 IPv4 probe unexpected outcome: {p4}")
+            p6 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV6, "--port", "80", "--timeout", "1.0")
+            if p6.get("outcome") not in (None, "refused"):
+                raise AcquisitionCleanupError(f"S2 IPv6 RST probe did not report refused: {p6}")
+        elif sc in ("S3", "S4"):
+            p4 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV4, "--port", "80", "--timeout", "2.0")
+            if p4.get("outcome") not in (None, "connected"):
+                raise AcquisitionCleanupError(f"{sc} IPv4 probe unexpected outcome: {p4}")
+            p6 = self._run_helper("probe-tcp-connect", "--target-ip", TARGET_IPV6, "--port", "80", "--timeout", "2.5")
+            if p6.get("outcome") not in (None, "connected"):
+                raise AcquisitionCleanupError(f"{sc} IPv6 probe unexpected outcome: {p6}")
+        if (sc == "S6" or req_aaaa is not None) and not needs_responder:
+            self._run_helper("probe-dns", "--qtype", "A", "--domain", "he.test", "--timeout", "2.0")
+            d6 = self._run_helper("probe-dns", "--qtype", "AAAA", "--domain", "he.test", "--timeout", "3.0")
+            if sc == "S6" and "elapsed_ms" in d6 and float(d6["elapsed_ms"]) < 350.0:
+                raise AcquisitionCleanupError(f"S6 delayed-AAAA DNS verification failed: elapsed_ms={d6['elapsed_ms']}")
+
     def _prepare_network_state(self, item: Dict[str, Any]) -> None:
         sc = str(item["scenario_id"])
         req_aaaa = item.get("aaaa_delay_ms")
@@ -500,12 +646,20 @@ class LiveAcquisitionRunner:
             self._ensure_standard_dns_restored()
 
         if self._active_scenario != sc or self._active_aaaa_delay != req_aaaa:
+            # Step 1-2: Restore clean baseline and verify clean baseline BEFORE any impairment
             self._run_helper("restore-baseline")
-            if sc != "S0":
-                self._run_helper("apply-scenario", "--scenario", sc)
-            if req_aaaa is not None:
-                self._run_helper("apply-dns", "--a-delay", "0", "--aaaa-delay", str(int(req_aaaa)))
             self._run_helper("verify-baseline")
+            # Step 3-4: Apply intended scenario & optional custom DNS configuration
+            if sc != "S0":
+                sc_info = self._run_helper("apply-scenario", "--scenario", sc)
+                if "scenario_id" in sc_info and sc_info["scenario_id"] != sc:
+                    raise AcquisitionCleanupError(f"apply-scenario returned mismatched scenario_id: {sc_info}")
+            if req_aaaa is not None:
+                dns_info = self._run_helper("apply-dns", "--a-delay", "0", "--aaaa-delay", str(int(req_aaaa)))
+                if "aaaa_delay_ms" in dns_info and int(dns_info["aaaa_delay_ms"]) != int(req_aaaa):
+                    raise AcquisitionCleanupError(f"apply-dns AAAA delay mismatch: {dns_info}")
+            # Step 5: Verify active scenario state with scenario-specific helper probes
+            self._verify_active_scenario_state(sc, req_aaaa, needs_responder=needs_responder)
             self._active_scenario = sc
             self._active_aaaa_delay = req_aaaa
 
@@ -612,7 +766,22 @@ class LiveAcquisitionRunner:
             ]
         raise ValueError(f"Unsupported client_kind: {ck!r}")
 
-    def _write_manifest(self, manifest_path: Path, entries: List[Dict[str, Any]], *, status: str, halt_reason: Optional[str] = None) -> None:
+    def _write_manifest(
+        self,
+        manifest_path: Path,
+        entries: List[Dict[str, Any]],
+        *,
+        status: str,
+        halt_reason: Optional[str] = None,
+        cleanup_status: Optional[str] = None,
+        cleanup_errors: Optional[Sequence[str]] = None,
+    ) -> None:
+        resolutions = [
+            float(e["timestamp_resolution_ms"])
+            for e in entries
+            if e.get("capture_status") == "COMPLETE" and e.get("timestamp_resolution_ms") is not None
+        ]
+        formats = sorted({str(e["capture_format"]) for e in entries if e.get("capture_format")})
         payload: Dict[str, Any] = {
             "schema_version": str(self.inventory.get("schema_version", "0.3.2")),
             "pool_id": self.mode,
@@ -621,11 +790,29 @@ class LiveAcquisitionRunner:
             "protocol_id": "RACOG-V0.3",
             "seed": self.seed,
             "status": status,
+            "owner_user": self.username,
+            "owner_group": self.groupname,
+            "packet_ts_precision_ms": max(resolutions) if resolutions else None,
+            "capture_metadata": {
+                "formats": formats,
+                "timestamp_resolutions_ms": sorted(set(resolutions)),
+                "tool_identity": self.tool_identity,
+                "clock_info": "AF_PACKET kernel timestamps synchronized monotonically per trial via validated 3-point RVC brackets; resolution != accuracy",
+                "resolution_is_not_accuracy": True,
+            },
             "entries_count": len(entries),
             "entries": entries,
         }
+        if self.frozen_contract is not None and self.frozen_contract_sha256 is not None:
+            payload["frozen_contract_sha256"] = self.frozen_contract_sha256
+            payload["frozen_m_eq_ms"] = self.frozen_contract["acceptance_margins"]["m_eq_ms"]
+            payload["pilot_manifest_sha256"] = self.frozen_contract["pilot_manifest_sha256"]
         if halt_reason:
             payload["halt_reason"] = halt_reason
+        if cleanup_status:
+            payload["cleanup_status"] = cleanup_status
+        if cleanup_errors:
+            payload["cleanup_errors"] = list(cleanup_errors)
         atomic_write_json(manifest_path, payload)
 
     def _write_checksums(self) -> None:
@@ -684,9 +871,16 @@ class LiveAcquisitionRunner:
         self._write_manifest(manifest_path, entries, status="INITIALIZING")
 
         try:
-            # Mandatory initial clean baseline check before any acquisition
+            # Mandatory initial clean baseline & service checks before any acquisition
             self._run_helper("restore-baseline")
             self._run_helper("verify-baseline")
+            st_nginx = self._run_helper("status-nginx")
+            if str(st_nginx.get("status", "OK")).upper() not in ("OK", "RUNNING", "ACTIVE"):
+                raise AcquisitionCleanupError(f"Nginx baseline service not ready: {st_nginx}")
+            st_dns = self._run_helper("status-dns")
+            if str(st_dns.get("status", "OK")).upper() not in ("OK", "RUNNING", "ACTIVE"):
+                raise AcquisitionCleanupError(f"DNS baseline service not ready: {st_dns}")
+
             for item in schedule:
                 self._prepare_network_state(item)
                 tid = item["trial_id"]
@@ -742,9 +936,13 @@ class LiveAcquisitionRunner:
                 client_stderr = ""
                 capture_status = "FAILED"
                 kernel_drops: Optional[int] = None
+                capture_start_rc: Optional[int] = None
+                capture_stop_rc: Optional[int] = None
+                capture_stop_error: Optional[str] = None
+                capture_halt_reason: Optional[str] = None
 
                 try:
-                    start_info = self._run_helper(
+                    start_res, start_info = self._run_helper_raw(
                         "start-capture",
                         "--output-pcap",
                         str(pcap_abs),
@@ -755,10 +953,17 @@ class LiveAcquisitionRunner:
                         "--interface",
                         CAPTURE_IFACE,
                         "--owner-user",
-                        str(self.uid),
+                        self.username,
                         "--owner-group",
-                        str(self.gid),
+                        self.groupname,
                     )
+                    capture_start_rc = int(start_res.returncode)
+                    if start_res.returncode != 0 or start_info.get("status") != "OK":
+                        capture_halt_reason = (
+                            f"start-capture failed for {tid} (rc={start_res.returncode}): "
+                            f"{start_res.stderr.strip() or start_res.stdout.strip()}"
+                        )
+                        raise AcquisitionCleanupError(capture_halt_reason)
                     cap_pid = int(start_info.get("tcpdump_pid") or start_info.get("parent_pid"))
 
                     client_cmd = self._client_command(item, rvc_abs)
@@ -772,34 +977,38 @@ class LiveAcquisitionRunner:
                         client_stderr = "client subprocess timed out"
                 finally:
                     if cap_pid is not None:
-                        try:
-                            stop_info = self._run_helper(
-                                "stop-capture",
-                                "--pid",
-                                str(cap_pid),
-                                "--pcap",
-                                str(pcap_abs),
-                                "--owner-user",
-                                str(self.uid),
-                                "--owner-group",
-                                str(self.gid),
-                            )
+                        stop_res, stop_info = self._run_helper_raw(
+                            "stop-capture",
+                            "--pid",
+                            str(cap_pid),
+                            "--pcap",
+                            str(pcap_abs),
+                            "--owner-user",
+                            self.username,
+                            "--owner-group",
+                            self.groupname,
+                        )
+                        capture_stop_rc = int(stop_res.returncode)
+                        if stop_res.returncode != 0 or not stop_info.get("pcap_valid", True) or stop_info.get("status") not in (None, "OK"):
+                            capture_status = "FAILED"
+                            capture_stop_error = stop_res.stderr.strip() or stop_res.stdout.strip() or f"stop-capture rc={stop_res.returncode}"
+                            capture_halt_reason = f"stop-capture failed for {tid} (rc={stop_res.returncode}): {capture_stop_error}"
+                            parsed_d = _parse_tcpdump_kernel_drops(tcpdump_log_abs)
+                            kernel_drops = stop_info.get("packets_dropped_by_kernel") if stop_info.get("packets_dropped_by_kernel") is not None else parsed_d
+                        else:
                             kernel_drops = stop_info.get("packets_dropped_by_kernel")
                             if kernel_drops is None:
                                 kernel_drops = _parse_tcpdump_kernel_drops(tcpdump_log_abs)
                             if kernel_drops is None:
                                 capture_status = "INCOMPLETE"
-                                kernel_drops = 0
-                            elif int(kernel_drops) == 0 and stop_info.get("pcap_valid", True):
+                                capture_stop_error = "Kernel packet drop count unavailable in stop-capture payload and tcpdump log"
+                                capture_halt_reason = f"{tid}: {capture_stop_error}"
+                            elif int(kernel_drops) == 0:
                                 capture_status = "COMPLETE"
                             else:
                                 capture_status = "INCOMPLETE"
-                        except Exception:
-                            capture_status = "FAILED"
-                            if kernel_drops is None:
-                                kernel_drops = 0
-                    if kernel_drops is None:
-                        kernel_drops = 0
+                                capture_stop_error = f"Non-zero kernel packet drops: {kernel_drops}"
+                                capture_halt_reason = f"{tid}: {capture_stop_error}"
 
                     if resp_proc is not None:
                         try:
@@ -810,6 +1019,7 @@ class LiveAcquisitionRunner:
                             resp_proc.kill()
                             resp_proc.wait(timeout=2.0)
 
+                cap_meta = inspect_pcap_capture_metadata(pcap_abs) if pcap_abs.is_file() else {}
                 entry: Dict[str, Any] = {
                     "trial_id": tid,
                     "probe_id": tid,
@@ -819,13 +1029,25 @@ class LiveAcquisitionRunner:
                     "scenario_id": item["scenario_id"],
                     "hostname": item["hostname"],
                     "capture_status": capture_status,
-                    "packets_dropped_by_kernel": int(kernel_drops),
-                    "executed_by": f"setpriv_uid_{self.uid}_gid_{self.gid}",
+                    "packets_dropped_by_kernel": int(kernel_drops) if kernel_drops is not None else None,
+                    "packets_dropped_known": kernel_drops is not None,
+                    "executed_by": f"setpriv:{self.username}:{self.groupname}(uid={self.uid},gid={self.gid})",
+                    "capture_owner_user": self.username,
+                    "capture_owner_group": self.groupname,
                     "capture_interface": CAPTURE_IFACE,
+                    "capture_start_rc": capture_start_rc,
+                    "capture_stop_rc": capture_stop_rc,
                     "client_exit_code": int(client_rc),
                     "pcap_path": pcap_rel,
-                    "pcap_sha256": compute_sha256(pcap_abs) if pcap_abs.is_file() else ("0" * 64),
+                    "pcap_sha256": compute_sha256(pcap_abs) if pcap_abs.is_file() else None,
+                    "capture_format": cap_meta.get("capture_format"),
+                    "timestamp_resolution_ms": cap_meta.get("timestamp_resolution_ms"),
+                    "capture_tool_identity": self.tool_identity,
+                    "capture_clock_info": "AF_PACKET kernel CLOCK_REALTIME",
+                    "capture_metadata": cap_meta,
                 }
+                if capture_stop_error:
+                    entry["capture_stop_error"] = capture_stop_error
                 for opt_k in (
                     "pilot_kind",
                     "experiment_id",
@@ -854,11 +1076,11 @@ class LiveAcquisitionRunner:
 
                 if rvc_rel is not None and rvc_abs is not None:
                     entry["rvc_json_path"] = rvc_rel
-                    entry["rvc_sha256"] = compute_sha256(rvc_abs) if rvc_abs.is_file() else ("0" * 64)
+                    entry["rvc_sha256"] = compute_sha256(rvc_abs) if rvc_abs.is_file() else None
 
                 if rlog_rel is not None and rlog_abs is not None:
                     entry["responder_log_path"] = rlog_rel
-                    entry["responder_log_sha256"] = compute_sha256(rlog_abs) if rlog_abs.is_file() else ("0" * 64)
+                    entry["responder_log_sha256"] = compute_sha256(rlog_abs) if rlog_abs.is_file() else None
 
                 if client_stderr.strip():
                     atomic_write_text(self.output_dir / "logs" / f"{tid}.client.stderr.log", client_stderr)
@@ -866,42 +1088,69 @@ class LiveAcquisitionRunner:
                 entries.append(entry)
                 self._write_manifest(manifest_path, entries, status="IN_PROGRESS")
 
+                # Hard acquisition stopping condition on unverified or failed capture shutdown
+                if capture_halt_reason is not None or capture_status != "COMPLETE":
+                    raise AcquisitionCleanupError(
+                        capture_halt_reason or f"Unverified capture state '{capture_status}' for {tid}"
+                    )
+
             # Clean end-of-run restoration (must succeed; otherwise raise halt error)
             self._ensure_standard_dns_restored()
             self._run_helper("restore-baseline")
             self._run_helper("verify-baseline")
-            self._write_manifest(manifest_path, entries, status="COMPLETED")
+            self._write_manifest(
+                manifest_path,
+                entries,
+                status="COMPLETED",
+                cleanup_status="CLEANUP_SUCCEEDED",
+            )
             self._write_checksums()
             return {
                 "status": "COMPLETED",
                 "mode": self.mode,
                 "executed_count": len(entries),
+                "cleanup_status": "CLEANUP_SUCCEEDED",
                 "output_dir": str(self.output_dir),
                 "manifest_path": str(manifest_path),
             }
 
         except Exception as exc:
-            # Always preserve captured attempts cleanly before propagating cleanup/acquisition error
-            halt_msg = f"Acquisition halted: {exc}"
-            self._write_manifest(manifest_path, entries, status="HALTED", halt_reason=halt_msg)
-            self._write_checksums()
+            # Always execute cleanup explicitly, report cleanup outcome separately, and preserve all captured evidence
+            cleanup_errors: List[str] = []
             try:
                 self._ensure_standard_dns_restored()
-            except Exception:
-                pass
+            except Exception as ce_dns:
+                cleanup_errors.append(f"dns_restore: {ce_dns}")
             try:
                 self._run_helper("restore-baseline")
-            except Exception:
-                pass
+                self._run_helper("verify-baseline")
+            except Exception as ce_base:
+                cleanup_errors.append(f"baseline_restore_or_verify: {ce_base}")
+
+            cleanup_status = "CLEANUP_SUCCEEDED" if not cleanup_errors else "CLEANUP_FAILED"
+            halt_msg = f"Acquisition halted: {exc}"
+            if cleanup_errors:
+                halt_msg += f" | CLEANUP_FAILED: {'; '.join(cleanup_errors)}"
+            self._write_manifest(
+                manifest_path,
+                entries,
+                status="HALTED",
+                halt_reason=halt_msg,
+                cleanup_status=cleanup_status,
+                cleanup_errors=cleanup_errors,
+            )
+            self._write_checksums()
             raise AcquisitionCleanupError(halt_msg) from exc
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="RACOG v0.3 Operator-Supervised Reproducible Acquisition Runner")
-    parser.add_argument("--mode", required=True, choices=["pilot", "calibration", "confirmatory", "exploratory"])
+    parser.add_argument("--mode", required=True, choices=["smoke", "pilot", "calibration", "confirmatory", "exploratory"])
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY_PATH)
     parser.add_argument("--helper-path", type=Path, default=DEFAULT_HELPER_PATH)
+    parser.add_argument("--frozen-contract", type=Path, default=None, help="Required for calibration and confirmatory acquisition")
+    parser.add_argument("--pilot-dir", type=Path, default=None, help="Pilot raw directory for contract hash authentication")
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--experiments", default=None, help="Optional comma-separated confirmatory E1..E8 subset")
     parser.add_argument("--max-trials", type=int, default=None, help="Optional limit (testing/smoke only)")
@@ -914,6 +1163,8 @@ def main() -> int:
         output_dir=args.output_dir,
         inventory_path=args.inventory,
         helper_path=args.helper_path,
+        frozen_contract_path=args.frozen_contract,
+        pilot_dir=args.pilot_dir,
         seed=args.seed,
         experiments=exp_list,
         dry_run=args.dry_run,

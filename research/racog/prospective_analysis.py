@@ -40,6 +40,7 @@ from research.racog.prospective_common import (
     DEFAULT_INVENTORY_PATH,
     atomic_write_json,
     atomic_write_text,
+    authenticate_frozen_contract,
     authenticate_pool_manifest,
     collect_racog_source_hashes,
     compute_sha256,
@@ -124,41 +125,12 @@ def _authenticate_frozen_contract(
     *,
     synthetic_fixture_mode: bool,
 ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
-    errors: List[str] = []
-    if contract_path is None or not Path(contract_path).is_file():
-        return None, [f"Missing frozen acceptance contract: {contract_path}"]
-    try:
-        contract = json.loads(Path(contract_path).read_text(encoding="utf-8"))
-    except Exception as exc:
-        return None, [f"Corrupt frozen acceptance contract JSON: {exc}"]
-
-    if not contract.get("frozen"):
-        errors.append("Frozen contract flag 'frozen' is False")
-    inv_sha = compute_sha256(inventory_path)
-    if contract.get("frozen_inventory_hash") != inv_sha:
-        errors.append(f"frozen_inventory_hash mismatch ({contract.get('frozen_inventory_hash')} != {inv_sha})")
-
-    if pilot_dir is not None and (pilot_dir / "manifest.json").is_file():
-        pm_sha = compute_sha256(pilot_dir / "manifest.json")
-        if contract.get("pilot_manifest_sha256") != pm_sha:
-            errors.append(f"pilot_manifest_sha256 mismatch ({contract.get('pilot_manifest_sha256')} != {pm_sha})")
-
-    margins = contract.get("acceptance_margins", {})
-    uc = margins.get("u_c_ms")
-    meq = margins.get("m_eq_ms")
-    if uc is None or float(uc) > MAX_PERMISSIBLE_UC_MS:
-        errors.append(f"Frozen u_c_ms missing or exceeds {MAX_PERMISSIBLE_UC_MS} ms ({uc})")
-    if meq is None or float(meq) > MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS or float(meq) < 5.0:
-        errors.append(f"Frozen m_eq_ms missing or outside [5.0, {MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS}] ms ({meq})")
-
-    if not synthetic_fixture_mode:
-        if contract.get("evidence_class") == "SOFTWARE_VERIFICATION_SYNTHETIC":
-            errors.append("Synthetic frozen contract cannot authorize empirical acceptance")
-        cur_src = collect_racog_source_hashes(REPO_ROOT)
-        if contract.get("source_hashes") != cur_src:
-            errors.append("Candidate source hashes changed since contract freeze")
-
-    return contract, errors
+    return authenticate_frozen_contract(
+        contract_path,
+        pilot_dir,
+        inventory_path,
+        synthetic_fixture_mode=synthetic_fixture_mode,
+    )
 
 
 def _load_responder_events(log_path: Path) -> List[Dict[str, Any]]:
@@ -318,6 +290,19 @@ def run_prospective_validation_pipeline(
     )
 
     auth_errors = list(pilot_errs) + list(cal_errs) + list(conf_errs)
+    assert frozen_contract_path is not None
+    frozen_contract_sha = compute_sha256(Path(frozen_contract_path).resolve())
+    for pool_lbl, mdata in (("calibration", cal_m), ("confirmatory", conf_m)):
+        if mdata is not None:
+            rec_sha = mdata.get("frozen_contract_sha256")
+            if rec_sha is not None and rec_sha != frozen_contract_sha:
+                auth_errors.append(
+                    f"{pool_lbl}: manifest frozen_contract_sha256 mismatch ({rec_sha} != {frozen_contract_sha})"
+                )
+            elif not synthetic_fixture_mode and rec_sha is None:
+                auth_errors.append(
+                    f"{pool_lbl}: missing mandatory frozen_contract_sha256 binding in empirical manifest"
+                )
     acceptance_matrix: List[Dict[str, Any]] = [
         {
             "criterion_id": "GATE_FROZEN_CONTRACT_AUTH",
@@ -871,6 +856,7 @@ def run_prospective_validation_pipeline(
         "calibration_executed": cal_complete,
         "confirmatory_validation_executed": len(val_rows) > 0,
         "frozen_contract_authenticated": True,
+        "frozen_contract_sha256": frozen_contract_sha,
         "all_mandatory_criteria_passed": all_passed,
         "frozen_m_eq_ms": m_eq,
         "u_c_ms": contract["acceptance_margins"]["u_c_ms"],

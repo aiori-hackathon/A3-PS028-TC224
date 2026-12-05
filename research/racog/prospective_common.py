@@ -6,14 +6,61 @@ import hashlib
 import json
 import math
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from research.racog.calibration import MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS, MAX_PERMISSIBLE_UC_MS
+from research.racog.reference_policy import (
+    POLICY_FR_D100_SERVICE_AWARE,
+    POLICY_FR_D10_SERVICE_AWARE,
+    POLICY_FT_A_AAAA_ONLY,
+    POLICY_FT_SERVICE_AWARE,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_INVENTORY_PATH = Path(__file__).resolve().parent / "RACOG_LIVE_EXPERIMENT_INVENTORY.json"
 
 ALLOWED_CAPTURE_STATUSES = frozenset({"COMPLETE", "INCOMPLETE", "FAILED"})
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+EXPECTED_REFERENCE_POLICY_IDS: Tuple[str, ...] = (
+    POLICY_FT_SERVICE_AWARE.policy_id,
+    POLICY_FR_D10_SERVICE_AWARE.policy_id,
+    POLICY_FR_D100_SERVICE_AWARE.policy_id,
+    POLICY_FT_A_AAAA_ONLY.policy_id,
+)
+
+EXPECTED_STATISTICAL_METHODS: Dict[str, str] = {
+    "point_estimator": "arithmetic_mean_and_median",
+    "bootstrap": "joint_per_trial_component_vector_stratified_2000_iters",
+    "recovery": "OLS_dual_configured_and_realized_with_6_mandatory_criteria",
+    "leakage": "baseline_control_subtracted_mean_slope_residual_mae",
+    "nonparametric_comparison": "mann_whitney_u_with_independent_per_family_bh_fdr",
+}
+
+MANDATORY_FROZEN_CONTRACT_KEYS: Tuple[str, ...] = (
+    "schema_version",
+    "frozen",
+    "status",
+    "evidence_class",
+    "freeze_timestamp_utc",
+    "execution_identity",
+    "candidate_source_commit",
+    "candidate_branch",
+    "source_hashes",
+    "frozen_inventory_hash",
+    "pilot_manifest_sha256",
+    "pilot_evidence_sha256s",
+    "reference_policy_identities",
+    "statistical_methods",
+    "acceptance_margins",
+    "required_experimental_cells",
+    "planned_repetition_counts",
+    "missingness_and_expected_failure_rules",
+)
 
 
 def compute_sha256(path: Path) -> str:
@@ -351,13 +398,20 @@ def authenticate_pool_manifest(
         if not entry.get("scenario_id"):
             errors.append(f"{pool_name}:{eid}: missing scenario_id")
 
-        # Mandatory capture integrity fields
+        # Mandatory capture integrity fields (never coerce unknown drops on failed/incomplete captures to 0)
         cap_stat = entry.get("capture_status")
         if cap_stat not in ALLOWED_CAPTURE_STATUSES:
             errors.append(f"{pool_name}:{eid}: invalid/missing capture_status {cap_stat!r}")
         pdrop = entry.get("packets_dropped_by_kernel")
-        if type(pdrop) is not int or pdrop < 0:
-            errors.append(f"{pool_name}:{eid}: missing/invalid packets_dropped_by_kernel {pdrop!r}")
+        if cap_stat == "COMPLETE":
+            if type(pdrop) is not int or pdrop < 0:
+                errors.append(f"{pool_name}:{eid}: missing/invalid packets_dropped_by_kernel {pdrop!r}")
+        else:
+            if pdrop is None:
+                if entry.get("packets_dropped_known", True) is not False:
+                    errors.append(f"{pool_name}:{eid}: missing packets_dropped_by_kernel without explicit packets_dropped_known=False")
+            elif type(pdrop) is not int or pdrop < 0:
+                errors.append(f"{pool_name}:{eid}: invalid packets_dropped_by_kernel {pdrop!r}")
 
         # Provenance fields so hashes alone cannot substitute for genuine execution provenance
         if not entry.get("executed_by") or not entry.get("capture_interface"):
@@ -498,3 +552,225 @@ def extract_forced_family_probe(
         "curl_time_connect_ms": entry.get("curl_time_connect_ms"),
         "reason": "No completed 3-way handshake observed on target family",
     }
+
+
+def _require_finite_num(val: Any, name: str, errors: List[str]) -> Optional[float]:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        errors.append(f"{name}: expected finite numeric value, got {val!r}")
+        return None
+    f = float(val)
+    if not math.isfinite(f):
+        errors.append(f"{name}: non-finite numeric value {val!r}")
+        return None
+    return f
+
+
+def inspect_pcap_capture_metadata(pcap_path: Path) -> Dict[str, Any]:
+    """
+    Inspects genuine capture format and timestamp resolution from `capinfos` or binary
+    PCAP/PCAPNG headers without assuming resolution equals accuracy or fabricating defaults.
+    """
+    info: Dict[str, Any] = {
+        "capture_format": None,
+        "file_encapsulation": None,
+        "timestamp_precision_label": None,
+        "time_ticks_per_second": None,
+        "timestamp_resolution_ms": None,
+        "packet_count": None,
+        "capture_file_bytes": pcap_path.stat().st_size if pcap_path.is_file() else None,
+        "metadata_source": None,
+        "timestamp_accuracy_distinction": "Container LSB timestamp resolution; does NOT measure kernel/wall-clock accuracy.",
+    }
+    if not pcap_path.is_file() or pcap_path.stat().st_size < 24:
+        return info
+
+    capinfos_bin = shutil.which("capinfos")
+    if capinfos_bin:
+        try:
+            res = subprocess.run([capinfos_bin, str(pcap_path)], capture_output=True, text=True, timeout=10, check=False)
+            if res.returncode == 0 and res.stdout:
+                info["metadata_source"] = "capinfos"
+                for line in res.stdout.splitlines():
+                    if line.startswith("File type:"):
+                        info["capture_format"] = line.split(":", 1)[1].strip()
+                    elif line.startswith("File encapsulation:"):
+                        info["file_encapsulation"] = line.split(":", 1)[1].strip()
+                    elif line.startswith("File timestamp precision:"):
+                        info["timestamp_precision_label"] = line.split(":", 1)[1].strip()
+                    elif line.startswith("Number of packets:"):
+                        m = re.search(r"(\d+)", line.split(":", 1)[1])
+                        if m:
+                            info["packet_count"] = int(m.group(1))
+                    elif "Time ticks per second =" in line:
+                        m = re.search(r"(\d+)", line.split("=", 1)[1])
+                        if m and int(m.group(1)) > 0:
+                            tps = int(m.group(1))
+                            info["time_ticks_per_second"] = tps
+                            info["timestamp_resolution_ms"] = 1000.0 / float(tps)
+                if info["timestamp_resolution_ms"] is None and info["timestamp_precision_label"]:
+                    lbl = str(info["timestamp_precision_label"]).lower()
+                    if "microsecond" in lbl:
+                        info["time_ticks_per_second"] = 1_000_000
+                        info["timestamp_resolution_ms"] = 0.001
+                    elif "nanosecond" in lbl:
+                        info["time_ticks_per_second"] = 1_000_000_000
+                        info["timestamp_resolution_ms"] = 0.000001
+                    elif "millisecond" in lbl:
+                        info["time_ticks_per_second"] = 1_000
+                        info["timestamp_resolution_ms"] = 1.0
+                if info["timestamp_resolution_ms"] is not None:
+                    return info
+        except Exception:
+            pass
+
+    # Fallback purely to explicit binary libpcap header magic bytes (never inventing resolution for non-PCAP files)
+    with pcap_path.open("rb") as fh:
+        magic = fh.read(4)
+    if magic in (b"\xa1\xb2\xc3\xd4", b"\xd4\xc3\xb2\xa1"):
+        info["capture_format"] = "libpcap-microsecond"
+        info["timestamp_precision_label"] = "microseconds (6)"
+        info["time_ticks_per_second"] = 1_000_000
+        info["timestamp_resolution_ms"] = 0.001
+        info["metadata_source"] = "pcap_magic_header"
+    elif magic in (b"\xa1\xb2\x3c\x4d", b"\x4d\x3c\xb2\xa1"):
+        info["capture_format"] = "libpcap-nanosecond"
+        info["timestamp_precision_label"] = "nanoseconds (9)"
+        info["time_ticks_per_second"] = 1_000_000_000
+        info["timestamp_resolution_ms"] = 0.000001
+        info["metadata_source"] = "pcap_magic_header"
+    elif magic == b"\x0a\x0d\x0d\x0a":
+        info["capture_format"] = "pcapng"
+        info["metadata_source"] = "pcapng_magic_unresolved_tsresol"
+    return info
+
+
+def authenticate_frozen_contract(
+    contract_path: Optional[Path],
+    pilot_dir: Optional[Path],
+    inventory_path: Path,
+    *,
+    synthetic_fixture_mode: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """
+    Strictly validates schema, numerical consistency, leakage bounds, policy identities,
+    planned inventory parity, acceptance rules, and cryptographic hashes of the frozen
+    pilot acceptance contract.
+    """
+    errors: List[str] = []
+    if contract_path is None or not Path(contract_path).is_file():
+        return None, [f"Missing frozen acceptance contract: {contract_path}"]
+    cpath_res = Path(contract_path).resolve()
+    try:
+        contract = json.loads(cpath_res.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return None, [f"Corrupt frozen acceptance contract JSON: {exc}"]
+    if not isinstance(contract, dict):
+        return None, ["Frozen acceptance contract root must be a JSON object"]
+
+    for key in MANDATORY_FROZEN_CONTRACT_KEYS:
+        if key not in contract or contract[key] is None:
+            errors.append(f"Frozen contract missing mandatory key '{key}'")
+
+    if contract.get("frozen") is not True:
+        errors.append(f"Frozen contract flag 'frozen' must be True (got {contract.get('frozen')!r})")
+    if contract.get("status") != "FROZEN_READY_FOR_ACQUISITION":
+        errors.append(f"Frozen contract status must be FROZEN_READY_FOR_ACQUISITION (got {contract.get('status')!r})")
+
+    inventory = json.loads(Path(inventory_path).resolve().read_text(encoding="utf-8"))
+    inv_sha = compute_sha256(Path(inventory_path).resolve())
+    if contract.get("frozen_inventory_hash") != inv_sha:
+        errors.append(f"frozen_inventory_hash mismatch ({contract.get('frozen_inventory_hash')} != {inv_sha})")
+
+    # Validate uncertainty & equivalence math strictly
+    inv_uc = inventory.get("uncertainty_contract", {})
+    margins = contract.get("acceptance_margins")
+    if not isinstance(margins, dict):
+        errors.append("Frozen contract acceptance_margins must be a dict")
+    else:
+        uc = _require_finite_num(margins.get("u_c_ms"), "acceptance_margins.u_c_ms", errors)
+        meq = _require_finite_num(margins.get("m_eq_ms"), "acceptance_margins.m_eq_ms", errors)
+        max_uc = _require_finite_num(margins.get("max_permissible_uc_ms"), "acceptance_margins.max_permissible_uc_ms", errors)
+        max_meq = _require_finite_num(margins.get("max_permissible_meq_ms"), "acceptance_margins.max_permissible_meq_ms", errors)
+        leak_m = _require_finite_num(margins.get("leakage_margin_ms"), "acceptance_margins.leakage_margin_ms", errors)
+        leak_s = _require_finite_num(margins.get("leakage_slope_margin"), "acceptance_margins.leakage_slope_margin", errors)
+
+        exp_max_uc = float(inv_uc.get("max_permissible_uc_ms", MAX_PERMISSIBLE_UC_MS))
+        exp_max_meq = float(inv_uc.get("max_permissible_meq_ms", MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS))
+        exp_leak_m = float(inv_uc.get("leakage_margin_ms", 3.0))
+        exp_leak_s = float(inv_uc.get("leakage_slope_margin", 0.05))
+
+        if max_uc is not None and abs(max_uc - exp_max_uc) > 1e-9:
+            errors.append(f"max_permissible_uc_ms mismatch ({max_uc} != {exp_max_uc})")
+        if max_meq is not None and abs(max_meq - exp_max_meq) > 1e-9:
+            errors.append(f"max_permissible_meq_ms mismatch ({max_meq} != {exp_max_meq})")
+        if leak_m is not None and abs(leak_m - exp_leak_m) > 1e-9:
+            errors.append(f"leakage_margin_ms mismatch ({leak_m} != {exp_leak_m})")
+        if leak_s is not None and abs(leak_s - exp_leak_s) > 1e-9:
+            errors.append(f"leakage_slope_margin mismatch ({leak_s} != {exp_leak_s})")
+
+        if uc is not None:
+            if uc < 0.0:
+                errors.append(f"Frozen u_c_ms must be non-negative ({uc})")
+            if uc > MAX_PERMISSIBLE_UC_MS or uc > exp_max_uc:
+                errors.append(f"Frozen u_c_ms exceeds ceiling {min(MAX_PERMISSIBLE_UC_MS, exp_max_uc)} ms ({uc})")
+        if meq is not None:
+            if meq < 5.0 or meq > MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS or meq > exp_max_meq:
+                errors.append(f"Frozen m_eq_ms outside [5.0, {min(MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS, exp_max_meq)}] ms ({meq})")
+        if uc is not None and meq is not None:
+            expected_meq = max(5.0, round(2.5 * uc, 2))
+            if abs(meq - expected_meq) > 0.02:
+                errors.append(f"Frozen m_eq_ms={meq} inconsistent with max(5.0, 2.5*u_c_ms)={expected_meq}")
+
+    # Validate reference policy identities, statistical methods, inventory cells, totals & calibration rules
+    if contract.get("reference_policy_identities") != list(EXPECTED_REFERENCE_POLICY_IDS):
+        errors.append("reference_policy_identities mismatch against authoritative policy set")
+    if contract.get("statistical_methods") != EXPECTED_STATISTICAL_METHODS:
+        errors.append("statistical_methods mismatch against frozen contract specification")
+
+    expanded = expand_planned_inventory(inventory)
+    if contract.get("required_experimental_cells") != expanded["confirmatory_cells"]:
+        errors.append("required_experimental_cells mismatch against planned inventory")
+    if contract.get("planned_repetition_counts") != expanded["planned_totals"]:
+        errors.append("planned_repetition_counts mismatch against planned inventory")
+    if contract.get("missingness_and_expected_failure_rules") != inventory.get("calibration_acceptance_rules", {}):
+        errors.append("missingness_and_expected_failure_rules mismatch against inventory rules")
+
+    # Validate source hashes & pilot evidence hashes
+    src_hashes = contract.get("source_hashes")
+    if not isinstance(src_hashes, dict) or not src_hashes or any(not isinstance(v, str) or not HEX64_RE.match(v) for v in src_hashes.values()):
+        errors.append("Frozen contract source_hashes missing or malformed")
+    pilot_shas = contract.get("pilot_evidence_sha256s")
+    if not isinstance(pilot_shas, dict) or not pilot_shas or any(not isinstance(v, str) or not HEX64_RE.match(v) for v in pilot_shas.values()):
+        errors.append("Frozen contract pilot_evidence_sha256s missing or malformed")
+    pm_sha_contract = contract.get("pilot_manifest_sha256")
+    if not isinstance(pm_sha_contract, str) or not HEX64_RE.match(pm_sha_contract):
+        errors.append("Frozen contract pilot_manifest_sha256 missing or malformed")
+
+    if pilot_dir is not None:
+        pm_path = Path(pilot_dir).resolve() / "manifest.json"
+        if not pm_path.is_file():
+            errors.append(f"Missing pilot manifest at {pm_path}")
+        else:
+            pm_sha = compute_sha256(pm_path)
+            if pm_sha_contract != pm_sha:
+                errors.append(f"pilot_manifest_sha256 mismatch ({pm_sha_contract} != {pm_sha})")
+            if isinstance(pilot_shas, dict):
+                try:
+                    pm_data = json.loads(pm_path.read_text(encoding="utf-8"))
+                    expected_pilot_shas = {
+                        str(e.get("probe_id") or e.get("trial_id")): e.get("pcap_sha256")
+                        for e in pm_data.get("entries", [])
+                    }
+                    if pilot_shas != expected_pilot_shas:
+                        errors.append("pilot_evidence_sha256s does not match pilot manifest entries")
+                except Exception as exc:
+                    errors.append(f"Failed verifying pilot manifest evidence hashes: {exc}")
+
+    if not synthetic_fixture_mode:
+        if contract.get("evidence_class") == "SOFTWARE_VERIFICATION_SYNTHETIC":
+            errors.append("Synthetic frozen contract cannot authorize empirical acquisition or acceptance")
+        cur_src = collect_racog_source_hashes(REPO_ROOT)
+        if src_hashes != cur_src:
+            errors.append("Candidate source hashes changed since contract freeze")
+
+    return contract, errors

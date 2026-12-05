@@ -40,6 +40,7 @@ from research.racog.prospective_common import (
     expand_planned_inventory,
     extract_forced_family_probe,
     git_cmd_out,
+    inspect_pcap_capture_metadata,
     validate_safe_output_dir,
 )
 from research.racog.reference_policy import (
@@ -146,12 +147,31 @@ def run_pilot_analysis(
     baseline_dns_rtts: List[float] = []
     clock_unc_vals: List[float] = []
     clock_discontinuities: List[str] = []
+    measured_ts_resolutions: List[float] = []
+    observed_capture_formats: set[str] = set()
     evidence_hashes: Dict[str, str] = {}
     staged_records: List[Dict[str, Any]] = []
 
     for ent in entries:
         eid = str(ent.get("probe_id") or ent.get("trial_id"))
         evidence_hashes[eid] = str(ent["pcap_sha256"])
+        pcap_abs = (pilot_dir / ent["pcap_path"]).resolve()
+        wire_syn_s: Optional[float] = None
+        if ent.get("capture_status") == "COMPLETE" and ent.get("packets_dropped_by_kernel") == 0:
+            tsum_syn = tcp_extractor_fn(pcap_abs, str(ent.get("hostname", "trial.he.test")))
+            wire_syn_s = tsum_syn.s0_s
+        if ent.get("capture_format"):
+            observed_capture_formats.add(str(ent["capture_format"]))
+        entry_res = ent.get("timestamp_resolution_ms")
+        if entry_res is not None and math.isfinite(float(entry_res)) and float(entry_res) > 0.0:
+            measured_ts_resolutions.append(float(entry_res))
+        elif pcap_abs.is_file():
+            cap_meta = inspect_pcap_capture_metadata(pcap_abs)
+            if cap_meta.get("capture_format"):
+                observed_capture_formats.add(str(cap_meta["capture_format"]))
+            if cap_meta.get("timestamp_resolution_ms") is not None:
+                measured_ts_resolutions.append(float(cap_meta["timestamp_resolution_ms"]))
+
         staged_records.append({
             "id": eid,
             "pilot_kind": ent.get("pilot_kind"),
@@ -159,6 +179,7 @@ def run_pilot_analysis(
             "variant_id": ent.get("variant_id"),
             "family": ent.get("family"),
             "pcap_sha256": ent["pcap_sha256"],
+            "observed_wire_syn_s": wire_syn_s,
             "timestamp_utc": ent.get("started_utc"),
         })
         kind = str(ent.get("pilot_kind"))
@@ -172,13 +193,23 @@ def run_pilot_analysis(
             rvc_abs = (pilot_dir / ent["rvc_json_path"]).resolve()
             rdata = json.loads(rvc_abs.read_text(encoding="utf-8"))
             rt = rdata.get("ground_truth", {}).get("realized_telemetry_ms", {})
-            for wk in ("rd_timer_wakeup_overhead_ms", "cad_timer_wakeup_overhead_ms"):
+            # Timer wakeup overhead strictly measures wakeup latency relative to armed timer deadlines
+            for wk in ("rd_timer_wakeup_overhead_ms", "cad_timer_wakeup_overhead_ms", "dispatch_timer_wakeup_overhead_ms"):
                 v = rt.get(wk)
                 if v is not None and math.isfinite(float(v)):
                     timer_wakeup_errs.append(float(v))
-            dv = rt.get("dispatch_timer_wakeup_overhead_ms")
-            if dv is not None and math.isfinite(float(dv)):
-                socket_disp_errs.append(float(dv))
+            # Socket dispatch overhead strictly measures within-clock dispatch-ready -> socket-connect invocation
+            sdv = rt.get("socket_dispatch_overhead_ms")
+            if sdv is None:
+                first_fam = rt.get("first_socket_family")
+                disp_ready_m = rt.get("dispatch_ready_ms")
+                inv_m = (rt.get("socket_connect_invoke_ms") or {}).get(first_fam) if first_fam else None
+                if inv_m is None and first_fam:
+                    inv_m = (rt.get("socket_connect_start_ms") or {}).get(first_fam)
+                if inv_m is not None and disp_ready_m is not None:
+                    sdv = float(inv_m) - float(disp_ready_m)
+            if sdv is not None and math.isfinite(float(sdv)) and float(sdv) >= 0.0:
+                socket_disp_errs.append(float(sdv))
             cm = rdata.get("clock_mapping", {})
             if cm.get("clock_discontinuity_detected"):
                 clock_discontinuities.append(eid)
@@ -186,7 +217,6 @@ def run_pilot_analysis(
                 clock_unc_vals.append(float(cm["clock_drift_bound_ms"]))
 
             # Extract baseline non-impaired DNS processing RTT (exclude S6 +500 ms AAAA delay!)
-            pcap_abs = (pilot_dir / ent["pcap_path"]).resolve()
             if ent.get("capture_status") == "COMPLETE" and ent.get("packets_dropped_by_kernel") == 0:
                 dsum = dns_extractor_fn(pcap_abs, eid, str(ent["pcap_sha256"]), str(ent.get("hostname", "trial.he.test")))
                 rtts_to_add = [dsum.matched_a_rtt_ms, dsum.matched_https_rtt_ms]
@@ -208,11 +238,17 @@ def run_pilot_analysis(
     resolver_iqr = _iqr_finite(baseline_dns_rtts)
     failure_iqr = _iqr_finite(explicit_failures_ms)
     clk_ms = max(clock_unc_vals) if (clock_unc_vals and not clock_discontinuities) else None
-    ts_prec = pilot_m.get("packet_ts_precision_ms")
-    if ts_prec is None or not math.isfinite(float(ts_prec)) or float(ts_prec) <= 0.0:
-        ts_prec = None
+    ts_prec_manifest = pilot_m.get("packet_ts_precision_ms")
+    measured_max_res = max(measured_ts_resolutions) if measured_ts_resolutions else None
+    if measured_max_res is not None:
+        if ts_prec_manifest is None or not math.isfinite(float(ts_prec_manifest)) or float(ts_prec_manifest) < measured_max_res:
+            ts_prec = measured_max_res
+        else:
+            ts_prec = float(ts_prec_manifest)
+    elif ts_prec_manifest is not None and math.isfinite(float(ts_prec_manifest)) and float(ts_prec_manifest) > 0.0:
+        ts_prec = float(ts_prec_manifest)
     else:
-        ts_prec = float(ts_prec)
+        ts_prec = None
 
     max_uc = float(inventory["uncertainty_contract"]["max_permissible_uc_ms"])
     max_meq = float(inventory["uncertainty_contract"]["max_permissible_meq_ms"])
@@ -270,6 +306,12 @@ def run_pilot_analysis(
         "missing_dimensions": budget.missing_dimensions,
         "assumptions": budget.assumptions,
         "notes": budget.notes,
+        "capture_metadata": {
+            "manifest_capture_metadata": pilot_m.get("capture_metadata"),
+            "observed_formats": sorted(observed_capture_formats),
+            "measured_timestamp_resolutions_ms": sorted(set(measured_ts_resolutions)),
+            "resolution_is_not_accuracy": True,
+        },
     }
 
     source_hashes = collect_racog_source_hashes(REPO_ROOT)

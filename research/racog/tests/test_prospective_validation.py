@@ -278,6 +278,10 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
                             "rd_timer_wakeup_overhead_ms": 0.2 + 0.05 * k,
                             "cad_timer_wakeup_overhead_ms": 0.25 + 0.04 * k,
                             "dispatch_timer_wakeup_overhead_ms": 0.1 + extra_d + 0.03 * k if vid == "RVC-DISPATCH50" else None,
+                            "first_socket_family": "IPv6",
+                            "dispatch_ready_ms": 1.0,
+                            "socket_connect_invoke_ms": {"IPv6": 1.1 + 0.03 * k},
+                            "socket_dispatch_overhead_ms": 0.1 + 0.03 * k,
                         }
                     },
                 }).encode("utf-8")

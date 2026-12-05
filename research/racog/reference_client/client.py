@@ -225,12 +225,14 @@ async def run_rvc_trial(
         "dispatch_armed_ms": None,
         "dispatch_intended_deadline_ms": None,
         "dispatch_wakeup_ms": None,
+        "dispatch_ready_ms": None,
         "race_start_ms": None,
         "cad_timer_armed_ms": None,
         "cad_intended_deadline_ms": None,
         "cad_wakeup_ms": None,
         "fr_accelerated_launch_ms": None,
         "socket_connect_start_ms": {},
+        "socket_connect_invoke_ms": {},
         "socket_connect_success_ms": {},
         "socket_connect_failed_ms": {},
         "first_socket_family": None,
@@ -448,6 +450,8 @@ async def run_rvc_trial(
             realized["socket_connect_start_ms"][family_name] = round(t_launch, 4)
             try:
                 addr = (ip_addr, http_port, 0, 0) if af == socket.AF_INET6 else (ip_addr, http_port)
+                t_invoke = log_ev("SOCKET_CONNECT_INVOKE", family=family_name, ip=ip_addr, port=http_port)
+                realized["socket_connect_invoke_ms"][family_name] = round(t_invoke, 4)
                 await loop.sock_connect(sock, addr)
                 t_conn_ok = log_ev("SOCKET_CONNECT_SUCCESS", family=family_name, ip=ip_addr)
                 realized["socket_connect_success_ms"][family_name] = round(t_conn_ok, 4)
@@ -476,6 +480,8 @@ async def run_rvc_trial(
         first_fam = "IPv6" if dns_state["AAAA"] else "IPv4"
         second_fam = "IPv4" if first_fam == "IPv6" else "IPv6"
         first_ip = dns_state["AAAA"] if first_fam == "IPv6" else dns_state["A"]
+        t_dispatch_ready = log_ev("DISPATCH_READY", first_family=first_fam, dispatch_delay_ms=variant.dispatch_delay_ms)
+        realized["dispatch_ready_ms"] = round(t_dispatch_ready, 4)
         t_first_start = log_ev("RACE_START", first_family=first_fam)
         realized["race_start_ms"] = round(t_first_start, 4)
         realized["first_socket_family"] = first_fam
@@ -611,6 +617,13 @@ async def run_rvc_trial(
             if realized["dispatch_wakeup_ms"] is not None and realized["dispatch_intended_deadline_ms"] is not None
             else None
         )
+        invoke_m = realized["socket_connect_invoke_ms"].get(first_fam)
+        disp_ready_m = realized["dispatch_ready_ms"]
+        sock_dispatch_ov = (
+            (invoke_m - disp_ready_m)
+            if (invoke_m is not None and disp_ready_m is not None)
+            else None
+        )
         cad_ov = (
             (realized["cad_wakeup_ms"] - realized["cad_intended_deadline_ms"])
             if realized["cad_wakeup_ms"] is not None and realized["cad_intended_deadline_ms"] is not None
@@ -694,6 +707,7 @@ async def run_rvc_trial(
                     **realized,
                     "rd_timer_wakeup_overhead_ms": round(rd_ov, 4) if rd_ov is not None else None,
                     "dispatch_timer_wakeup_overhead_ms": round(disp_ov, 4) if disp_ov is not None else None,
+                    "socket_dispatch_overhead_ms": round(sock_dispatch_ov, 4) if sock_dispatch_ov is not None else None,
                     "cad_timer_wakeup_overhead_ms": round(cad_ov, 4) if cad_ov is not None else None,
                     "realized_rd_wait_ms": (
                         round(realized["rd_wakeup_ms"] - realized["rd_timer_armed_ms"], 4)

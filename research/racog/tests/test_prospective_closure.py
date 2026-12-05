@@ -26,7 +26,7 @@ from research.racog.live_acquisition import (
 )
 from research.racog.pilot_analysis import run_pilot_analysis
 from research.racog.prospective_analysis import REPO_ROOT, run_prospective_validation_pipeline
-from research.racog.prospective_common import DEFAULT_INVENTORY_PATH, compute_sha256
+from research.racog.prospective_common import DEFAULT_INVENTORY_PATH, authenticate_frozen_contract, compute_sha256
 from research.racog.schema import DnsTransaction
 from research.racog.tests.test_prospective_validation import (
     _build_synthetic_prospective_pools,
@@ -474,6 +474,10 @@ class TestProspectiveClosure(unittest.TestCase):
                             self.assertLess(rt["connection_completion_ms"], 300.0)
                             self.assertGreater(rt["dns_observation_end_ms"], rt["http_done_ms"])
                             self.assertGreaterEqual(rt["final_cleanup_ms"], rt["dns_observation_end_ms"])
+                            self.assertIsNotNone(rt["dispatch_ready_ms"])
+                            self.assertIsNotNone(rt["socket_connect_invoke_ms"].get("IPv4"))
+                            self.assertIsNotNone(rt["socket_dispatch_overhead_ms"])
+                            self.assertGreaterEqual(rt["socket_dispatch_overhead_ms"], 0.0)
                             self.assertIsNotNone(rt["realized_injected_delta_i_ms"])
                             self.assertLess(abs(rt["realized_injected_delta_i_ms"] - exp_di), 15.0)
                     finally:
@@ -496,41 +500,108 @@ class TestProspectiveClosure(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # 2. Dry run preview succeeds safely without sudo
+            # Prepare synthetic frozen contract for confirmatory/calibration runner tests
+            fix_pf = _build_synthetic_prospective_pools(root / "acq_pf_pool")
+            contract_p = self._freeze_pilot(root / "acq_pf_out", fix_pf)
+
+            # 2. Dry run preview + smoke schedule verification
+            smoke_sched = build_execution_schedule("smoke", inv, seed=20261205)
+            self.assertEqual(len(smoke_sched), 8)
             dry_runner = LiveAcquisitionRunner(
-                mode="pilot", output_dir=root / "dry_pilot", dry_run=True, uid=1000, gid=1000
+                mode="pilot", output_dir=root / "dry_pilot", dry_run=True, uid=1000, gid=1000, username="tester", groupname="testergrp"
             )
             dry_res = dry_runner.run(max_trials=5)
             self.assertEqual(dry_res["status"], "DRY_RUN_READY")
             self.assertTrue((root / "dry_pilot" / "schedule.json").is_file())
             self.assertTrue((root / "dry_pilot" / "dry_run_preview.json").is_file())
 
-            # 3. Mocked end-to-end execution across E1/E5/E7 including a failed client trial (must preserve!)
+            # Calibration/confirmatory MUST refuse without frozen contract
+            with self.assertRaises(ValueError):
+                LiveAcquisitionRunner(
+                    mode="confirmatory", output_dir=root / "no_contract_conf", uid=1000, gid=1000, username="tester", groupname="testergrp"
+                )
+            with self.assertRaises(ValueError):
+                LiveAcquisitionRunner(
+                    mode="calibration", output_dir=root / "no_contract_cal", uid=1000, gid=1000, username="tester", groupname="testergrp"
+                )
+
+            # 3. Stateful real-helper mock reflecting fa673daf semantics
             helper_calls: List[str] = []
             spawned_cmds: List[List[str]] = []
-            seq_idx = 0
+            state = {"scenario": "S0", "a_delay": 0, "aaaa_delay": 0, "dns_paused": False, "seq": 0}
+            expected_user = "tester"
 
-            def mock_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
-                nonlocal seq_idx
+            def _make_valid_pcap(seq_n: int) -> bytes:
+                # Standard little-endian microsecond PCAP global header (24 bytes) + 1 minimal packet record
+                hdr = b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\x01\x00\x00\x00"
+                pkt_payload = f"FRAME_{seq_n:04d}".encode("ascii")
+                ln = len(pkt_payload).to_bytes(4, "little")
+                rec = (1700000000).to_bytes(4, "little") + (seq_n).to_bytes(4, "little") + ln + ln + pkt_payload
+                return hdr + rec
+
+            def stateful_helper_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
                 if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
                     act = cmd[5]
                     helper_calls.append(act)
-                    if act == "start-capture":
-                        pcap_p = Path(cmd[cmd.index("--output-pcap") + 1])
-                        log_p = Path(cmd[cmd.index("--log-file") + 1])
-                        seq_idx += 1
-                        pcap_p.write_bytes(f"PCAP_SEQ_{seq_idx}_{pcap_p.name}".encode("utf-8"))
-                        log_p.write_text("10 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
-                        return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 40000 + seq_idx}), "")
-                    if act == "stop-capture":
+                    if act == "verify-baseline":
+                        if state["scenario"] != "S0" or state["a_delay"] != 0 or state["aaaa_delay"] != 0 or state["dns_paused"]:
+                            return CommandResult(1, json.dumps({"status": "FAIL", "all_passed": False, "error": f"Active state {state}"}), "")
+                        return CommandResult(0, json.dumps({"status": "OK", "all_passed": True}), "")
+                    if act == "restore-baseline":
+                        state["scenario"] = "S0"
+                        state["a_delay"] = 0
+                        state["aaaa_delay"] = 0
+                        return CommandResult(0, json.dumps({"status": "OK"}), "")
+                    if act == "apply-scenario":
+                        sc = cmd[cmd.index("--scenario") + 1]
+                        state["scenario"] = sc
+                        if sc == "S6":
+                            state["aaaa_delay"] = 500
+                        return CommandResult(0, json.dumps({"status": "OK", "scenario_id": sc}), "")
+                    if act == "apply-dns":
+                        state["a_delay"] = int(cmd[cmd.index("--a-delay") + 1])
+                        state["aaaa_delay"] = int(cmd[cmd.index("--aaaa-delay") + 1])
+                        return CommandResult(0, json.dumps({"status": "OK", "a_delay_ms": state["a_delay"], "aaaa_delay_ms": state["aaaa_delay"]}), "")
+                    if act == "stop-dns":
+                        state["dns_paused"] = True
+                        return CommandResult(0, json.dumps({"status": "OK"}), "")
+                    if act == "start-dns":
+                        state["dns_paused"] = False
+                        return CommandResult(0, json.dumps({"status": "OK"}), "")
+                    if act in ("status-dns", "status-nginx"):
+                        return CommandResult(0, json.dumps({"status": "OK"}), "")
+                    if act == "probe-tcp-connect":
+                        ip_t = cmd[cmd.index("--target-ip") + 1]
+                        if ip_t == "10.0.2.10":
+                            outcome = "connected"
+                        elif state["scenario"] == "S1":
+                            outcome = "timeout"
+                        elif state["scenario"] == "S2":
+                            outcome = "refused"
+                        else:
+                            outcome = "connected"
+                        return CommandResult(0, json.dumps({"status": "OK", "action": "probe-tcp-connect", "target_ip": ip_t, "port": 80, "outcome": outcome, "elapsed_sec": 0.02}), "")
+                    if act == "probe-dns":
+                        qt = cmd[cmd.index("--qtype") + 1]
+                        el = float(state["aaaa_delay"] if qt == "AAAA" else state["a_delay"])
+                        return CommandResult(0, json.dumps({"status": "OK", "action": "probe-dns", "qtype": qt, "elapsed_ms": el}), "")
+                    if act in ("start-capture", "stop-capture"):
+                        if "--owner-user" in cmd:
+                            ou = cmd[cmd.index("--owner-user") + 1]
+                            if ou.isdigit() or ou != expected_user:
+                                return CommandResult(1, "", f"Supplied owner_user '{ou}' does not match '{expected_user}'")
+                        if act == "start-capture":
+                            pcap_p = Path(cmd[cmd.index("--output-pcap") + 1])
+                            log_p = Path(cmd[cmd.index("--log-file") + 1])
+                            state["seq"] += 1
+                            pcap_p.write_bytes(_make_valid_pcap(state["seq"]))
+                            log_p.write_text("1 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
+                            return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 40000 + state["seq"]}), "")
                         return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
-                    return CommandResult(0, json.dumps({"status": "OK"}), "")
-                # Client execution (inject one intentional non-zero exit code on trial #1)
                 if "--output-json" in cmd:
                     rj = Path(cmd[cmd.index("--output-json") + 1])
-                    rc = 1 if len(spawned_cmds) == 0 and "--seed" in cmd and cmd[cmd.index("--seed") + 1].endswith("1") else 0
-                    rj.write_text(json.dumps({"status": "DNS_TIMEOUT" if rc else "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {}}}), encoding="utf-8")
-                    return CommandResult(rc, "", "simulated failure\n" if rc else "")
+                    rj.write_text(json.dumps({"status": "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {"dispatch_ready_ms": 1.0, "socket_connect_invoke_ms": {"IPv6": 1.1}, "socket_dispatch_overhead_ms": 0.1, "first_socket_family": "IPv6"}}}), encoding="utf-8")
+                    return CommandResult(0, "", "")
                 return CommandResult(0, "200 10.0.2.10 0.020\n", "")
 
             def mock_spawner(cmd: Sequence[str]) -> _DummyProc:
@@ -538,75 +609,129 @@ class TestProspectiveClosure(unittest.TestCase):
                 jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
                 return _DummyProc(50000 + len(spawned_cmds), jsonl_path=jl)
 
-            acq = LiveAcquisitionRunner(
-                mode="confirmatory",
-                output_dir=root / "mock_conf",
-                experiments=["E1", "E5", "E7"],
+            # Explicit checks that stateful mock enforces fa673daf baseline-cleanliness & username owner rules
+            stateful_helper_runner(["sudo", "-n", "py", "-I", "privileged_helper.py", "apply-scenario", "--scenario", "S1"])
+            self.assertEqual(
+                stateful_helper_runner(["sudo", "-n", "py", "-I", "privileged_helper.py", "verify-baseline"]).returncode,
+                1,
+            )
+            self.assertEqual(
+                stateful_helper_runner(["sudo", "-n", "py", "-I", "privileged_helper.py", "start-capture", "--owner-user", "1000"]).returncode,
+                1,
+            )
+            stateful_helper_runner(["sudo", "-n", "py", "-I", "privileged_helper.py", "restore-baseline"])
+
+            # Smoke run exercises S0/S1/S2/S6/E5/E7 against stateful helper mock cleanly!
+            acq_smoke = LiveAcquisitionRunner(
+                mode="smoke",
+                output_dir=root / "mock_smoke",
                 uid=1000,
                 gid=1000,
-                runner=mock_runner,
+                username="tester",
+                groupname="testergrp",
+                runner=stateful_helper_runner,
                 spawner=mock_spawner,
                 sleep_fn=lambda _s: None,
             )
-            acq_res = acq.run(max_trials=6)
-            self.assertEqual(acq_res["status"], "COMPLETED")
-            manifest = json.loads((root / "mock_conf" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(manifest["entries"]), 6)
+            smoke_res = acq_smoke.run()
+            self.assertEqual(smoke_res["status"], "COMPLETED")
+            smoke_m = json.loads((root / "mock_smoke" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(smoke_m["entries"]), 8)
+            self.assertEqual(smoke_m["owner_user"], "tester")
+            self.assertEqual(smoke_m["packet_ts_precision_ms"], 0.001)
+            self.assertIn("probe-tcp-connect", helper_calls)
+            self.assertIn("probe-dns", helper_calls)
+            self.assertIn("stop-dns", helper_calls)
+            self.assertIn("start-dns", helper_calls)
             self.assertIn("verify-baseline", helper_calls)
-            self.assertIn("restore-baseline", helper_calls)
+            self.assertTrue(all("responder_log_sha256" in e for e in smoke_m["entries"] if e.get("experiment_id") in ("E5", "E7")))
 
-            # 3b. Verify E5/E7 confined responder lifecycle (stop-dns -> spawner -> start-dns -> status-dns)
-            e5_calls: List[str] = []
-            e5_spawns: List[List[str]] = []
-
-            def e5_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
-                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
-                    act = cmd[5]
-                    e5_calls.append(act)
-                    if act == "start-capture":
-                        pcap_p = Path(cmd[cmd.index("--output-pcap") + 1])
-                        log_p = Path(cmd[cmd.index("--log-file") + 1])
-                        pcap_p.write_bytes(f"PCAP_E5_{len(e5_calls)}_{pcap_p.name}".encode("utf-8"))
-                        log_p.write_text("5 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
-                        return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 41000 + len(e5_calls)}), "")
-                    if act == "stop-capture":
-                        return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
-                    return CommandResult(0, json.dumps({"status": "OK"}), "")
-                if "--output-json" in cmd:
-                    rj = Path(cmd[cmd.index("--output-json") + 1])
-                    rj.write_text(json.dumps({"status": "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {}}}), encoding="utf-8")
-                return CommandResult(0, json.dumps({"status": "OK"}), "")
-
-            def e5_spawner(cmd: Sequence[str]) -> _DummyProc:
-                e5_spawns.append(list(cmd))
-                jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
-                return _DummyProc(51000 + len(e5_spawns), jsonl_path=jl)
-
-            acq_e5 = LiveAcquisitionRunner(
+            # Confirmatory runner with authenticated contract binds frozen_contract_sha256 into manifest
+            acq_conf = LiveAcquisitionRunner(
                 mode="confirmatory",
-                output_dir=root / "mock_e5_e7",
-                experiments=["E5", "E7"],
+                output_dir=root / "mock_conf",
+                experiments=["E1", "E5", "E7"],
+                frozen_contract_path=contract_p,
+                pilot_dir=fix_pf["pilot_dir"],
+                allow_synthetic_contract_in_test=True,
                 uid=1000,
                 gid=1000,
-                runner=e5_runner,
-                spawner=e5_spawner,
+                username="tester",
+                groupname="testergrp",
+                runner=stateful_helper_runner,
+                spawner=mock_spawner,
                 sleep_fn=lambda _s: None,
             )
-            acq_e5_res = acq_e5.run(max_trials=4)
-            self.assertEqual(acq_e5_res["status"], "COMPLETED")
-            self.assertIn("stop-dns", e5_calls)
-            self.assertIn("start-dns", e5_calls)
-            self.assertIn("status-dns", e5_calls)
-            self.assertEqual(len(e5_spawns), 4)
-            m_e5 = json.loads((root / "mock_e5_e7" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertTrue(all("responder_log_sha256" in e for e in m_e5["entries"]))
+            acq_res = acq_conf.run(max_trials=3)
+            self.assertEqual(acq_res["status"], "COMPLETED")
+            conf_m = json.loads((root / "mock_conf" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(conf_m["frozen_contract_sha256"], compute_sha256(contract_p))
 
-            # 4. Immediate halt on cleanup/baseline failure while preserving halted manifest
+            # 4. Failed stop-capture MUST HALT acquisition, preserve failed trial, record unknown drops as None (never 0!), and run cleanup!
+            def stop_capture_fail_runner(cmd: Sequence[str], timeout: Optional[float] = None) -> CommandResult:
+                res = stateful_helper_runner(cmd, timeout)
+                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
+                    if cmd[5] == "start-capture":
+                        # Unclean capture crash: log has no summary stats line
+                        Path(cmd[cmd.index("--log-file") + 1]).write_text("tcpdump listening on ps028-cl-rt\n", encoding="utf-8")
+                    elif cmd[5] == "stop-capture":
+                        return CommandResult(2, "", "tcpdump shutdown failed cleanly")
+                return res
+
+            acq_cap_fail = LiveAcquisitionRunner(
+                mode="smoke",
+                output_dir=root / "halt_stop_cap",
+                uid=1000,
+                gid=1000,
+                username="tester",
+                groupname="testergrp",
+                runner=stop_capture_fail_runner,
+                spawner=mock_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                acq_cap_fail.run(max_trials=4)
+            stop_fail_m = json.loads((root / "halt_stop_cap" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(stop_fail_m["status"], "HALTED")
+            self.assertEqual(stop_fail_m["cleanup_status"], "CLEANUP_SUCCEEDED")
+            self.assertEqual(len(stop_fail_m["entries"]), 1)
+            fent = stop_fail_m["entries"][0]
+            self.assertEqual(fent["capture_status"], "FAILED")
+            self.assertEqual(fent["capture_stop_rc"], 2)
+            self.assertIsNone(fent["packets_dropped_by_kernel"])
+            self.assertFalse(fent["packets_dropped_known"])
+
+            # 5. Missing kernel drop metadata (no tcpdump drop line, no stop field) -> unknown (None) and hard HALT!
+            def missing_drops_runner(cmd: Sequence[str], timeout: Optional[float] = None) -> CommandResult:
+                res = stateful_helper_runner(cmd, timeout)
+                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else "") and cmd[5] == "start-capture":
+                    Path(cmd[cmd.index("--log-file") + 1]).write_text("tcpdump aborted early\n", encoding="utf-8")
+                return res
+
+            acq_nodrops = LiveAcquisitionRunner(
+                mode="smoke",
+                output_dir=root / "halt_no_drops",
+                uid=1000,
+                gid=1000,
+                username="tester",
+                groupname="testergrp",
+                runner=missing_drops_runner,
+                spawner=mock_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                acq_nodrops.run(max_trials=4)
+            nodrops_m = json.loads((root / "halt_no_drops" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(nodrops_m["status"], "HALTED")
+            self.assertIsNone(nodrops_m["entries"][0]["packets_dropped_by_kernel"])
+            self.assertFalse(nodrops_m["entries"][0]["packets_dropped_known"])
+            self.assertEqual(nodrops_m["entries"][0]["capture_status"], "INCOMPLETE")
+
+            # 6. Cleanup failure MUST propagate CLEANUP_FAILED separately while preserving halted manifest!
             def failing_cleanup_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
                 if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
                     act = cmd[5]
-                    if act == "restore-baseline" and len([x for x in helper_calls if x == "FAIL_ONCE"]) == 0:
-                        helper_calls.append("FAIL_ONCE")
+                    if act == "restore-baseline":
                         return CommandResult(1, "", "nftables cleanup error")
                 return CommandResult(0, json.dumps({"status": "OK"}), "")
 
@@ -615,6 +740,8 @@ class TestProspectiveClosure(unittest.TestCase):
                 output_dir=root / "halt_pilot",
                 uid=1000,
                 gid=1000,
+                username="tester",
+                groupname="testergrp",
                 runner=failing_cleanup_runner,
                 spawner=mock_spawner,
                 sleep_fn=lambda _s: None,
@@ -623,6 +750,7 @@ class TestProspectiveClosure(unittest.TestCase):
                 acq_fail.run(max_trials=2)
             halted_manifest = json.loads((root / "halt_pilot" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(halted_manifest["status"], "HALTED")
+            self.assertEqual(halted_manifest["cleanup_status"], "CLEANUP_FAILED")
             self.assertIn("nftables cleanup error", halted_manifest["halt_reason"])
 
     def test_prospective_reporting_banner_and_figures_gating(self) -> None:
@@ -693,6 +821,69 @@ class TestProspectiveClosure(unittest.TestCase):
                     "fig18_acceptance_matrix.svg",
                 },
             )
+
+    def test_frozen_contract_counterexamples_and_rvc_dispatch_separation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "fc_pool")
+            contract_p = self._freeze_pilot(root / "fc_out", fix)
+            base_c = json.loads(contract_p.read_text(encoding="utf-8"))
+
+            # 1. Exact maintainer counterexample (matching hashes, corrupt numerical bounds & leakage!)
+            bad_c = json.loads(json.dumps(base_c))
+            bad_c["acceptance_margins"]["u_c_ms"] = -1
+            bad_c["acceptance_margins"]["m_eq_ms"] = 10
+            bad_c["acceptance_margins"]["leakage_margin_ms"] = 9999
+            bad_c["acceptance_margins"]["leakage_slope_margin"] = 9999
+            bad_p = root / "bad_contract.json"
+            bad_p.write_text(json.dumps(bad_c), encoding="utf-8")
+            _, errs = authenticate_frozen_contract(bad_p, fix["pilot_dir"], DEFAULT_INVENTORY_PATH, synthetic_fixture_mode=True)
+            joined = "\n".join(errs)
+            self.assertIn("non-negative", joined)
+            self.assertIn("inconsistent with max(5.0, 2.5*u_c_ms)", joined)
+            self.assertIn("leakage_margin_ms mismatch", joined)
+            self.assertIn("leakage_slope_margin mismatch", joined)
+
+            # 2. Policy mutation, NaN/Inf, and missing key rejections
+            bad_c2 = json.loads(json.dumps(base_c))
+            bad_c2["reference_policy_identities"] = ["WRONG-POLICY"]
+            bad_c2["acceptance_margins"]["m_eq_ms"] = 8.0  # inconsistent with u_c ~ 0.27 -> expected 5.0
+            bad_p2 = root / "bad_contract2.json"
+            bad_p2.write_text(json.dumps(bad_c2), encoding="utf-8")
+            _, errs2 = authenticate_frozen_contract(bad_p2, fix["pilot_dir"], DEFAULT_INVENTORY_PATH, synthetic_fixture_mode=True)
+            self.assertTrue(any("reference_policy_identities mismatch" in e for e in errs2))
+            self.assertTrue(any("inconsistent with max(5.0, 2.5*u_c_ms)" in e for e in errs2))
+
+            # 3. Verify pilot_analysis NEVER substitutes dispatch_timer_wakeup_overhead_ms for socket_dispatch_overhead_ms
+            for ent in json.loads((fix["pilot_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]:
+                if ent.get("pilot_kind") == "rvc":
+                    rp = fix["pilot_dir"] / ent["rvc_json_path"]
+                    rd = json.loads(rp.read_text(encoding="utf-8"))
+                    rt = rd["ground_truth"]["realized_telemetry_ms"]
+                    rt.pop("socket_dispatch_overhead_ms", None)
+                    rt.pop("dispatch_ready_ms", None)
+                    rt.pop("socket_connect_invoke_ms", None)
+                    rt["dispatch_timer_wakeup_overhead_ms"] = 0.42
+                    rp.write_bytes(json.dumps(rd).encode("utf-8"))
+                    m_up = json.loads((fix["pilot_dir"] / "manifest.json").read_text(encoding="utf-8"))
+                    for e2 in m_up["entries"]:
+                        if e2.get("trial_id") == ent["trial_id"]:
+                            e2["rvc_sha256"] = compute_sha256(rp)
+                    (fix["pilot_dir"] / "manifest.json").write_text(json.dumps(m_up), encoding="utf-8")
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            res_missing_sd = run_pilot_analysis(
+                pilot_dir=fix["pilot_dir"],
+                output_dir=root / "pilot_missing_sd",
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn,
+                tcp_extractor_fn=t_fn,
+            )
+            self.assertFalse(res_missing_sd["frozen"])
+            self.assertEqual(res_missing_sd["status"], "MISSING_UNCERTAINTY_SAMPLES")
+            rep_json = json.loads((root / "pilot_missing_sd" / "pilot_uncertainty_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_json["telemetry_sample_counts"]["socket_dispatch"], 0)
+            self.assertGreater(rep_json["telemetry_sample_counts"]["timer_wakeup"], 0)
 
 
 if __name__ == "__main__":
