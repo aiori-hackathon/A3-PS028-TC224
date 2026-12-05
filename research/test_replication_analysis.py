@@ -4,9 +4,13 @@
 import csv
 import hashlib
 import json
+import statistics
 import tempfile
 import unittest
 from pathlib import Path
+
+import research.analyze_replication as ar
+import research.stats_utils as su
 
 from research.stats_utils import (
     benjamini_hochberg,
@@ -468,6 +472,247 @@ class TestReplicationAnalysis(unittest.TestCase):
             svg_text = svg_p.read_text(encoding="utf-8")
             ET.fromstring(svg_text)
             self.assertIn("100% Eligible &amp; Available", svg_text)
+
+
+class TestB2EvidenceAwareComparativeAnalysis(unittest.TestCase):
+    """Deterministic synthetic fixture tests for N1.4-B2 ingestion and statistical inference."""
+
+    def _make_mock_campaigns(self):
+        hist = {"manifest_info": {"manifest_sha256": "h_sha"}, "valid_attempts": []}
+        part = {"manifest_info": {"manifest_sha256": "p_sha"}, "valid_attempts": []}
+        for sc in ("S0", "S1"):
+            for br in ("google-chrome", "firefox"):
+                for rep in (1, 2):
+                    hist["valid_attempts"].append({
+                        "trial_id": f"h-{sc}-{br}-{rep}",
+                        "scenario_id": sc,
+                        "browser": br,
+                        "repetition": str(rep),
+                    })
+                    part["valid_attempts"].append({
+                        "trial_id": f"p-{sc}-{br}-{rep}",
+                        "scenario_id": sc,
+                        "browser": br,
+                        "repetition": str(rep),
+                    })
+        return hist, part
+
+    def _write_n11_fixture(self, d: Path, hist, part, *, schema="ps028-n1.1-dns-v1", extra_rows=None, omit_last=False):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "provenance.json").write_text(json.dumps({
+            "schema": schema,
+            "evidence_class": "RECORDED_LIVE_OFFLINE_DERIVATION",
+            "inputs": {
+                "historical": {"campaign_manifest_sha256": "h_sha"},
+                "partner": {"campaign_manifest_sha256": "p_sha"},
+            },
+        }), encoding="utf-8")
+        rows = []
+        for label, camp in (("historical", hist), ("partner", part)):
+            for r in camp["valid_attempts"]:
+                for mid in ar.N11_METRICS:
+                    val = "0.0" if mid == "dns_a_transaction_latency_ms" else ("" if mid == "dns_answer_to_primary_syn_ms" else "10.0")
+                    nr = "STRUCTURALLY_INAPPLICABLE" if val == "" else ""
+                    rows.append([label, r["scenario_id"], r["browser"], r["repetition"], r["trial_id"], "pcap", mid, val, nr, "", ""])
+        if omit_last:
+            rows.pop()
+        if extra_rows:
+            rows.extend(extra_rows)
+        with (d / "trial_dns_metrics.csv").open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["campaign", "scenario", "browser", "repetition", "trial_id", "pcap_sha256", "metric", "value_ms", "null_reason", "legacy_metric", "legacy_ms"])
+            w.writerows(rows)
+
+    def _write_n12c_fixture(self, d: Path, hist, part, *, schema_version="ps028-tcp-stream-evidence-v1", dup_stream=False):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "provenance.json").write_text(json.dumps({
+            "schema_version": schema_version,
+            "evidence_class": "RECORDED_LIVE_OFFLINE_DERIVATION",
+            "inputs": {
+                "historical": {"raw_manifest_sha256": "h_sha"},
+                "partner": {"raw_manifest_sha256": "p_sha"},
+            },
+        }), encoding="utf-8")
+        wins, strs = [], []
+        for label, camp in (("historical", hist), ("partner", part)):
+            for r in camp["valid_attempts"]:
+                wins.append(json.dumps({
+                    "schema_version": schema_version,
+                    "campaign": label,
+                    "scenario": r["scenario_id"],
+                    "browser": r["browser"],
+                    "repetition": int(r["repetition"]),
+                    "trial": r["trial_id"],
+                    "capture_window": {
+                        "pcap_span_ms": 500.0,
+                        "last_packet_to_harness_stop_ms": 100.0,
+                        "harness_markers_bracket_packets": True,
+                    },
+                }))
+                # SYN/ACK without final ACK -> handshake NOT_OBSERVED, RST/FIN independent
+                strs.append(json.dumps({
+                    "schema_version": schema_version,
+                    "campaign": label,
+                    "scenario": r["scenario_id"],
+                    "browser": r["browser"],
+                    "repetition": int(r["repetition"]),
+                    "trial": r["trial_id"],
+                    "stream_id": "0",
+                    "address_family": "IPv6",
+                    "handshake": "NOT_OBSERVED" if r["scenario_id"] == "S1" else "VERIFIED",
+                    "pre_establishment_followup": "UNRESOLVED_AT_OBSERVATION_BOUNDARY" if r["scenario_id"] == "S1" else "HANDSHAKE_OBSERVED",
+                    "availability": "PACKET_WINDOW_OBSERVED",
+                    "observed_syn_retransmission_count": 0,
+                    "termination_packets": [{"kind": "RST"}] if r["scenario_id"] == "S1" else [],
+                }))
+                if dup_stream and label == "historical" and r["repetition"] == "1" and r["scenario_id"] == "S0":
+                    strs.append(strs[-1])
+        (d / "trial_capture_windows.jsonl").write_text("\n".join(wins) + "\n", encoding="utf-8")
+        (d / "stream_evidence.jsonl").write_text("\n".join(strs) + "\n", encoding="utf-8")
+        (d / "incomplete_attempts.jsonl").write_text("", encoding="utf-8")
+
+    def test_n11_and_n12c_ingestion_positive_and_negative(self):
+        hist, part = self._make_mock_campaigns()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            self._write_n11_fixture(base / "n11_ok", hist, part)
+            loaded_n11 = ar._load_n11_evidence(base / "n11_ok", hist, part)
+            self.assertEqual(loaded_n11["by_trial"]["historical"]["h-S0-google-chrome-1"]["dns_a_transaction_latency_ms"]["value_ms"], 0.0)
+            self.assertIsNone(loaded_n11["by_trial"]["historical"]["h-S0-google-chrome-1"]["dns_answer_to_primary_syn_ms"]["value_ms"])
+
+            # Unsupported schema, missing record, duplicate record, cross-campaign conflict
+            self._write_n11_fixture(base / "n11_bad_schema", hist, part, schema="bad-schema")
+            with self.assertRaises(ValueError):
+                ar._load_n11_evidence(base / "n11_bad_schema", hist, part)
+
+            self._write_n11_fixture(base / "n11_missing", hist, part, omit_last=True)
+            with self.assertRaises(ValueError):
+                ar._load_n11_evidence(base / "n11_missing", hist, part)
+
+            dup_row = [["historical", "S0", "google-chrome", "1", "h-S0-google-chrome-1", "pcap", "dns_a_transaction_latency_ms", "1.0", "", "", ""]]
+            self._write_n11_fixture(base / "n11_dup", hist, part, extra_rows=dup_row)
+            with self.assertRaises(ValueError):
+                ar._load_n11_evidence(base / "n11_dup", hist, part)
+
+            cross_row = [["historical", "S0", "google-chrome", "1", "p-S0-google-chrome-1", "pcap", "dns_a_transaction_latency_ms", "1.0", "", "", ""]]
+            self._write_n11_fixture(base / "n11_cross", hist, part, extra_rows=cross_row)
+            with self.assertRaises(ValueError):
+                ar._load_n11_evidence(base / "n11_cross", hist, part)
+
+            # N1.2-C positive & duplicate stream rejection
+            self._write_n12c_fixture(base / "n12c_ok", hist, part)
+            loaded_n12c = ar._load_n12c_evidence(base / "n12c_ok", hist, part)
+            self.assertEqual(len(loaded_n12c["windows_by_tid"]["historical"]), 8)
+
+            self._write_n12c_fixture(base / "n12c_dup", hist, part, dup_stream=True)
+            with self.assertRaises(ValueError):
+                ar._load_n12c_evidence(base / "n12c_dup", hist, part)
+
+    def test_weighted_stratum_diff_ci_and_empty_strata(self):
+        # Complete strata with equal weights (allow_partial=False)
+        sx_full = [[10.0, 10.0, 10.0], [20.0, 20.0, 20.0]]
+        sy_full = [[20.0, 20.0, 20.0], [50.0, 50.0, 50.0]]
+        obs, lo, hi, k = su.weighted_stratum_diff_ci(sx_full, sy_full, statistics.median, n_boot=200, seed=42)
+        self.assertEqual(k, 2)
+        self.assertAlmostEqual(obs, 20.0)
+        self.assertAlmostEqual(lo, 20.0)
+        self.assertAlmostEqual(hi, 20.0)
+
+        # Missing stratum with allow_partial=False must return None (never silently renormalize)
+        sx_part = [[10.0, 10.0, 10.0], [20.0, 20.0, 20.0], []]
+        sy_part = [[20.0, 20.0, 20.0], [50.0, 50.0, 50.0], [100.0]]
+        self.assertEqual(su.weighted_stratum_diff_ci(sx_part, sy_part, statistics.median, n_boot=200, seed=42, allow_partial=False), (None, None, None, 2))
+
+        # Explicitly opted-in available-strata estimand (allow_partial=True)
+        obs_p, lo_p, hi_p, k_p = su.weighted_stratum_diff_ci(sx_part, sy_part, statistics.median, n_boot=200, seed=42, allow_partial=True)
+        self.assertEqual(k_p, 2)
+        self.assertAlmostEqual(obs_p, 20.0)
+
+        # Deterministic under same seed
+        obs2, lo2, hi2, k2 = su.weighted_stratum_diff_ci(sx_full, sy_full, statistics.median, n_boot=200, seed=42)
+        self.assertEqual((obs, lo, hi, k), (obs2, lo2, hi2, k2))
+
+        # All empty -> None
+        self.assertEqual(su.weighted_stratum_diff_ci([[]], [[]], statistics.median), (None, None, None, 0))
+
+    def test_heterogeneous_pooled_mwu_suppressed_and_null_json_safe(self):
+        hist, part = self._make_mock_campaigns()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            self._write_n11_fixture(base / "n11", hist, part)
+            self._write_n12c_fixture(base / "n12c", hist, part)
+            n11_d = ar._load_n11_evidence(base / "n11", hist, part)
+            n12c_d = ar._load_n12c_evidence(base / "n12c", hist, part)
+
+            comp_rows = ar._compute_n11_dns_comparison(n11_d, hist, part, n_boot=50, seed=42)
+            pooled = [r for r in comp_rows if r["group_type"] != "CELL"]
+            cells = [r for r in comp_rows if r["group_type"] == "CELL"]
+            # Numeric/null field type contract: suppressed pooled p-values are None (never strings)
+            self.assertTrue(all(r["mann_whitney_p"] is None for r in pooled))
+            self.assertTrue(all(r["bh_fdr_q_within_cells"] is None for r in pooled))
+            self.assertTrue(all(r["eligibility_status"] == "SUPPRESSED_HETEROGENEOUS_POOLING" for r in pooled))
+            self.assertTrue(all(isinstance(r["mann_whitney_p"], float) for r in cells))
+            self.assertTrue(all(isinstance(r["bh_fdr_q_within_cells"], float) for r in cells))
+            json.loads(json.dumps(comp_rows, allow_nan=False))
+
+            str_rows, win_rows, _ = ar._compute_n12c_summaries(n12c_d, hist, part, n_boot=50, seed=42)
+            s1_row = next(r for r in str_rows if r["group_type"] == "SCENARIO" and r["scenario_id"] == "S1" and r["campaign"] == "historical")
+            self.assertEqual(s1_row["handshake_not_observed"], 4)
+            self.assertEqual(s1_row["followup_unresolved_at_boundary"], 4)
+            self.assertEqual(s1_row["streams_with_rst_or_fin"], 4)
+            json.loads(json.dumps({"s": str_rows, "w": win_rows}, allow_nan=False))
+
+    def test_bh_fdr_family_accounting_and_missing_strata_estimand(self):
+        # 1. Conservative BH-FDR with total_hypotheses > len(p_values) and small p-value precision
+        q_full = su.benjamini_hochberg([1e-12, 0.01], total_hypotheses=14)
+        self.assertAlmostEqual(q_full[0], 1.4e-11, places=15)
+        self.assertAlmostEqual(q_full[1], 0.07, places=10)
+
+        # 2. Full 7-scenario x 2-browser mock with 1 missing eligible stratum in partner
+        hist = {"manifest_info": {"manifest_sha256": "h"}, "valid_attempts": [], "trial_metrics": {}, "cad_eligibility": {}}
+        part = {"manifest_info": {"manifest_sha256": "p"}, "valid_attempts": [], "trial_metrics": {}, "cad_eligibility": {}}
+        for sc in ar.SCENARIOS_ORDER:
+            for br in ar.BROWSERS_ORDER:
+                for rep in (1, 2, 3):
+                    htid, ptid = f"h-{sc}-{br}-{rep}", f"p-{sc}-{br}-{rep}"
+                    hist["valid_attempts"].append({"trial_id": htid, "scenario_id": sc, "browser": br, "repetition": str(rep)})
+                    part["valid_attempts"].append({"trial_id": ptid, "scenario_id": sc, "browser": br, "repetition": str(rep)})
+                    hist["cad_eligibility"][htid] = "ELIGIBLE" if sc in ("S4", "S5") else "STRUCTURALLY_INAPPLICABLE"
+                    part["cad_eligibility"][ptid] = "ELIGIBLE" if sc in ("S4", "S5") else "STRUCTURALLY_INAPPLICABLE"
+                    # Drop partner S0:firefox t_connect_ms completely to simulate missing eligible stratum
+                    hist["trial_metrics"][htid] = {"t_connect_ms": 20.0 + rep, "cad_ms": 300.0 if sc in ("S4", "S5") else None}
+                    part["trial_metrics"][ptid] = {
+                        "t_connect_ms": None if (sc == "S0" and br == "firefox") else 25.0 + rep,
+                        "cad_ms": 350.0 if sc in ("S4", "S5") else None,
+                    }
+
+        rows = ar._compute_continuous_comparison_rows(
+            ["t_connect_ms", "cad_ms"],
+            lambda _lbl, c, tid, mid: c["trial_metrics"][tid][mid],
+            lambda _lbl, c, elig, mid: sum(1 for r in elig if c["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE") if mid == "cad_ms" else 0,
+            hist, part, n_boot=50, seed=42, evidence_aware=True, family_prefix="TEST",
+        )
+        s0_all = next(r for r in rows if r["metric_id"] == "t_connect_ms" and r["group_type"] == "SCENARIO" and r["scenario_id"] == "S0")
+        self.assertEqual(s0_all["estimand_coverage"], "PARTIAL")
+        self.assertEqual(s0_all["missing_strata"], "S0:firefox")
+        self.assertIn("S0:firefox:MISSING_PARTNER", s0_all["missingness_reasons"])
+        # Fixed-stratum estimand is None when a stratum is missing; available-strata estimand is populated
+        self.assertIsNone(s0_all["within_stratum_eq_weight_median_diff"])
+        self.assertIsNone(s0_all["median_diff_part_minus_hist"])
+        self.assertIsNotNone(s0_all["available_strata_eq_weight_median_diff"])
+        # Family accounting: 14 planned, 0 inapplicable, 14 eligible, 13 performed, adjustment uses 14
+        self.assertEqual(s0_all["planned_family_size"], 14)
+        self.assertEqual(s0_all["eligible_hypotheses"], 14)
+        self.assertEqual(s0_all["performed_tests_count"], 13)
+        self.assertEqual(s0_all["adjustment_hypotheses_count"], 14)
+
+        # cad_ms: 14 planned, 10 structurally inapplicable (S0,S1,S2,S3,S6), 4 eligible (S4,S5)
+        cad_s4 = next(r for r in rows if r["metric_id"] == "cad_ms" and r["group_type"] == "SCENARIO" and r["scenario_id"] == "S4")
+        self.assertEqual(cad_s4["structurally_inapplicable_hypotheses"], 10)
+        self.assertEqual(cad_s4["eligible_hypotheses"], 4)
+        self.assertEqual(cad_s4["performed_tests_count"], 4)
+        self.assertEqual(cad_s4["estimand_coverage"], "COMPLETE")
+        self.assertIsNotNone(cad_s4["within_stratum_eq_weight_median_diff"])
 
 
 if __name__ == "__main__":

@@ -305,20 +305,26 @@ def stratified_cluster_bootstrap_proportion_diff_ci(
     return obs, quantile_linear(boots, 0.025), quantile_linear(boots, 0.975)
 
 
-def benjamini_hochberg(p_values: Sequence[float]) -> List[float]:
-    """Computes Benjamini-Hochberg FDR-adjusted q-values preserving input order."""
-    m = len(p_values)
-    if m == 0:
+def benjamini_hochberg(p_values: Sequence[float], total_hypotheses: Optional[int] = None) -> List[float]:
+    """Computes Benjamini-Hochberg FDR-adjusted q-values preserving input order.
+
+    If total_hypotheses is provided (>= len(p_values)), uses m = total_hypotheses
+    for conservative adjustment when some eligible hypotheses are unavailable,
+    without exposing placeholder p-values.
+    """
+    n_avail = len(p_values)
+    if n_avail == 0:
         return []
+    m = n_avail if total_hypotheses is None else max(n_avail, int(total_hypotheses))
     indexed = sorted(enumerate(p_values), key=lambda t: t[1])
-    q_sorted = [0.0] * m
+    q_sorted = [0.0] * n_avail
     prev = 1.0
-    for rank_idx in range(m - 1, -1, -1):
+    for rank_idx in range(n_avail - 1, -1, -1):
         _, p = indexed[rank_idx]
         raw_q = p * m / (rank_idx + 1)
         prev = min(prev, raw_q)
         q_sorted[rank_idx] = min(1.0, prev)
-    q_out = [0.0] * m
+    q_out = [0.0] * n_avail
     for rank_idx, (orig_idx, _) in enumerate(indexed):
         q_out[orig_idx] = q_sorted[rank_idx]
     return q_out
@@ -357,6 +363,48 @@ def stratified_bootstrap_diff_ci(
         boots.append(float(stat_fn(by)) - float(stat_fn(bx)))
     boots.sort()
     return obs, quantile_linear(boots, 0.025), quantile_linear(boots, 0.975)
+
+
+def weighted_stratum_diff_ci(
+    strata_x: Sequence[Sequence[float]],
+    strata_y: Sequence[Sequence[float]],
+    stat_fn,
+    n_boot: int = 2000,
+    seed: int = 20261203,
+    allow_partial: bool = False,
+) -> Tuple[Optional[float], Optional[float], Optional[float], int]:
+    """
+    Equal-stratum-weight average of within-stratum differences:
+        mean_s [ stat_fn(y_s) - stat_fn(x_s) ]
+    When allow_partial=False (fixed-stratum estimand), returns (None, None, None, k_valid)
+    if any intended stratum is empty in either group, preventing silent weight renormalization.
+    When allow_partial=True (available-strata estimand), averages over non-empty strata.
+    """
+    if len(strata_x) != len(strata_y) or len(strata_x) == 0:
+        return None, None, None, 0
+
+    valid_pairs = [
+        ([float(v) for v in sx], [float(v) for v in sy])
+        for sx, sy in zip(strata_x, strata_y)
+        if sx and sy
+    ]
+    k = len(valid_pairs)
+    if k == 0 or (not allow_partial and k < len(strata_x)):
+        return None, None, None, k
+
+    obs = sum(float(stat_fn(sy)) - float(stat_fn(sx)) for sx, sy in valid_pairs) / k
+    rng = random.Random(seed)
+    boots: List[float] = []
+    for _ in range(n_boot):
+        acc = 0.0
+        for sx, sy in valid_pairs:
+            nx, ny = len(sx), len(sy)
+            bx = [sx[rng.randrange(nx)] for _ in range(nx)]
+            by = [sy[rng.randrange(ny)] for _ in range(ny)]
+            acc += float(stat_fn(by)) - float(stat_fn(bx))
+        boots.append(acc / k)
+    boots.sort()
+    return obs, quantile_linear(boots, 0.025), quantile_linear(boots, 0.975), k
 
 
 def format_p_value(p: float, log10_p: Optional[float] = None) -> str:
