@@ -478,6 +478,24 @@ class ExperimentalE5DnsResponder:
         if self.pid_file is not None:
             self.pid_file.parent.mkdir(parents=True, exist_ok=True)
             self.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        cap_fields: Dict[str, str] = {}
+        try:
+            for line in Path("/proc/self/status").read_text(encoding="utf-8", errors="replace").splitlines():
+                for ck in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+                    if line.startswith(f"{ck}:"):
+                        cap_fields[ck] = line.split(":", 1)[1].strip()
+        except OSError:
+            pass
+        try:
+            st_ns = os.stat("/proc/self/ns/net")
+            ns_id = f"{st_ns.st_dev}:{st_ns.st_ino}"
+        except OSError:
+            ns_id = "unknown"
+        caps_txt = " ".join(f"{k}={v}" for k, v in sorted(cap_fields.items()))
+        self._log(
+            f"[INFO] responder_identity pid={os.getpid()} uid={os.getuid()} euid={os.geteuid()} "
+            f"gid={os.getgid()} egid={os.getegid()} netns={ns_id} expected_netns={self.expected_netns} {caps_txt}"
+        )
         self._log(f"[OK] Experimental E5 DNS responder active at {self.bind_ip}:{self.bound_port}")
 
     async def serve(self) -> None:

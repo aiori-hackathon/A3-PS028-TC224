@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import datetime
 import grp
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -38,6 +39,10 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
+from research.racog.experimental_dns_responder import (
+    ExperimentalDnsConfigError,
+    validate_experimental_dns_config,
+)
 from research.racog.prospective_common import (
     DEFAULT_INVENTORY_PATH,
     REPO_ROOT,
@@ -54,6 +59,7 @@ from research.racog.prospective_common import (
 DEFAULT_HELPER_PATH = Path("/usr/local/libexec/ps028/privileged_helper.py")
 DEFAULT_PYTHON_PATH = Path("/usr/bin/python3")
 DEFAULT_CURL_PATH = Path("/usr/bin/curl")
+DEFAULT_DIG_PATH = Path("/usr/bin/dig")
 DEFAULT_SETPRIV_PATH = Path("/usr/bin/setpriv")
 DEFAULT_ENV_PATH = Path("/usr/bin/env")
 CLIENT_NETNS = "ps028-cl"
@@ -115,7 +121,21 @@ def _default_runner(cmd: Sequence[str], timeout_s: Optional[float] = None) -> Co
     return CommandResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
 
-def _default_spawner(cmd: Sequence[str]) -> BackgroundProcessHandle:
+def _default_spawner(
+    cmd: Sequence[str],
+    stdout_path: Optional[Path] = None,
+    stderr_path: Optional[Path] = None,
+) -> BackgroundProcessHandle:
+    if stdout_path is not None and stderr_path is not None:
+        stdout_path.parent.mkdir(parents=True, exist_ok=True)
+        stderr_path.parent.mkdir(parents=True, exist_ok=True)
+        out_fp = stdout_path.open("w", encoding="utf-8", buffering=1)
+        err_fp = stderr_path.open("w", encoding="utf-8", buffering=1)
+        try:
+            return subprocess.Popen(list(cmd), stdout=out_fp, stderr=err_fp, text=True)
+        finally:
+            out_fp.close()
+            err_fp.close()
     return subprocess.Popen(
         list(cmd),
         stdout=subprocess.PIPE,
@@ -124,45 +144,56 @@ def _default_spawner(cmd: Sequence[str]) -> BackgroundProcessHandle:
     )
 
 
-def build_e5_e7_responder_config(item: Dict[str, Any]) -> Dict[str, Any]:
-    """Builds a bounded authoritative he.test. config JSON for E5 or E7 trials."""
+def build_e5_e7_responder_config(
+    item: Dict[str, Any],
+    *,
+    allow_loopback_fixture: bool = False,
+) -> Dict[str, Any]:
+    """
+    Builds and strictly validates a bounded authoritative he.test. configuration JSON
+    for E5 or E7 trials against `validate_experimental_dns_config()`.
+    """
+    v4_addr = "127.0.0.1" if allow_loopback_fixture else TARGET_IPV4
+    v6_addr = "::1" if allow_loopback_fixture else TARGET_IPV6
     exp = item.get("experiment_id")
     if exp == "E5":
         rule = str(item.get("dns_rule", ""))
-        https_rule: Dict[str, Any] = {"action": "nodata", "delay_ms": 0}
-        svcb_rule: Dict[str, Any] = {"action": "nodata", "delay_ms": 0}
+        https_rule: Dict[str, Any] = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 0}
+        svcb_rule: Dict[str, Any] = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 0}
         if rule == "https_0ms_nodata":
-            https_rule = {"action": "nodata", "delay_ms": 0}
+            https_rule = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 0}
         elif rule == "https_25ms_nodata":
-            https_rule = {"action": "nodata", "delay_ms": 25}
+            https_rule = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 25}
         elif rule == "https_50ms_nodata":
-            https_rule = {"action": "nodata", "delay_ms": 50}
+            https_rule = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 50}
         elif rule == "https_100ms_nodata":
-            https_rule = {"action": "nodata", "delay_ms": 100}
+            https_rule = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 100}
         elif rule == "https_drop_controlled":
-            https_rule = {"action": "drop", "delay_ms": 0}
+            https_rule = {"action": "drop", "rcode": "NOERROR", "delay_ms": 0}
         elif rule == "svcb_0ms_nodata":
-            svcb_rule = {"action": "nodata", "delay_ms": 0}
+            svcb_rule = {"action": "nodata", "rcode": "NOERROR", "delay_ms": 0}
+        elif rule == "https_nxdomain":
+            https_rule = {"action": "nxdomain", "rcode": "NXDOMAIN", "delay_ms": 0}
         else:
             raise ValueError(f"Unsupported E5 dns_rule: {rule!r}")
         rules = {
-            "A": {"action": "positive", "delay_ms": 0},
-            "AAAA": {"action": "positive", "delay_ms": 0},
+            "A": {"action": "positive", "rcode": "NOERROR", "address": v4_addr, "delay_ms": 0},
+            "AAAA": {"action": "positive", "rcode": "NOERROR", "address": v6_addr, "delay_ms": 0},
             "HTTPS": https_rule,
             "SVCB": svcb_rule,
         }
     elif exp == "E7":
         dms = int(item.get("common_mode_delay_ms", 0))
         rules = {
-            "A": {"action": "positive", "delay_ms": dms},
-            "AAAA": {"action": "positive", "delay_ms": dms},
-            "HTTPS": {"action": "nodata", "delay_ms": dms},
-            "SVCB": {"action": "nodata", "delay_ms": dms},
+            "A": {"action": "positive", "rcode": "NOERROR", "address": v4_addr, "delay_ms": dms},
+            "AAAA": {"action": "positive", "rcode": "NOERROR", "address": v6_addr, "delay_ms": dms},
+            "HTTPS": {"action": "nodata", "rcode": "NOERROR", "delay_ms": dms},
+            "SVCB": {"action": "nodata", "rcode": "NOERROR", "delay_ms": dms},
         }
     else:
         raise ValueError(f"Responder config requested for non-E5/E7 trial: {exp!r}")
 
-    return {
+    cfg = {
         "zone": "he.test.",
         "default_ttl": 60,
         "rules": rules,
@@ -171,6 +202,7 @@ def build_e5_e7_responder_config(item: Dict[str, Any]) -> Dict[str, Any]:
             "unsupported_type_rcode": "NOERROR",
         },
     }
+    return validate_experimental_dns_config(cfg, allow_loopback_fixture=allow_loopback_fixture)
 
 
 def _parse_tcpdump_kernel_drops(log_path: Path) -> Optional[int]:
@@ -503,6 +535,8 @@ class LiveAcquisitionRunner:
         frozen_contract_path: Optional[Path] = None,
         pilot_dir: Optional[Path] = None,
         allow_synthetic_contract_in_test: bool = False,
+        config_builder: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        readiness_timeout_s: float = 3.0,
         dry_run: bool = False,
         runner: CommandRunner = _default_runner,
         spawner: ProcessSpawner = _default_spawner,
@@ -521,6 +555,8 @@ class LiveAcquisitionRunner:
         self.frozen_contract_path = frozen_contract_path.resolve() if frozen_contract_path else None
         self.pilot_dir = pilot_dir.resolve() if pilot_dir else None
         self.allow_synthetic_contract_in_test = bool(allow_synthetic_contract_in_test)
+        self.config_builder = config_builder or build_e5_e7_responder_config
+        self.readiness_timeout_s = float(readiness_timeout_s)
         self.dry_run = bool(dry_run)
         self.runner = runner
         self.spawner = spawner
@@ -636,6 +672,331 @@ class LiveAcquisitionRunner:
             d6 = self._run_helper("probe-dns", "--qtype", "AAAA", "--domain", "he.test", "--timeout", "3.0")
             if sc == "S6" and "elapsed_ms" in d6 and float(d6["elapsed_ms"]) < 350.0:
                 raise AcquisitionCleanupError(f"S6 delayed-AAAA DNS verification failed: elapsed_ms={d6['elapsed_ms']}")
+
+    def _spawn_responder(
+        self,
+        cmd: Sequence[str],
+        stdout_path: Path,
+        stderr_path: Path,
+    ) -> BackgroundProcessHandle:
+        try:
+            return self.spawner(cmd, stdout_path=stdout_path, stderr_path=stderr_path)  # type: ignore[call-arg]
+        except TypeError:
+            return self.spawner(cmd)
+
+    def _collect_proc_output(
+        self,
+        proc: BackgroundProcessHandle,
+        stdout_path: Path,
+        stderr_path: Path,
+    ) -> Tuple[Optional[int], str, str]:
+        rc = proc.poll()
+        out_txt = stdout_path.read_text(encoding="utf-8", errors="replace") if stdout_path.is_file() else ""
+        err_txt = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.is_file() else ""
+        for attr, path, cur in (("stdout", stdout_path, out_txt), ("stderr", stderr_path, err_txt)):
+            stream = getattr(proc, attr, None)
+            if stream is not None and not getattr(stream, "closed", True):
+                try:
+                    extra = stream.read()
+                    if extra:
+                        combined = cur + str(extra)
+                        atomic_write_text(path, combined)
+                        if attr == "stdout":
+                            out_txt = combined
+                        else:
+                            err_txt = combined
+                except Exception:
+                    pass
+        return rc, out_txt, err_txt
+
+    def _probe_dns_inside_client_netns(
+        self,
+        qname: str,
+        qtype: str,
+        *,
+        timeout_s: float = 2.0,
+    ) -> Dict[str, Any]:
+        """Executes one unprivileged DNS query via dig inside ps028-cl and parses RCODE + answers."""
+        dig_wait_s = max(1, math.ceil(timeout_s))
+        cmd = _build_setpriv_prefix(self.uid, self.gid, netns=CLIENT_NETNS, net_bind=False) + [
+            str(DEFAULT_ENV_PATH),
+            "-i",
+            "PATH=/usr/bin:/bin",
+            str(DEFAULT_DIG_PATH),
+            "+noall",
+            "+comments",
+            "+answer",
+            f"@{DNS_SERVER_IP}",
+            "-p",
+            "53",
+            qname,
+            qtype,
+            "+tries=1",
+            f"+time={dig_wait_s}",
+        ]
+        try:
+            res = self.runner(cmd, float(dig_wait_s) + 3.0)
+        except subprocess.TimeoutExpired:
+            return {"rc": 124, "timed_out": True, "rcode": None, "answer_count": 0, "answers": [], "raw": "timeout"}
+
+        stdout = res.stdout or ""
+        timed_out = (res.returncode == 9) or ("connection timed out" in stdout.lower()) or ("no servers could be reached" in stdout.lower())
+        rcode: Optional[str] = None
+        m_rc = re.search(r"status:\s*([A-Z0-9_]+)", stdout)
+        if m_rc:
+            rcode = m_rc.group(1).upper()
+        ans_cnt: Optional[int] = None
+        m_ac = re.search(r"ANSWER:\s*(\d+)", stdout)
+        if m_ac:
+            ans_cnt = int(m_ac.group(1))
+        answers: List[str] = []
+        for line in stdout.splitlines():
+            s = line.strip()
+            if not s or s.startswith(";"):
+                continue
+            parts = s.split()
+            if len(parts) >= 5 and parts[3].upper() == qtype.upper():
+                answers.append(parts[4])
+        if ans_cnt is None:
+            ans_cnt = len(answers)
+        return {
+            "rc": res.returncode,
+            "timed_out": timed_out,
+            "rcode": rcode,
+            "answer_count": ans_cnt,
+            "answers": answers,
+            "raw": stdout.strip() or (res.stderr or "").strip(),
+        }
+
+    def _verify_responder_readiness(
+        self,
+        resp_proc: BackgroundProcessHandle,
+        item: Dict[str, Any],
+        cfg: Dict[str, Any],
+        resp_log_abs: Path,
+        stdout_path: Path,
+        stderr_path: Path,
+    ) -> Dict[str, Any]:
+        """
+        Affirmatively verifies responder process health, identity/capability log evidence,
+        positive A/AAAA answers, and condition-specific HTTPS/SVCB readiness BEFORE capture starts.
+        """
+        tid = item["trial_id"]
+        deadline = time.monotonic() + max(0.2, self.readiness_timeout_s)
+        active_seen = False
+        identity_info: Dict[str, Any] = {}
+
+        while time.monotonic() <= deadline:
+            rc_early = resp_proc.poll()
+            if rc_early is not None:
+                _, _, err_txt = self._collect_proc_output(resp_proc, stdout_path, stderr_path)
+                raise AcquisitionCleanupError(
+                    f"Experimental DNS responder exited early for {tid} (rc={rc_early}): {err_txt.strip() or 'no stderr'}"
+                )
+            if resp_log_abs.is_file():
+                log_txt = resp_log_abs.read_text(encoding="utf-8", errors="replace")
+                if "responder_identity" in log_txt and not identity_info:
+                    for line in log_txt.splitlines():
+                        if "responder_identity" in line:
+                            for tok in line.split():
+                                if "=" in tok:
+                                    k, v = tok.split("=", 1)
+                                    identity_info[k] = v
+                            if "uid" in identity_info and str(identity_info.get("uid")) != str(self.uid):
+                                raise AcquisitionCleanupError(f"Responder UID mismatch for {tid}: {identity_info}")
+                            if "expected_netns" in identity_info and str(identity_info.get("expected_netns")) != ROUTER_NETNS:
+                                raise AcquisitionCleanupError(f"Responder netns mismatch for {tid}: {identity_info}")
+                if "Experimental E5 DNS responder active" in log_txt:
+                    active_seen = True
+                    break
+            self.sleep_fn(0.05)
+
+        if not active_seen:
+            rc_late, _, err_txt = self._collect_proc_output(resp_proc, stdout_path, stderr_path)
+            raise AcquisitionCleanupError(
+                f"Experimental DNS responder readiness log missing/timed out for {tid} (rc={rc_late}): {err_txt.strip()}"
+            )
+
+        readiness_host = f"trial-readiness-{item['schedule_index']}.he.test"
+        rules = cfg["rules"]
+        a_delay_s = float(rules["A"]["delay_ms"]) / 1000.0
+        aaaa_delay_s = float(rules["AAAA"]["delay_ms"]) / 1000.0
+
+        last_err = ""
+        while time.monotonic() <= deadline + 2.0:
+            if resp_proc.poll() is not None:
+                rc_early, _, err_txt = self._collect_proc_output(resp_proc, stdout_path, stderr_path)
+                raise AcquisitionCleanupError(
+                    f"Experimental DNS responder terminated during readiness probing for {tid} (rc={rc_early}): {err_txt.strip()}"
+                )
+            a_probe = self._probe_dns_inside_client_netns(readiness_host, "A", timeout_s=max(2.0, a_delay_s + 1.5))
+            aaaa_probe = self._probe_dns_inside_client_netns(readiness_host, "AAAA", timeout_s=max(2.0, aaaa_delay_s + 1.5))
+            a_ok = (
+                not a_probe["timed_out"]
+                and a_probe["rc"] == 0
+                and a_probe["rcode"] == "NOERROR"
+                and rules["A"]["address"] in a_probe["answers"]
+            )
+            aaaa_ok = (
+                not aaaa_probe["timed_out"]
+                and aaaa_probe["rc"] == 0
+                and aaaa_probe["rcode"] == "NOERROR"
+                and rules["AAAA"]["address"] in aaaa_probe["answers"]
+            )
+            if a_ok and aaaa_ok:
+                break
+            last_err = f"A={a_probe} AAAA={aaaa_probe}"
+            self.sleep_fn(0.05)
+        else:
+            raise AcquisitionCleanupError(f"Responder A/AAAA readiness failed for {tid}: {last_err}")
+
+        svc_qtype = "SVCB" if (item.get("is_svcb_control") or str(item.get("dns_rule", "")).startswith("svcb_")) else "HTTPS"
+        svc_rule = rules[svc_qtype]
+        svc_action = svc_rule["action"]
+        svc_delay_s = float(svc_rule["delay_ms"]) / 1000.0
+        if svc_action == "drop":
+            svc_probe = self._probe_dns_inside_client_netns(readiness_host, svc_qtype, timeout_s=1.0)
+            if not svc_probe["timed_out"] and svc_probe["rc"] == 0 and svc_probe["rcode"] is not None:
+                raise AcquisitionCleanupError(
+                    f"Responder {svc_qtype} controlled drop check received unexpected response for {tid}: {svc_probe}"
+                )
+            svc_status = "SUPPRESSED_DROP_VERIFIED"
+        else:
+            svc_probe = self._probe_dns_inside_client_netns(readiness_host, svc_qtype, timeout_s=max(2.0, svc_delay_s + 1.5))
+            if svc_probe["timed_out"] or svc_probe["rc"] != 0 or svc_probe["rcode"] != svc_rule["rcode"] or svc_probe["answer_count"] != 0:
+                raise AcquisitionCleanupError(
+                    f"Responder {svc_qtype} readiness failed for {tid} (expected {svc_rule['rcode']}/NODATA): {svc_probe}"
+                )
+            svc_status = f"{svc_rule['rcode']}_NODATA_VERIFIED"
+
+        return {
+            "startup_ok": True,
+            "identity": identity_info,
+            "readiness_host": readiness_host,
+            "a_verified": True,
+            "aaaa_verified": True,
+            "service_qtype": svc_qtype,
+            "service_readiness_status": svc_status,
+        }
+
+    def _evaluate_trial_acceptance(
+        self,
+        item: Dict[str, Any],
+        *,
+        execution_completed: bool,
+        capture_status: str,
+        kernel_drops: Optional[int],
+        pcap_sha256: Optional[str],
+        cap_meta: Dict[str, Any],
+        client_rc: int,
+        curl_http_code: Optional[int],
+        rvc_abs: Optional[Path],
+        rvc_sha256: Optional[str],
+        needs_responder: bool,
+        responder_startup_ok: bool,
+        rlog_abs: Optional[Path],
+        rlog_sha256: Optional[str],
+    ) -> Dict[str, Any]:
+        pkt_cnt = cap_meta.get("packet_count")
+        cap_ok = bool(
+            capture_status == "COMPLETE"
+            and kernel_drops == 0
+            and isinstance(pcap_sha256, str)
+            and len(pcap_sha256) == 64
+            and (pkt_cnt is None or int(pkt_cnt) > 0)
+        )
+
+        telemetry_ok = True
+        expected_outcome_ok = False
+        rvc_status: Optional[str] = None
+        if item["client_kind"] == "curl":
+            sc = item["scenario_id"]
+            fam = item.get("family")
+            if (sc == "S1" and fam == "IPv6") or (sc == "S2" and fam == "IPv6"):
+                expected_outcome_ok = (client_rc != 0)
+            else:
+                expected_outcome_ok = (client_rc == 0 and curl_http_code == 200)
+        elif item["client_kind"] == "rvc":
+            telemetry_ok = False
+            rdata: Dict[str, Any] = {}
+            if rvc_abs is not None and rvc_abs.is_file() and isinstance(rvc_sha256, str) and len(rvc_sha256) == 64:
+                try:
+                    rdata = json.loads(rvc_abs.read_text(encoding="utf-8"))
+                    rvc_status = rdata.get("status")
+                except Exception:
+                    rdata = {}
+            exp_rvc = str(item.get("expected_rvc_status", "OK"))
+            if not exp_rvc or item.get("expected_rvc_status") is None:
+                if item.get("dns_rule") == "https_drop_controlled" and item.get("variant_id") == "RVC-WAITALL":
+                    exp_rvc = "DNS_TIMEOUT"
+                else:
+                    exp_rvc = "OK"
+            if rdata:
+                rt = rdata.get("ground_truth", {}).get("realized_telemetry_ms", {})
+                has_core_telemetry = bool("clock_mapping" in rdata and "ground_truth" in rdata)
+                if exp_rvc == "DNS_TIMEOUT":
+                    telemetry_ok = has_core_telemetry
+                    expected_outcome_ok = (rvc_status == "DNS_TIMEOUT")
+                else:
+                    disp_ok = (rt.get("dispatch_ready_ms") is not None and rt.get("socket_dispatch_overhead_ms") is not None)
+                    telemetry_ok = bool(has_core_telemetry and disp_ok)
+                    cleanup_ok = bool(rdata.get("cleanup", {}).get("cleanup_ok", True))
+                    s6_ok = True
+                    if item.get("scenario_id") == "S6":
+                        aaaa_m = rt.get("dns_aaaa_resp_ms")
+                        conn_m = rt.get("connection_completion_ms")
+                        obs_m = rt.get("dns_observation_end_ms")
+                        s6_ok = bool(aaaa_m is not None and float(aaaa_m) >= 400.0 and conn_m is not None and obs_m is not None and float(obs_m) > float(conn_m))
+                    expected_outcome_ok = bool(
+                        client_rc == 0
+                        and rvc_status == "OK"
+                        and rdata.get("http_status") in (200, None)
+                        and cleanup_ok
+                        and s6_ok
+                    )
+        else:
+            expected_outcome_ok = (client_rc == 0)
+
+        resp_ev_ok = True
+        if needs_responder:
+            resp_ev_ok = False
+            if responder_startup_ok and rlog_abs is not None and rlog_abs.is_file() and isinstance(rlog_sha256, str) and len(rlog_sha256) == 64:
+                hn_dot = str(item["hostname"]).lower().rstrip(".") + "."
+                evs: List[Dict[str, Any]] = []
+                for ln in rlog_abs.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not ln.strip():
+                        continue
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and str(obj.get("qname", "")).lower().rstrip(".") + "." == hn_dot:
+                            evs.append(obj)
+                    except json.JSONDecodeError:
+                        continue
+                has_pos = any(e.get("qtype") in ("A", "AAAA") and e.get("disposition") == "RESPONDED" for e in evs)
+                if item.get("dns_rule") == "https_drop_controlled":
+                    has_svc = any(e.get("qtype") == "HTTPS" and e.get("disposition") == "CONTROLLED_DROP" for e in evs)
+                elif item.get("is_svcb_control") or str(item.get("dns_rule", "")).startswith("svcb_"):
+                    has_svc = any(e.get("qtype") == "SVCB" and e.get("disposition") == "RESPONDED" for e in evs)
+                else:
+                    has_svc = any(e.get("qtype") == "HTTPS" and e.get("disposition") == "RESPONDED" for e in evs)
+                resp_ev_ok = bool(evs and has_pos and has_svc)
+
+        trial_passed = bool(
+            execution_completed
+            and expected_outcome_ok
+            and cap_ok
+            and telemetry_ok
+            and resp_ev_ok
+        )
+        return {
+            "execution_completed": bool(execution_completed),
+            "expected_client_outcome": bool(expected_outcome_ok),
+            "rvc_status": rvc_status,
+            "capture_integrity_ok": cap_ok,
+            "telemetry_completeness_ok": telemetry_ok,
+            "responder_evidence_completeness_ok": resp_ev_ok,
+            "trial_acceptance_passed": trial_passed,
+        }
 
     def _prepare_network_state(self, item: Dict[str, Any]) -> None:
         sc = str(item["scenario_id"])
@@ -772,6 +1133,8 @@ class LiveAcquisitionRunner:
         entries: List[Dict[str, Any]],
         *,
         status: str,
+        execution_status: Optional[str] = None,
+        overall_acceptance_passed: Optional[bool] = None,
         halt_reason: Optional[str] = None,
         cleanup_status: Optional[str] = None,
         cleanup_errors: Optional[Sequence[str]] = None,
@@ -790,6 +1153,8 @@ class LiveAcquisitionRunner:
             "protocol_id": "RACOG-V0.3",
             "seed": self.seed,
             "status": status,
+            "execution_status": execution_status or status,
+            "overall_acceptance_passed": overall_acceptance_passed,
             "owner_user": self.username,
             "owner_group": self.groupname,
             "packet_ts_precision_ms": max(resolutions) if resolutions else None,
@@ -803,6 +1168,8 @@ class LiveAcquisitionRunner:
             "entries_count": len(entries),
             "entries": entries,
         }
+        if self.mode == "smoke":
+            payload["overall_smoke_accepted"] = bool(overall_acceptance_passed) if overall_acceptance_passed is not None else False
         if self.frozen_contract is not None and self.frozen_contract_sha256 is not None:
             payload["frozen_contract_sha256"] = self.frozen_contract_sha256
             payload["frozen_m_eq_ms"] = self.frozen_contract["acceptance_margins"]["m_eq_ms"]
@@ -895,16 +1262,56 @@ class LiveAcquisitionRunner:
                 needs_responder = item.get("experiment_id") in ("E5", "E7")
                 rlog_rel = f"responder_logs/{tid}.jsonl" if needs_responder else None
                 rlog_abs = (self.output_dir / rlog_rel) if rlog_rel else None
+                resp_log_abs = self.output_dir / "logs" / f"{tid}.responder.log"
+                resp_stdout_rel = f"logs/{tid}.responder.stdout.log" if needs_responder else None
+                resp_stderr_rel = f"logs/{tid}.responder.stderr.log" if needs_responder else None
+                resp_stdout_abs = (self.output_dir / resp_stdout_rel) if resp_stdout_rel else None
+                resp_stderr_abs = (self.output_dir / resp_stderr_rel) if resp_stderr_rel else None
                 resp_proc: Optional[BackgroundProcessHandle] = None
+                responder_startup_ok = False
+                responder_exit_code: Optional[int] = None
+                responder_startup_error: Optional[str] = None
+                readiness_info: Optional[Dict[str, Any]] = None
 
                 if needs_responder:
-                    assert rlog_abs is not None
+                    assert rlog_abs is not None and resp_stdout_abs is not None and resp_stderr_abs is not None
+                    cfg_abs = self.output_dir / "configs" / f"{tid}_dns.json"
+                    try:
+                        # Strict pre-stop config validation BEFORE pausing production DNS service
+                        cfg = self.config_builder(item)
+                        validate_experimental_dns_config(cfg, allow_loopback_fixture=False)
+                        atomic_write_json(cfg_abs, cfg)
+                    except Exception as cfg_exc:
+                        responder_startup_error = f"Pre-start DNS config validation failed: {cfg_exc}"
+                        entries.append({
+                            "trial_id": tid,
+                            "probe_id": tid,
+                            "pool_id": self.mode,
+                            "repetition_index": int(item["repetition_index"]),
+                            "schedule_index": int(item["schedule_index"]),
+                            "scenario_id": item["scenario_id"],
+                            "hostname": item["hostname"],
+                            "capture_status": "FAILED",
+                            "packets_dropped_by_kernel": None,
+                            "packets_dropped_known": False,
+                            "executed_by": f"setpriv:{self.username}:{self.groupname}(uid={self.uid},gid={self.gid})",
+                            "capture_interface": CAPTURE_IFACE,
+                            "client_exit_code": -1,
+                            "responder_startup_ok": False,
+                            "responder_startup_error": responder_startup_error,
+                            "execution_completed": False,
+                            "expected_client_outcome": False,
+                            "capture_integrity_ok": False,
+                            "telemetry_completeness_ok": False,
+                            "responder_evidence_completeness_ok": False,
+                            "trial_acceptance_passed": False,
+                        })
+                        raise AcquisitionCleanupError(responder_startup_error) from cfg_exc
+
                     if not self._standard_dns_paused:
                         self._run_helper("stop-dns")
                         self._standard_dns_paused = True
-                    cfg = build_e5_e7_responder_config(item)
-                    cfg_abs = self.output_dir / "configs" / f"{tid}_dns.json"
-                    atomic_write_json(cfg_abs, cfg)
+
                     resp_script = self.repo_root / "research" / "racog" / "experimental_dns_responder.py"
                     resp_cmd = _build_setpriv_prefix(self.uid, self.gid, netns=ROUTER_NETNS, net_bind=True) + [
                         str(DEFAULT_PYTHON_PATH),
@@ -919,16 +1326,66 @@ class LiveAcquisitionRunner:
                         "--config",
                         str(cfg_abs),
                         "--log-file",
-                        str(self.output_dir / "logs" / f"{tid}.responder.log"),
+                        str(resp_log_abs),
                         "--event-log-jsonl",
                         str(rlog_abs),
                     ]
-                    resp_proc = self.spawner(resp_cmd)
-                    self.sleep_fn(0.15)
-                    if resp_proc.poll() is not None:
-                        raise AcquisitionCleanupError(
-                            f"Experimental DNS responder terminated prematurely for {tid} (rc={resp_proc.poll()})"
+                    try:
+                        resp_proc = self._spawn_responder(resp_cmd, resp_stdout_abs, resp_stderr_abs)
+                        readiness_info = self._verify_responder_readiness(
+                            resp_proc,
+                            item,
+                            cfg,
+                            resp_log_abs,
+                            resp_stdout_abs,
+                            resp_stderr_abs,
                         )
+                        responder_startup_ok = True
+                    except Exception as r_exc:
+                        responder_startup_ok = False
+                        responder_startup_error = str(r_exc)
+                        if resp_proc is not None:
+                            try:
+                                if resp_proc.poll() is None:
+                                    resp_proc.send_signal(signal.SIGTERM)
+                                    resp_proc.wait(timeout=2.0)
+                            except Exception:
+                                resp_proc.kill()
+                                resp_proc.wait(timeout=2.0)
+                            responder_exit_code, _, _ = self._collect_proc_output(
+                                resp_proc, resp_stdout_abs, resp_stderr_abs
+                            )
+                        try:
+                            self._ensure_standard_dns_restored()
+                        except Exception as dns_rest_exc:
+                            responder_startup_error += f" | standard DNS restore failed: {dns_rest_exc}"
+                        entries.append({
+                            "trial_id": tid,
+                            "probe_id": tid,
+                            "pool_id": self.mode,
+                            "repetition_index": int(item["repetition_index"]),
+                            "schedule_index": int(item["schedule_index"]),
+                            "scenario_id": item["scenario_id"],
+                            "hostname": item["hostname"],
+                            "capture_status": "FAILED",
+                            "packets_dropped_by_kernel": None,
+                            "packets_dropped_known": False,
+                            "executed_by": f"setpriv:{self.username}:{self.groupname}(uid={self.uid},gid={self.gid})",
+                            "capture_interface": CAPTURE_IFACE,
+                            "client_exit_code": -1,
+                            "responder_startup_ok": False,
+                            "responder_exit_code": responder_exit_code,
+                            "responder_startup_error": responder_startup_error,
+                            "responder_stdout_log": resp_stdout_rel,
+                            "responder_stderr_log": resp_stderr_rel,
+                            "execution_completed": False,
+                            "expected_client_outcome": False,
+                            "capture_integrity_ok": False,
+                            "telemetry_completeness_ok": False,
+                            "responder_evidence_completeness_ok": False,
+                            "trial_acceptance_passed": False,
+                        })
+                        raise AcquisitionCleanupError(responder_startup_error) from r_exc
 
                 cap_pid: Optional[int] = None
                 client_rc = -1
@@ -1018,8 +1475,13 @@ class LiveAcquisitionRunner:
                         except Exception:
                             resp_proc.kill()
                             resp_proc.wait(timeout=2.0)
+                        if resp_stdout_abs is not None and resp_stderr_abs is not None:
+                            responder_exit_code, _, _ = self._collect_proc_output(
+                                resp_proc, resp_stdout_abs, resp_stderr_abs
+                            )
 
                 cap_meta = inspect_pcap_capture_metadata(pcap_abs) if pcap_abs.is_file() else {}
+                pcap_sha = compute_sha256(pcap_abs) if pcap_abs.is_file() else None
                 entry: Dict[str, Any] = {
                     "trial_id": tid,
                     "probe_id": tid,
@@ -1039,7 +1501,7 @@ class LiveAcquisitionRunner:
                     "capture_stop_rc": capture_stop_rc,
                     "client_exit_code": int(client_rc),
                     "pcap_path": pcap_rel,
-                    "pcap_sha256": compute_sha256(pcap_abs) if pcap_abs.is_file() else None,
+                    "pcap_sha256": pcap_sha,
                     "capture_format": cap_meta.get("capture_format"),
                     "timestamp_resolution_ms": cap_meta.get("timestamp_resolution_ms"),
                     "capture_tool_identity": self.tool_identity,
@@ -1064,29 +1526,61 @@ class LiveAcquisitionRunner:
                     if opt_k in item:
                         entry[opt_k] = item[opt_k]
 
+                curl_http_code: Optional[int] = None
                 if item["client_kind"] == "curl" and client_rc == 0:
                     parts = client_stdout.strip().split()
                     if len(parts) >= 3:
                         try:
-                            entry["curl_http_code"] = int(parts[0])
+                            curl_http_code = int(parts[0])
+                            entry["curl_http_code"] = curl_http_code
                             entry["curl_remote_ip"] = parts[1]
                             entry["curl_time_connect_ms"] = round(float(parts[2]) * 1000.0, 4)
                         except ValueError:
                             pass
 
+                rvc_sha: Optional[str] = None
                 if rvc_rel is not None and rvc_abs is not None:
                     entry["rvc_json_path"] = rvc_rel
-                    entry["rvc_sha256"] = compute_sha256(rvc_abs) if rvc_abs.is_file() else None
+                    rvc_sha = compute_sha256(rvc_abs) if rvc_abs.is_file() else None
+                    entry["rvc_sha256"] = rvc_sha
 
+                rlog_sha: Optional[str] = None
                 if rlog_rel is not None and rlog_abs is not None:
                     entry["responder_log_path"] = rlog_rel
-                    entry["responder_log_sha256"] = compute_sha256(rlog_abs) if rlog_abs.is_file() else None
+                    rlog_sha = compute_sha256(rlog_abs) if rlog_abs.is_file() else None
+                    entry["responder_log_sha256"] = rlog_sha
+                    entry["responder_startup_ok"] = responder_startup_ok
+                    entry["responder_exit_code"] = responder_exit_code
+                    if resp_stdout_rel:
+                        entry["responder_stdout_log"] = resp_stdout_rel
+                    if resp_stderr_rel:
+                        entry["responder_stderr_log"] = resp_stderr_rel
+                    if readiness_info is not None:
+                        entry["responder_readiness"] = readiness_info
 
                 if client_stderr.strip():
                     atomic_write_text(self.output_dir / "logs" / f"{tid}.client.stderr.log", client_stderr)
 
+                acc_eval = self._evaluate_trial_acceptance(
+                    item,
+                    execution_completed=(capture_halt_reason is None),
+                    capture_status=capture_status,
+                    kernel_drops=kernel_drops,
+                    pcap_sha256=pcap_sha,
+                    cap_meta=cap_meta,
+                    client_rc=client_rc,
+                    curl_http_code=curl_http_code,
+                    rvc_abs=rvc_abs,
+                    rvc_sha256=rvc_sha,
+                    needs_responder=needs_responder,
+                    responder_startup_ok=responder_startup_ok,
+                    rlog_abs=rlog_abs,
+                    rlog_sha256=rlog_sha,
+                )
+                entry.update(acc_eval)
+
                 entries.append(entry)
-                self._write_manifest(manifest_path, entries, status="IN_PROGRESS")
+                self._write_manifest(manifest_path, entries, status="IN_PROGRESS", execution_status="IN_PROGRESS")
 
                 # Hard acquisition stopping condition on unverified or failed capture shutdown
                 if capture_halt_reason is not None or capture_status != "COMPLETE":
@@ -1098,21 +1592,33 @@ class LiveAcquisitionRunner:
             self._ensure_standard_dns_restored()
             self._run_helper("restore-baseline")
             self._run_helper("verify-baseline")
+
+            all_trials_accepted = (len(entries) == len(schedule)) and all(
+                bool(e.get("trial_acceptance_passed")) for e in entries
+            )
+            final_status = ("SMOKE_ACCEPTED" if all_trials_accepted else "SMOKE_FAILED") if self.mode == "smoke" else "COMPLETED"
             self._write_manifest(
                 manifest_path,
                 entries,
-                status="COMPLETED",
+                status=final_status,
+                execution_status="COMPLETED",
+                overall_acceptance_passed=all_trials_accepted,
                 cleanup_status="CLEANUP_SUCCEEDED",
             )
             self._write_checksums()
-            return {
-                "status": "COMPLETED",
+            ret: Dict[str, Any] = {
+                "status": final_status,
+                "execution_status": "COMPLETED",
                 "mode": self.mode,
                 "executed_count": len(entries),
+                "overall_acceptance_passed": all_trials_accepted,
                 "cleanup_status": "CLEANUP_SUCCEEDED",
                 "output_dir": str(self.output_dir),
                 "manifest_path": str(manifest_path),
             }
+            if self.mode == "smoke":
+                ret["overall_smoke_accepted"] = all_trials_accepted
+            return ret
 
         except Exception as exc:
             # Always execute cleanup explicitly, report cleanup outcome separately, and preserve all captured evidence
@@ -1134,7 +1640,9 @@ class LiveAcquisitionRunner:
             self._write_manifest(
                 manifest_path,
                 entries,
-                status="HALTED",
+                status="SMOKE_FAILED" if self.mode == "smoke" else "HALTED",
+                execution_status="HALTED",
+                overall_acceptance_passed=False,
                 halt_reason=halt_msg,
                 cleanup_status=cleanup_status,
                 cleanup_errors=cleanup_errors,
@@ -1171,6 +1679,8 @@ def main() -> int:
     )
     res = runner.run(max_trials=args.max_trials)
     print(json.dumps(res, indent=2))
+    if args.mode == "smoke" and not res.get("overall_smoke_accepted"):
+        return 1
     return 0
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,11 +18,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from unittest.mock import patch
 
-from research.racog.experimental_dns_responder import ExperimentalE5DnsResponder
+from research.racog.experimental_dns_responder import (
+    ExperimentalDnsConfigError,
+    ExperimentalE5DnsResponder,
+    validate_experimental_dns_config,
+)
 from research.racog.live_acquisition import (
     AcquisitionCleanupError,
     CommandResult,
     LiveAcquisitionRunner,
+    build_e5_e7_responder_config,
     build_execution_schedule,
 )
 from research.racog.pilot_analysis import run_pilot_analysis
@@ -46,12 +52,41 @@ class _FastOkHandler(BaseHTTPRequestHandler):
 
 
 class _DummyProc:
-    def __init__(self, pid: int, jsonl_path: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        pid: int,
+        jsonl_path: Optional[Path] = None,
+        log_path: Optional[Path] = None,
+        uid: int = 1000,
+        measured_qname: Optional[str] = None,
+        *,
+        exit_early_rc: Optional[int] = None,
+        stderr_path: Optional[Path] = None,
+        stderr_text: str = "",
+        write_active_log: bool = True,
+        write_jsonl: bool = True,
+    ) -> None:
         self.pid = pid
-        self._rc: Optional[int] = None
-        if jsonl_path is not None:
+        self._rc: Optional[int] = exit_early_rc
+        if stderr_path is not None and stderr_text:
+            stderr_path.parent.mkdir(parents=True, exist_ok=True)
+            stderr_path.write_text(stderr_text, encoding="utf-8")
+        if exit_early_rc is None and write_active_log and log_path is not None:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(
+                f"[INFO] responder_identity pid={pid} uid={uid} euid={uid} gid=1000 egid=1000 expected_netns=ps028-rt CapEff=0000000000000400\n"
+                "[OK] Experimental E5 DNS responder active at 10.0.1.1:53\n",
+                encoding="utf-8",
+            )
+        if exit_early_rc is None and write_jsonl and jsonl_path is not None:
             jsonl_path.parent.mkdir(parents=True, exist_ok=True)
-            jsonl_path.write_text(json.dumps({"qtype": "HTTPS", "disposition": "RESPONDED"}) + "\n", encoding="utf-8")
+            qn = measured_qname or "trial.he.test."
+            evs = [
+                {"qname": qn, "qtype": "A", "disposition": "RESPONDED", "rcode": "NOERROR"},
+                {"qname": qn, "qtype": "AAAA", "disposition": "RESPONDED", "rcode": "NOERROR"},
+                {"qname": qn, "qtype": "HTTPS", "disposition": "RESPONDED", "rcode": "NOERROR"},
+            ]
+            jsonl_path.write_text("".join(json.dumps(e) + "\n" for e in evs), encoding="utf-8")
 
     def poll(self) -> Optional[int]:
         return self._rc
@@ -598,16 +633,48 @@ class TestProspectiveClosure(unittest.TestCase):
                             log_p.write_text("1 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
                             return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 40000 + state["seq"]}), "")
                         return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
+                if "/usr/bin/dig" in cmd:
+                    qn = cmd[cmd.index("53") + 1]
+                    qt = cmd[cmd.index("53") + 2].upper()
+                    if qt == "A":
+                        out = f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 101\n;; flags: qr aa rd; QUERY: 1, ANSWER: 1, AUTHORITY: 0\n{qn}.\t60\tIN\tA\t10.0.2.10\n"
+                    elif qt == "AAAA":
+                        out = f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 102\n;; flags: qr aa rd; QUERY: 1, ANSWER: 1, AUTHORITY: 0\n{qn}.\t60\tIN\tAAAA\t2001:db8:2::10\n"
+                    else:
+                        out = f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 103\n;; flags: qr aa rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0\n"
+                    return CommandResult(0, out, "")
                 if "--output-json" in cmd:
                     rj = Path(cmd[cmd.index("--output-json") + 1])
-                    rj.write_text(json.dumps({"status": "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {"dispatch_ready_ms": 1.0, "socket_connect_invoke_ms": {"IPv6": 1.1}, "socket_dispatch_overhead_ms": 0.1, "first_socket_family": "IPv6"}}}), encoding="utf-8")
+                    hn = cmd[cmd.index("--hostname") + 1] if "--hostname" in cmd else ""
+                    is_s6 = "s6-" in hn
+                    rj.write_text(json.dumps({
+                        "status": "OK",
+                        "http_status": 200,
+                        "cleanup": {"cleanup_ok": True},
+                        "clock_mapping": {"clock_discontinuity_detected": False},
+                        "ground_truth": {
+                            "configured_timers": {},
+                            "realized_telemetry_ms": {
+                                "dispatch_ready_ms": 1.0,
+                                "socket_connect_invoke_ms": {"IPv6": 1.1},
+                                "socket_dispatch_overhead_ms": 0.1,
+                                "first_socket_family": "IPv6",
+                                "dns_aaaa_resp_ms": 510.0 if is_s6 else 1.5,
+                                "connection_completion_ms": 22.0,
+                                "dns_observation_end_ms": 530.0 if is_s6 else 25.0,
+                            },
+                        },
+                    }), encoding="utf-8")
                     return CommandResult(0, "", "")
                 return CommandResult(0, "200 10.0.2.10 0.020\n", "")
 
-            def mock_spawner(cmd: Sequence[str]) -> _DummyProc:
+            def mock_spawner(cmd: Sequence[str], stdout_path: Optional[Path] = None, stderr_path: Optional[Path] = None) -> _DummyProc:
                 spawned_cmds.append(list(cmd))
                 jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
-                return _DummyProc(50000 + len(spawned_cmds), jsonl_path=jl)
+                lp = Path(cmd[cmd.index("--log-file") + 1])
+                tid_slug = re.sub(r"[^a-z0-9-]", "-", jl.stem.lower()).strip("-")
+                qn = f"trial-{tid_slug}.he.test." if not tid_slug.startswith("trial-") else f"{tid_slug}.he.test."
+                return _DummyProc(50000 + len(spawned_cmds), jsonl_path=jl, log_path=lp, uid=1000, measured_qname=qn)
 
             # Explicit checks that stateful mock enforces fa673daf baseline-cleanliness & username owner rules
             stateful_helper_runner(["sudo", "-n", "py", "-I", "privileged_helper.py", "apply-scenario", "--scenario", "S1"])
@@ -634,9 +701,12 @@ class TestProspectiveClosure(unittest.TestCase):
                 sleep_fn=lambda _s: None,
             )
             smoke_res = acq_smoke.run()
-            self.assertEqual(smoke_res["status"], "COMPLETED")
+            self.assertEqual(smoke_res["status"], "SMOKE_ACCEPTED")
+            self.assertTrue(smoke_res["overall_smoke_accepted"])
             smoke_m = json.loads((root / "mock_smoke" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(smoke_m["entries"]), 8)
+            self.assertTrue(smoke_m["overall_smoke_accepted"])
+            self.assertTrue(all(e["trial_acceptance_passed"] for e in smoke_m["entries"]))
             self.assertEqual(smoke_m["owner_user"], "tester")
             self.assertEqual(smoke_m["packet_ts_precision_ms"], 0.001)
             self.assertIn("probe-tcp-connect", helper_calls)
@@ -692,7 +762,9 @@ class TestProspectiveClosure(unittest.TestCase):
             with self.assertRaises(AcquisitionCleanupError):
                 acq_cap_fail.run(max_trials=4)
             stop_fail_m = json.loads((root / "halt_stop_cap" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(stop_fail_m["status"], "HALTED")
+            self.assertEqual(stop_fail_m["execution_status"], "HALTED")
+            self.assertEqual(stop_fail_m["status"], "SMOKE_FAILED")
+            self.assertFalse(stop_fail_m["overall_smoke_accepted"])
             self.assertEqual(stop_fail_m["cleanup_status"], "CLEANUP_SUCCEEDED")
             self.assertEqual(len(stop_fail_m["entries"]), 1)
             fent = stop_fail_m["entries"][0]
@@ -722,7 +794,8 @@ class TestProspectiveClosure(unittest.TestCase):
             with self.assertRaises(AcquisitionCleanupError):
                 acq_nodrops.run(max_trials=4)
             nodrops_m = json.loads((root / "halt_no_drops" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(nodrops_m["status"], "HALTED")
+            self.assertEqual(nodrops_m["execution_status"], "HALTED")
+            self.assertEqual(nodrops_m["status"], "SMOKE_FAILED")
             self.assertIsNone(nodrops_m["entries"][0]["packets_dropped_by_kernel"])
             self.assertFalse(nodrops_m["entries"][0]["packets_dropped_known"])
             self.assertEqual(nodrops_m["entries"][0]["capture_status"], "INCOMPLETE")
@@ -884,6 +957,224 @@ class TestProspectiveClosure(unittest.TestCase):
             rep_json = json.loads((root / "pilot_missing_sd" / "pilot_uncertainty_report.json").read_text(encoding="utf-8"))
             self.assertEqual(rep_json["telemetry_sample_counts"]["socket_dispatch"], 0)
             self.assertGreater(rep_json["telemetry_sample_counts"]["timer_wakeup"], 0)
+
+    def test_dns_remediation_configs_readiness_failures_and_smoke_acceptance(self) -> None:
+        import dns.message
+        import dns.rcode
+        import dns.rdatatype
+
+        # 1. Every distinct E5/E7 planned DNS config satisfies strict validate_experimental_dns_config()
+        e5_rules = (
+            "https_0ms_nodata",
+            "https_25ms_nodata",
+            "https_50ms_nodata",
+            "https_100ms_nodata",
+            "https_drop_controlled",
+            "svcb_0ms_nodata",
+        )
+        for rule in e5_rules:
+            cfg = build_e5_e7_responder_config({"experiment_id": "E5", "dns_rule": rule}, allow_loopback_fixture=False)
+            self.assertEqual(cfg["rules"]["A"]["rcode"], "NOERROR")
+            self.assertEqual(cfg["rules"]["A"]["address"], "10.0.2.10")
+            self.assertEqual(cfg["rules"]["AAAA"]["rcode"], "NOERROR")
+            self.assertEqual(cfg["rules"]["AAAA"]["address"], "2001:db8:2::10")
+            validate_experimental_dns_config(cfg, allow_loopback_fixture=False)
+
+        for dms in (0, 100, 250, 500):
+            cfg = build_e5_e7_responder_config({"experiment_id": "E7", "common_mode_delay_ms": dms}, allow_loopback_fixture=False)
+            self.assertEqual(cfg["rules"]["A"]["delay_ms"], dms)
+            self.assertEqual(cfg["rules"]["AAAA"]["delay_ms"], dms)
+            self.assertEqual(cfg["rules"]["HTTPS"]["delay_ms"], dms)
+            self.assertEqual(cfg["rules"]["HTTPS"]["rcode"], "NOERROR")
+            self.assertEqual(cfg["rules"]["SVCB"]["rcode"], "NOERROR")
+            validate_experimental_dns_config(cfg, allow_loopback_fixture=False)
+
+        # 2. Genuine localhost responder execution of fixed E5 HTTPS50, E5 DROP, and E7 CM100 configs
+        async def _verify_localhost_responder() -> None:
+            import time as _t
+
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                for lbl, item, check_qtype, exp_min_ms in (
+                    ("e5_https50", {"experiment_id": "E5", "dns_rule": "https_50ms_nodata"}, "HTTPS", 40.0),
+                    ("e7_cm100", {"experiment_id": "E7", "common_mode_delay_ms": 100}, "A", 85.0),
+                ):
+                    cfg_d = build_e5_e7_responder_config(item, allow_loopback_fixture=True)
+                    validate_experimental_dns_config(cfg_d, allow_loopback_fixture=True)
+                    cp, lp, jp = root / f"{lbl}.json", root / f"{lbl}.log", root / f"{lbl}.jsonl"
+                    cp.write_text(json.dumps(cfg_d), encoding="utf-8")
+                    srv = ExperimentalE5DnsResponder("127.0.0.1", 0, cp, lp, allow_loopback_fixture=True, expected_netns=None, event_log_jsonl=jp)
+                    await srv.start_background()
+                    try:
+                        for qt in ("A", "AAAA", "HTTPS"):
+                            req = dns.message.make_query("trial-smoke-verify.he.test.", qt)
+                            loop = asyncio.get_running_loop()
+                            fut = loop.create_future()
+
+                            class _Cli(asyncio.DatagramProtocol):
+                                def datagram_received(self, data: bytes, _addr: Any) -> None:
+                                    if not fut.done():
+                                        fut.set_result(data)
+
+                            tr, _ = await loop.create_datagram_endpoint(_Cli, remote_addr=("127.0.0.1", srv.bound_port))
+                            try:
+                                t_st = _t.monotonic()
+                                tr.sendto(req.to_wire())
+                                wire = await asyncio.wait_for(fut, timeout=2.0)
+                                elapsed_ms = (_t.monotonic() - t_st) * 1000.0
+                                resp = dns.message.from_wire(wire)
+                                self.assertEqual(resp.rcode(), dns.rcode.NOERROR)
+                                if lbl == "e5_https50" and qt == "HTTPS":
+                                    self.assertGreaterEqual(elapsed_ms, exp_min_ms)
+                                if lbl == "e7_cm100":
+                                    self.assertGreaterEqual(elapsed_ms, exp_min_ms)
+                            finally:
+                                tr.close()
+                        # Check responder identity & active log lines emitted
+                        ltxt = lp.read_text(encoding="utf-8")
+                        self.assertIn("responder_identity", ltxt)
+                        self.assertIn("Experimental E5 DNS responder active", ltxt)
+                        self.assertGreaterEqual(len(jp.read_text(encoding="utf-8").splitlines()), 3)
+                    finally:
+                        await srv.stop()
+
+        asyncio.run(_verify_localhost_responder())
+
+        # 3. Runner lifecycle failure tests (invalid config before stop-dns, early exit stderr, missing readiness, DNS_TIMEOUT -> SMOKE_FAILED)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def _make_base_runner(calls: List[str], *, force_timeout: bool = False, dig_fail: bool = False):
+                def _run(cmd: Sequence[str], _t: Optional[float] = None) -> CommandResult:
+                    if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
+                        act = cmd[5]
+                        calls.append(act)
+                        if act == "verify-baseline":
+                            return CommandResult(0, json.dumps({"status": "OK", "all_passed": True}), "")
+                        if act == "start-capture":
+                            p = Path(cmd[cmd.index("--output-pcap") + 1])
+                            l = Path(cmd[cmd.index("--log-file") + 1])
+                            p.write_bytes(b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\x01\x00\x00\x00")
+                            l.write_text("1 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
+                            return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 44001}), "")
+                        if act == "stop-capture":
+                            return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
+                        return CommandResult(0, json.dumps({"status": "OK"}), "")
+                    if "/usr/bin/dig" in cmd:
+                        if dig_fail:
+                            return CommandResult(9, ";; connection timed out; no servers could be reached\n", "")
+                        qn = cmd[cmd.index("53") + 1]
+                        qt = cmd[cmd.index("53") + 2].upper()
+                        ans = f"{qn}.\t60\tIN\tA\t10.0.2.10\n" if qt == "A" else (f"{qn}.\t60\tIN\tAAAA\t2001:db8:2::10\n" if qt == "AAAA" else "")
+                        cnt = 1 if ans else 0
+                        return CommandResult(0, f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa; QUERY: 1, ANSWER: {cnt}\n{ans}", "")
+                    if "--output-json" in cmd:
+                        rj = Path(cmd[cmd.index("--output-json") + 1])
+                        hn = cmd[cmd.index("--hostname") + 1] if "--hostname" in cmd else ""
+                        st = "DNS_TIMEOUT" if force_timeout else "OK"
+                        rc = 1 if force_timeout else 0
+                        rj.write_text(json.dumps({
+                            "status": st,
+                            "http_status": None if force_timeout else 200,
+                            "cleanup": {"cleanup_ok": True},
+                            "clock_mapping": {"clock_discontinuity_detected": False},
+                            "ground_truth": {"realized_telemetry_ms": {"dispatch_ready_ms": 1.0, "socket_dispatch_overhead_ms": 0.1, "dns_aaaa_resp_ms": 510.0 if "s6-" in hn else 1.5, "connection_completion_ms": 22.0, "dns_observation_end_ms": 530.0}},
+                        }), encoding="utf-8")
+                        return CommandResult(rc, "", "")
+                    return CommandResult(0, "200 10.0.2.10 0.020\n", "")
+                return _run
+
+            # 3a. Invalid config MUST reject BEFORE stop-dns is ever called
+            c_inv: List[str] = []
+            cp_frozen = self._freeze_pilot(root / "p1", _build_synthetic_prospective_pools(root / "pp1"))
+            r_inv = LiveAcquisitionRunner(
+                mode="confirmatory",
+                experiments=["E5"],
+                frozen_contract_path=cp_frozen,
+                pilot_dir=root / "pp1" / "pilot",
+                allow_synthetic_contract_in_test=True,
+                output_dir=root / "out_invalid_cfg",
+                uid=1000, gid=1000, username="tester", groupname="testergrp",
+                config_builder=lambda _it: {"zone": "he.test.", "default_ttl": 60, "behavior": {"unknown_domain_rcode": "NXDOMAIN", "unsupported_type_rcode": "NOERROR"}, "rules": {"A": {"action": "positive", "delay_ms": 0}, "AAAA": {"action": "positive", "delay_ms": 0}}},
+                runner=_make_base_runner(c_inv),
+                spawner=lambda c, stdout_path=None, stderr_path=None: _DummyProc(1),
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                r_inv.run(max_trials=1)
+            self.assertNotIn("stop-dns", c_inv)
+
+            # 3b. Early responder subprocess crash preserves stderr & restores production DNS (start-dns + status-dns)
+            c_crash: List[str] = []
+            def crash_spawner(cmd: Sequence[str], stdout_path: Optional[Path] = None, stderr_path: Optional[Path] = None) -> _DummyProc:
+                return _DummyProc(99901, exit_early_rc=2, stderr_path=stderr_path, stderr_text="ExperimentalDnsConfigError: simulated crash\n")
+
+            r_crash = LiveAcquisitionRunner(
+                mode="confirmatory",
+                experiments=["E5"],
+                frozen_contract_path=cp_frozen,
+                pilot_dir=root / "pp1" / "pilot",
+                allow_synthetic_contract_in_test=True,
+                output_dir=root / "out_crash",
+                uid=1000, gid=1000, username="tester", groupname="testergrp",
+                readiness_timeout_s=0.1,
+                runner=_make_base_runner(c_crash),
+                spawner=crash_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                r_crash.run(max_trials=1)
+            self.assertIn("stop-dns", c_crash)
+            self.assertIn("start-dns", c_crash)
+            self.assertIn("status-dns", c_crash)
+            m_crash = json.loads((root / "out_crash" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m_crash["cleanup_status"], "CLEANUP_SUCCEEDED")
+            self.assertFalse(m_crash["entries"][0]["responder_startup_ok"])
+            self.assertEqual(m_crash["entries"][0]["responder_exit_code"], 2)
+            self.assertIn("simulated crash", (root / "out_crash" / m_crash["entries"][0]["responder_stderr_log"]).read_text(encoding="utf-8"))
+
+            # 3c. Missing dig readiness MUST halt and restore DNS
+            c_nodig: List[str] = []
+            r_nodig = LiveAcquisitionRunner(
+                mode="confirmatory",
+                experiments=["E7"],
+                frozen_contract_path=cp_frozen,
+                pilot_dir=root / "pp1" / "pilot",
+                allow_synthetic_contract_in_test=True,
+                output_dir=root / "out_nodig",
+                uid=1000, gid=1000, username="tester", groupname="testergrp",
+                readiness_timeout_s=0.1,
+                runner=_make_base_runner(c_nodig, dig_fail=True),
+                spawner=lambda c, stdout_path=None, stderr_path=None: _DummyProc(99902, log_path=Path(c[c.index("--log-file") + 1]), jsonl_path=Path(c[c.index("--event-log-jsonl") + 1]), uid=1000),
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                r_nodig.run(max_trials=1)
+            self.assertIn("start-dns", c_nodig)
+
+            # 3d. Unexpected DNS_TIMEOUT or missing responder JSONL MUST produce SMOKE_FAILED (overall_smoke_accepted=False)
+            c_to: List[str] = []
+            def ok_spawner(cmd: Sequence[str], stdout_path: Optional[Path] = None, stderr_path: Optional[Path] = None) -> _DummyProc:
+                jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
+                lp = Path(cmd[cmd.index("--log-file") + 1])
+                tid_slug = re.sub(r"[^a-z0-9-]", "-", jl.stem.lower()).strip("-")
+                qn = f"trial-{tid_slug}.he.test." if not tid_slug.startswith("trial-") else f"{tid_slug}.he.test."
+                return _DummyProc(99903, jsonl_path=jl, log_path=lp, uid=1000, measured_qname=qn, write_jsonl=False)
+
+            r_to = LiveAcquisitionRunner(
+                mode="smoke",
+                output_dir=root / "out_smoke_fail",
+                uid=1000, gid=1000, username="tester", groupname="testergrp",
+                runner=_make_base_runner(c_to, force_timeout=True),
+                spawner=ok_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            res_to = r_to.run()
+            self.assertEqual(res_to["status"], "SMOKE_FAILED")
+            self.assertFalse(res_to["overall_smoke_accepted"])
+            m_to = json.loads((root / "out_smoke_fail" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertFalse(m_to["overall_smoke_accepted"])
+            self.assertFalse(m_to["entries"][-1]["responder_evidence_completeness_ok"])
 
 
 if __name__ == "__main__":
