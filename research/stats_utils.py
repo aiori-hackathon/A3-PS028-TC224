@@ -414,3 +414,132 @@ def format_p_value(p: float, log10_p: Optional[float] = None) -> str:
     if p < 1e-4:
         return f"{p:.3e}"
     return f"{p:.6f}"
+
+
+def ecdf_coordinates(values: Sequence[float]) -> List[Dict[str, float]]:
+    """
+    Compute right-continuous empirical cumulative distribution function (ECDF)
+    coordinates for usable finite observations: F_n(x) = count(X <= x) / n.
+
+    Preserves ties (reporting one coordinate per distinct observed x with
+    cumulative count <= x), genuine zeros, and negative values.
+    """
+    clean = [float(v) for v in values]
+    for v in clean:
+        if not math.isfinite(v):
+            raise ValueError(f"ECDF requires finite observations; got {v!r}")
+    n = len(clean)
+    if n == 0:
+        return []
+    clean.sort()
+    coords: List[Dict[str, float]] = []
+    i = 0
+    while i < n:
+        x = clean[i]
+        j = i + 1
+        while j < n and clean[j] == x:
+            j += 1
+        coords.append({
+            "x": x,
+            "count_at_x": j - i,
+            "cum_count": j,
+            "ecdf_y": j / n,
+            "n": n,
+        })
+        i = j
+    return coords
+
+
+def _binom_pmf(n: int, k: int, q: float) -> float:
+    if k < 0 or k > n:
+        return 0.0
+    if q == 0.0:
+        return 1.0 if k == 0 else 0.0
+    if q == 1.0:
+        return 1.0 if k == n else 0.0
+    log_p = _log_comb(n, k) + k * math.log(q) + (n - k) * math.log(1.0 - q)
+    return math.exp(log_p)
+
+
+def order_statistic_quantile_ci(
+    values: Sequence[float],
+    q: float,
+    confidence: float = 0.95,
+) -> Tuple[Optional[float], Optional[float], Optional[float], str]:
+    """
+    Distribution-free exact binomial order-statistic confidence interval for
+    population quantile Q_q. Never substitutes observed min/max when finite
+    coverage is mathematically unavailable.
+
+    Returns (low, high, achieved_coverage, ci_status).
+    """
+    if not (0.0 < q < 1.0):
+        raise ValueError(f"Quantile q must be in (0, 1); got {q!r}")
+    if not (0.0 < confidence < 1.0):
+        raise ValueError(f"Confidence must be in (0, 1); got {confidence!r}")
+    clean = sorted(float(v) for v in values)
+    n = len(clean)
+    if n == 0:
+        return None, None, None, "UNAVAILABLE_EMPTY"
+    if n == 1:
+        return None, None, None, "UNBOUNDED_BOTH"
+
+    alpha_half = 0.5 * (1.0 - confidence)
+    pmfs = [_binom_pmf(n, k, q) for k in range(n + 1)]
+
+    # Lower rank r (1-indexed): P(Bin(n, q) <= r - 1) <= alpha / 2
+    cum_lo = 0.0
+    lower_rank: Optional[int] = None
+    for r in range(1, n + 1):
+        cum_lo += pmfs[r - 1]
+        if cum_lo <= alpha_half + 1e-12:
+            lower_rank = r
+        else:
+            break
+
+    # Upper rank s (1-indexed): P(Bin(n, q) >= s) <= alpha / 2
+    cum_hi = 0.0
+    upper_rank: Optional[int] = None
+    for s in range(n, 0, -1):
+        cum_hi += pmfs[s]
+        if cum_hi <= alpha_half + 1e-12:
+            upper_rank = s
+        else:
+            break
+
+    if lower_rank is None and upper_rank is None:
+        return None, None, None, "UNBOUNDED_BOTH"
+    if lower_rank is None:
+        cov = sum(pmfs[:upper_rank])
+        return None, clean[upper_rank - 1], cov, "UNBOUNDED_LOWER"
+    if upper_rank is None:
+        cov = sum(pmfs[lower_rank:])
+        return clean[lower_rank - 1], None, cov, "UNBOUNDED_UPPER"
+    if lower_rank > upper_rank:
+        return None, None, None, "UNBOUNDED_BOTH"
+    cov = sum(pmfs[lower_rank:upper_rank])
+    return clean[lower_rank - 1], clean[upper_rank - 1], cov, "BOUNDED"
+
+
+def bootstrap_quantile_ci(
+    values: Sequence[float],
+    q: float,
+    n_boot: int = 2000,
+    seed: int = 20261203,
+) -> Tuple[float, float, float]:
+    """
+    Fixed-seed nonparametric percentile bootstrap 95% CI for single-sample
+    linear-interpolated quantile Q_q.
+    """
+    if not values:
+        raise ValueError("Sample must be non-empty")
+    clean = sorted(float(v) for v in values)
+    obs = quantile_linear(clean, q)
+    n = len(clean)
+    rng = random.Random(seed)
+    boots: List[float] = []
+    for _ in range(n_boot):
+        sample = sorted(clean[rng.randrange(n)] for _ in range(n))
+        boots.append(quantile_linear(sample, q))
+    boots.sort()
+    return obs, quantile_linear(boots, 0.025), quantile_linear(boots, 0.975)

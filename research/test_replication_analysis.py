@@ -715,5 +715,257 @@ class TestB2EvidenceAwareComparativeAnalysis(unittest.TestCase):
         self.assertIsNotNone(cad_s4["within_stratum_eq_weight_median_diff"])
 
 
+class TestB3DistributionalAndSensitivity(unittest.TestCase):
+    def test_ecdf_coordinates_correctness(self) -> None:
+        from research.stats_utils import ecdf_coordinates
+
+        self.assertEqual(ecdf_coordinates([]), [])
+        single = ecdf_coordinates([42.0])
+        self.assertEqual(single, [{"x": 42.0, "count_at_x": 1, "cum_count": 1, "ecdf_y": 1.0, "n": 1}])
+
+        # Unsorted, ties, genuine zero, and negative value
+        coords = ecdf_coordinates([10.0, 0.0, -5.0, 10.0, 20.0])
+        self.assertEqual([c["x"] for c in coords], [-5.0, 0.0, 10.0, 20.0])
+        self.assertEqual([c["count_at_x"] for c in coords], [1, 1, 2, 1])
+        self.assertEqual([c["cum_count"] for c in coords], [1, 2, 4, 5])
+        self.assertEqual([c["ecdf_y"] for c in coords], [0.2, 0.4, 0.8, 1.0])
+
+        with self.assertRaises(ValueError):
+            ecdf_coordinates([1.0, float("nan")])
+        with self.assertRaises(ValueError):
+            ecdf_coordinates([1.0, float("inf")])
+
+    def test_order_statistic_quantile_ci_and_bootstrap_reproducibility(self) -> None:
+        from research.stats_utils import bootstrap_quantile_ci, order_statistic_quantile_ci, quantile_linear
+
+        self.assertEqual(order_statistic_quantile_ci([], 0.5), (None, None, None, "UNAVAILABLE_EMPTY"))
+        self.assertEqual(order_statistic_quantile_ci([5.0], 0.5), (None, None, None, "UNBOUNDED_BOTH"))
+
+        # Identical observations
+        vals_same = [10.0] * 20
+        self.assertEqual(quantile_linear(vals_same, 0.95), 10.0)
+
+        # n=20, q=0.95 -> 1 - 0.95^20 = 0.6415 < 0.95 -> upper bound must be None (UNBOUNDED_UPPER), never observed_max
+        vals_20 = [float(i) for i in range(1, 21)]
+        lo95, hi95, cov95, st95 = order_statistic_quantile_ci(vals_20, 0.95, 0.95)
+        self.assertEqual(st95, "UNBOUNDED_UPPER")
+        self.assertIsNotNone(lo95)
+        self.assertIsNone(hi95)
+        self.assertLess(cov95, 1.0)
+
+        # n=20, q=0.50 -> bounded both sides
+        lo50, hi50, cov50, st50 = order_statistic_quantile_ci(vals_20, 0.50, 0.95)
+        self.assertEqual(st50, "BOUNDED")
+        self.assertIsNotNone(lo50)
+        self.assertIsNotNone(hi50)
+        self.assertGreaterEqual(cov50, 0.95)
+
+        # Fixed-seed bootstrap reproducibility
+        b1 = bootstrap_quantile_ci(vals_20, 0.50, n_boot=500, seed=20261203)
+        b2 = bootstrap_quantile_ci(vals_20, 0.50, n_boot=500, seed=20261203)
+        self.assertEqual(b1, b2)
+
+    def test_observation_window_sensitivity_no_future_leakage(self) -> None:
+        from research.analyze_replication import _compute_b3_observation_window_sensitivity
+
+        hist = {
+            "valid_attempts": [
+                {"trial_id": "t_h1", "scenario_id": "S4", "browser": "firefox"},
+            ]
+        }
+        part = {
+            "valid_attempts": [
+                {"trial_id": "t_p1", "scenario_id": "S4", "browser": "firefox"},
+            ]
+        }
+        n12c_data = {
+            "windows_by_tid": {
+                "historical": {"t_h1": {"capture_window": {"pcap_span_ms": 500.0}}},
+                "partner": {"t_p1": {"capture_window": {"pcap_span_ms": 500.0}}},
+            },
+            "streams_by_tid": {
+                "historical": {
+                    "t_h1": [
+                        # Stream 1: initial SYN at 100ms (followup=400ms), SYN/ACK at 250ms (+150ms), final ACK at 450ms (+350ms).
+                        # At H=200ms: SYN/ACK observed, handshake NOT verified (must not leak +350ms final ACK!).
+                        # At H=400ms: handshake verified.
+                        {
+                            "initial_syn_observed": True,
+                            "initial_syn": {"capture_offset_ms": 100.0},
+                            "matching_synack": {"capture_offset_ms": 250.0},
+                            "matching_final_ack": {"capture_offset_ms": 450.0},
+                            "handshake": "VERIFIED",
+                            "termination_packets": [],
+                        },
+                        # Stream 2: initial SYN at 420ms (followup=80ms < 200ms -> excluded at H>=200ms), directional RST at 460ms (+40ms)
+                        {
+                            "initial_syn_observed": True,
+                            "initial_syn": {"capture_offset_ms": 420.0},
+                            "matching_synack": None,
+                            "matching_final_ack": None,
+                            "handshake": "UNVERIFIED",
+                            "termination_packets": [{"kind": "RST", "capture_offset_ms": 460.0}],
+                        },
+                        # Stream 3: missing initial SYN -> excluded from applicable streams
+                        {
+                            "initial_syn_observed": False,
+                            "initial_syn": None,
+                            "matching_synack": None,
+                            "matching_final_ack": None,
+                            "handshake": "UNVERIFIED",
+                            "termination_packets": [],
+                        },
+                    ]
+                },
+                "partner": {
+                    "t_p1": [
+                        # Directional FIN at +120ms without verified handshake
+                        {
+                            "initial_syn_observed": True,
+                            "initial_syn": {"capture_offset_ms": 50.0},
+                            "matching_synack": {"capture_offset_ms": 120.0},
+                            "matching_final_ack": None,
+                            "handshake": "UNVERIFIED",
+                            "termination_packets": [{"kind": "FIN", "capture_offset_ms": 170.0}],
+                        }
+                    ]
+                },
+            },
+        }
+        rows = _compute_b3_observation_window_sensitivity(n12c_data, hist, part)
+        h_200 = next(r for r in rows if r["campaign"] == "historical" and r["scenario_id"] == "S4" and r["browser"] == "firefox" and r["horizon_ms"] == 200)
+        self.assertEqual(h_200["planned_streams"], 3)
+        self.assertEqual(h_200["applicable_streams"], 2)
+        self.assertEqual(h_200["streams_missing_initial_syn"], 1)
+        self.assertEqual(h_200["eligible_horizon_streams"], 1)
+        self.assertEqual(h_200["excluded_short_window_streams"], 1)
+        self.assertEqual(h_200["synack_observed_within_horizon"], 1)
+        # Future-leakage guard: final ACK at +350ms MUST NOT be counted at H=200ms
+        self.assertEqual(h_200["verified_handshake_within_horizon"], 0)
+        self.assertEqual(h_200["unresolved_within_horizon"], 1)
+        self.assertFalse(h_200["recorder_cutoff_known"])
+
+        h_400 = next(r for r in rows if r["campaign"] == "historical" and r["scenario_id"] == "S4" and r["browser"] == "firefox" and r["horizon_ms"] == 400)
+        self.assertEqual(h_400["verified_handshake_within_horizon"], 1)
+
+        p_200 = next(r for r in rows if r["campaign"] == "partner" and r["scenario_id"] == "S4" and r["browser"] == "firefox" and r["horizon_ms"] == 200)
+        self.assertEqual(p_200["directional_fin_without_hs_within_horizon"], 1)
+        self.assertEqual(p_200["verified_handshake_within_horizon"], 0)
+        # Task D: no_verified_hs_within_horizon (1) is distinct from unresolved_within_horizon (0) when directional FIN is present
+        self.assertEqual(p_200["no_verified_hs_within_horizon"], 1)
+        self.assertEqual(p_200["unresolved_within_horizon"], 0)
+        self.assertEqual(p_200["followup_metric_semantics"], "OBSERVED_PACKET_SPAN_FOLLOWUP_PROXY")
+        self.assertEqual(p_200["selection_effect_scope"], "RETROSPECTIVE_CONDITIONED_ON_FULL_CAPTURE_PACKET_SPAN")
+
+    def test_pooled_interval_suppression_cad_applicability_and_s5_bounds(self) -> None:
+        from research.analyze_replication import (
+            BROWSERS_ORDER,
+            SCENARIOS_ORDER,
+            _compute_b3_cad_applicability,
+            _compute_b3_ecdf_and_distributions,
+            _compute_b3_missingness_sensitivity,
+        )
+
+        def _make_camp() -> dict:
+            valid = []
+            tmetrics = {}
+            cad_elig = {}
+            for sc in SCENARIOS_ORDER:
+                for br in BROWSERS_ORDER:
+                    for rep in range(1, 21):
+                        tid = f"{sc}-{br}-{rep}"
+                        valid.append({"trial_id": tid, "scenario_id": sc, "browser": br, "repetition": str(rep)})
+                        if sc in ("S0", "S3", "S6"):
+                            cad_v = None
+                            cad_elig[tid] = "STRUCTURALLY_INAPPLICABLE"
+                        elif sc == "S5" and rep > 5:
+                            cad_v = None
+                            cad_elig[tid] = "STRUCTURALLY_INAPPLICABLE"
+                        else:
+                            cad_v = 300.0 + rep
+                            cad_elig[tid] = "ELIGIBLE"
+                        tmetrics[tid] = {
+                            "t_connect_ms": 20.0 + (100.0 if sc == "S4" else 0.0) + 0.1 * rep,
+                            "t_setup_total_ms": 25.0 + 0.1 * rep,
+                            "syn_to_synack_ms": 19.0 + 0.1 * rep,
+                            "cad_ms": cad_v,
+                            "dns_a_latency_ms": 1.0,
+                            "dns_aaaa_latency_ms": 2.0,
+                            "dns_resolution_window_ms": 2.0,
+                            "dns_query_to_first_payload_ms": 25.0,
+                            "dns_resp_to_first_payload_ms": 23.0,
+                            "browser_harness_duration_ms": 1000.0 + rep,
+                        }
+            return {"valid_attempts": valid, "trial_metrics": tmetrics, "cad_eligibility": cad_elig}
+
+        hist, part = _make_camp(), _make_camp()
+        _, dist_rows, tail_rows = _compute_b3_ecdf_and_distributions(hist, part, None, n_boot=50, seed=20261203)
+
+        # Task A: pooled OVERALL t_connect_ms must suppress exact binomial order-statistic CI
+        ov_p50 = next(
+            r for r in tail_rows
+            if r["comparison_type"] == "SINGLE_CAMPAIGN" and r["campaign"] == "historical"
+            and r["metric_id"] == "t_connect_ms" and r["group_type"] == "OVERALL" and r["quantile_name"] == "p50"
+        )
+        self.assertEqual(ov_p50["order_stat_ci_status"], "SUPPRESSED_HETEROGENEOUS_STRATA")
+        self.assertEqual(ov_p50["order_stat_interval_type"], "SUPPRESSED_HETEROGENEOUS_STRATA")
+        self.assertIsNone(ov_p50["order_stat_ci_low"])
+        self.assertIsNone(ov_p50["order_stat_ci_high"])
+        self.assertIsNotNone(ov_p50["point_estimate"])
+
+        # Task A: CELL p95 (n=20) retains one-sided lower bound and null upper limit
+        c_p95 = next(
+            r for r in tail_rows
+            if r["comparison_type"] == "SINGLE_CAMPAIGN" and r["campaign"] == "historical"
+            and r["metric_id"] == "t_connect_ms" and r["group_type"] == "CELL"
+            and r["scenario_id"] == "S4" and r["browser"] == "firefox" and r["quantile_name"] == "p95"
+        )
+        self.assertEqual(c_p95["order_stat_ci_status"], "UNBOUNDED_UPPER")
+        self.assertEqual(c_p95["order_stat_interval_type"], "ONE_SIDED_LOWER_ONLY")
+        self.assertIsNotNone(c_p95["order_stat_ci_low"])
+        self.assertIsNone(c_p95["order_stat_ci_high"])
+
+        # Task B: CAD applicability distinguishes S0 inapplicable stratum vs S5 partial trials in eligible stratum
+        cad_app = _compute_b3_cad_applicability(hist, part)
+        s0_c = next(r for r in cad_app if r["campaign"] == "historical" and r["group_type"] == "CELL" and r["scenario_id"] == "S0" and r["browser"] == "firefox")
+        self.assertEqual(s0_c["stratum_eligibility_status"], "STRATUM_STRUCTURALLY_INAPPLICABLE")
+        self.assertEqual(s0_c["contractually_eligible_strata"], 0)
+        s5_c = next(r for r in cad_app if r["campaign"] == "historical" and r["group_type"] == "CELL" and r["scenario_id"] == "S5" and r["browser"] == "firefox")
+        self.assertEqual(s5_c["stratum_eligibility_status"], "COMPLETE_ELIGIBLE_STRATA")
+        self.assertEqual(s5_c["structurally_inapplicable_trials"], 15)
+        self.assertEqual(s5_c["usable_cad_measurements"], 5)
+        ov_cad = next(r for r in cad_app if r["campaign"] == "historical" and r["group_type"] == "OVERALL")
+        self.assertEqual(ov_cad["all_planned_strata"], 14)
+        self.assertEqual(ov_cad["contractually_eligible_strata"], 8)
+        self.assertEqual(ov_cad["observed_applicable_strata"], 8)
+        self.assertEqual(ov_cad["missing_required_strata"], 0)
+
+        # Task C: Complete S5 stream evidence records with UNRESOLVED_AT_OBSERVATION_BOUNDARY and directional RST/FIN
+        s5_tid = next(r["trial_id"] for r in hist["valid_attempts"] if r["scenario_id"] == "S5")
+        n12c_data = {
+            "streams_by_tid": {
+                "historical": {
+                    s5_tid: [
+                        {"availability": "PACKET_WINDOW_OBSERVED", "handshake": "VERIFIED", "pre_establishment_followup": "HANDSHAKE_OBSERVED", "termination_packets": []},
+                        {"availability": "PACKET_WINDOW_OBSERVED", "handshake": "VERIFIED", "pre_establishment_followup": "HANDSHAKE_OBSERVED", "termination_packets": []},
+                        {"availability": "PACKET_WINDOW_OBSERVED", "handshake": "NOT_OBSERVED", "pre_establishment_followup": "DIRECTIONAL_RST_OR_FIN_OBSERVED", "termination_packets": [{"kind": "RST"}]},
+                        {"availability": "PACKET_WINDOW_OBSERVED", "handshake": "NOT_OBSERVED", "pre_establishment_followup": "UNRESOLVED_AT_OBSERVATION_BOUNDARY", "termination_packets": []},
+                    ]
+                },
+                "partner": {},
+            }
+        }
+        miss_rows = _compute_b3_missingness_sensitivity(hist, part, None, n12c_data, dist_rows)
+        obs_r = next(r for r in miss_rows if r["campaign"] == "historical" and r["analysis_target"] == "s5_stream_observed_verified_handshake_pct")
+        self.assertEqual(obs_r["complete_case_p50"], 50.0)
+        self.assertIsNone(obs_r["worst_case_low"])
+        self.assertIsNone(obs_r["worst_case_high"])
+        bnd_r = next(r for r in miss_rows if r["campaign"] == "historical" and r["analysis_target"] == "s5_stream_underlying_handshake_outcome_bounds_pct")
+        # 2 verified positive, 0 confirmed negative (1 directional RST + 1 unresolved = 2 unknown) -> [50.0%, 100.0%]
+        self.assertEqual(bnd_r["worst_case_low"], 50.0)
+        self.assertEqual(bnd_r["worst_case_high"], 100.0)
+        self.assertEqual(bnd_r["sensitivity_status"], "PARTIAL_IDENTIFICATION_UNDERLYING_OUTCOME")
+
+
 if __name__ == "__main__":
     unittest.main()
