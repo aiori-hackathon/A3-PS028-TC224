@@ -9,10 +9,11 @@ import json
 import os
 import shutil
 import subprocess
+import statistics
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from research.racog.compute_racog import compute_companion_metrics, evaluate_trial_racog
+from research.racog.compute_racog import compute_companion_metrics, compute_trial_origin_s, evaluate_trial_racog
 from research.racog.dns_extractor import TSHARK_DNS_FIELDS, extract_dns_readiness_from_rows
 from research.racog.event_reconciliation import load_attempts_ledger, reconcile_trial_with_ledger
 from research.racog.reference_policy import (
@@ -30,8 +31,14 @@ from research.racog.schema import (
     TcpEvidenceSummary,
 )
 from research.racog.sensitivity_analysis import run_sensitivity_on_trials
-from research.racog.statistics import apply_per_metric_bh_fdr, compare_two_groups_jointly, summarize_stratum_racog
+from research.racog.statistics import (
+    POPULATION_RULES,
+    apply_per_metric_bh_fdr,
+    compare_two_groups_jointly,
+    summarize_stratum_racog,
+)
 from research.racog.tcp_extractor import TSHARK_TCP_FIELDS, extract_tcp_evidence_from_rows
+from research.stats_utils import quantile_linear
 
 COMBINED_TSHARK_FIELDS = list(dict.fromkeys(TSHARK_DNS_FIELDS + TSHARK_TCP_FIELDS))
 
@@ -256,8 +263,12 @@ def run_retrospective_pipeline(
                 "delta_f_eligibility": res.delta_f_eligibility.value,
                 "delta_s_eligibility": res.delta_s_eligibility.value,
                 "delta_t_eligibility": res.delta_t_eligibility.value,
+                "decomposition_arithmetic_eligible": res.decomposition_arithmetic_eligible,
+                "supported_component_interpretation_eligible": res.supported_component_interpretation_eligible,
+                "supported_component_interpretation_note": res.supported_component_interpretation_note,
                 "fallback_interpretation_eligible": res.fallback_interpretation_eligible,
                 "fallback_interpretation_note": res.fallback_interpretation_note,
+                "oracle_service_gating_mode": res.oracle_service_gating_mode,
                 "gp_ms": _fmt(res.gp_ms),
                 "go_ms": _fmt(res.go_ms),
                 "k_pi_ms": _fmt(res.k_pi_ms),
@@ -285,6 +296,9 @@ def run_retrospective_pipeline(
                 "matched_a_rtt_ms": _fmt(comp["matched_a_rtt_ms"]),
                 "matched_aaaa_rtt_ms": _fmt(comp["matched_aaaa_rtt_ms"]),
                 "matched_https_rtt_ms": _fmt(comp["matched_https_rtt_ms"]),
+                "https_query_initiation_delay_ms": _fmt(comp["https_query_initiation_delay_ms"]),
+                "https_answer_availability_interval_ms": _fmt(comp["https_answer_availability_interval_ms"]),
+                "https_query_after_a0_ms": _fmt(comp["https_query_after_a0_ms"]),
                 "address_arrival_diff_a6_minus_a4_ms": _fmt(comp["address_arrival_diff_a6_minus_a4_ms"]),
                 "t_connect_ms": _fmt(comp["t_connect_ms"]),
                 "t_setup_total_ms": _fmt(comp["t_setup_total_ms"]),
@@ -378,11 +392,10 @@ def run_retrospective_pipeline(
     with open(output_dir / "racog_reference_event_traces.jsonl", "w", encoding="utf-8") as f:
         for r in records:
             res = r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id]
-            # Re-simulate briefly to capture full event trace if eligible
+            # Re-simulate briefly to capture full event trace using unified origin
             from research.racog.reference_simulator import simulate_reference_policy
 
-            origin_cands = [t for t in (r["dns_summary"].q_earliest_s, r["dns_summary"].a0_s, r["tcp_summary"].s0_s) if t is not None]
-            origin_s = min(origin_cands) if origin_cands else 0.0
+            origin_s = compute_trial_origin_s(r["dns_summary"], r["tcp_summary"])
             sim = simulate_reference_policy(
                 dns_summary=r["dns_summary"],
                 policy=POLICY_FT_SERVICE_AWARE,
@@ -407,6 +420,57 @@ def run_retrospective_pipeline(
                 + "\n"
             )
 
+    # Trial-level complete eligibility inventory (all 562 attempts)
+    elig_inv_rows: List[Dict[str, Any]] = []
+    for r in records:
+        ft = r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id]
+        fr10 = r["policy_results"][POLICY_FR_D10_SERVICE_AWARE.policy_id]
+        a4a6 = r["policy_results"][POLICY_FT_A_AAAA_ONLY.policy_id]
+        comp = r["companion"]
+        dns_s = r["dns_summary"]
+        tcp_s = r["tcp_summary"]
+        elig_inv_rows.append(
+            {
+                "campaign_id": r["campaign_id"],
+                "trial_id": r["trial_id"],
+                "attempt_id": r["attempt_id"],
+                "scenario_id": r["scenario_id"],
+                "browser": r["browser"],
+                "validity_category": r["validity_category"],
+                "ft_racog_p_eligibility": ft.racog_p_eligibility.value,
+                "ft_racog_o_eligibility": ft.racog_o_eligibility.value,
+                "ft_decomposition_arithmetic_eligible": ft.decomposition_arithmetic_eligible,
+                "ft_supported_component_interpretation_eligible": ft.supported_component_interpretation_eligible,
+                "ft_fallback_interpretation_eligible": ft.fallback_interpretation_eligible,
+                "ft_delta_i_eligibility": ft.delta_i_eligibility.value,
+                "ft_delta_f_eligibility": ft.delta_f_eligibility.value,
+                "ft_delta_s_eligibility": ft.delta_s_eligibility.value,
+                "ft_delta_t_eligibility": ft.delta_t_eligibility.value,
+                "fr_d10_racog_p_eligibility": fr10.racog_p_eligibility.value,
+                "ft_a4a6_racog_p_eligibility": a4a6.racog_p_eligibility.value,
+                "oracle_service_gating_mode": ft.oracle_service_gating_mode,
+                "race_membership_uncertain": tcp_s.race_membership_uncertain,
+                "race_uncertainty_reason": tcp_s.race_uncertainty_reason or "",
+                "supported_component_interpretation_note": ft.supported_component_interpretation_note,
+                "fallback_interpretation_note": ft.fallback_interpretation_note,
+                "dns_service_state": dns_s.service_state.value,
+                "https_query_initiation_delay_ms": _fmt(comp["https_query_initiation_delay_ms"]),
+                "matched_https_rtt_ms": _fmt(comp["matched_https_rtt_ms"]),
+                "https_answer_availability_interval_ms": _fmt(comp["https_answer_availability_interval_ms"]),
+                "https_query_after_a0_ms": _fmt(comp["https_query_after_a0_ms"]),
+                "gp_ms": _fmt(ft.gp_ms),
+                "delta_i_ms": _fmt(ft.delta_i_ms),
+                "delta_f_ms": _fmt(ft.delta_f_ms),
+                "delta_s_ms": _fmt(ft.delta_s_ms),
+                "delta_t_ms": _fmt(ft.delta_t_ms),
+                "decomposition_residual_ms": _fmt(ft.decomposition_residual_ms, 9),
+                "go_ms": _fmt(ft.go_ms),
+                "k_pi_ms": _fmt(ft.k_pi_ms),
+                "dual_ref_residual_ms": _fmt(ft.dual_ref_residual_ms, 9),
+            }
+        )
+    _write_csv(output_dir / "racog_trial_eligibility_inventory.csv", elig_inv_rows)
+
     # Reconciliation summary + Campaign/Browser statistics (VALID_LIVE only, campaigns analyzed independently!)
     headline_valid = [
         {
@@ -416,6 +480,13 @@ def run_retrospective_pipeline(
             "trial_id": r["trial_id"],
             "racog_p_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].racog_p_eligibility.value,
             "racog_o_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].racog_o_eligibility.value,
+            "delta_i_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].delta_i_eligibility.value,
+            "delta_f_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].delta_f_eligibility.value,
+            "delta_s_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].delta_s_eligibility.value,
+            "delta_t_eligibility": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].delta_t_eligibility.value,
+            "decomposition_arithmetic_eligible": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].decomposition_arithmetic_eligible,
+            "supported_component_interpretation_eligible": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].supported_component_interpretation_eligible,
+            "fallback_interpretation_eligible": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].fallback_interpretation_eligible,
             "gp_ms": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].gp_ms,
             "go_ms": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].go_ms,
             "k_pi_ms": r["policy_results"][POLICY_FT_SERVICE_AWARE.policy_id].k_pi_ms,
@@ -428,6 +499,11 @@ def run_retrospective_pipeline(
             "cad_ms": r["companion"]["cad_ms"],
             "dns_service_state": r["dns_summary"].service_state.value,
             "race_membership_uncertain": r["tcp_summary"].race_membership_uncertain,
+            "race_uncertainty_reason": r["tcp_summary"].race_uncertainty_reason or "",
+            "https_query_initiation_delay_ms": r["companion"]["https_query_initiation_delay_ms"],
+            "matched_https_rtt_ms": r["companion"]["matched_https_rtt_ms"],
+            "https_answer_availability_interval_ms": r["companion"]["https_answer_availability_interval_ms"],
+            "https_query_after_a0_ms": r["companion"]["https_query_after_a0_ms"],
         }
         for r in valid_records
     ]
@@ -478,6 +554,53 @@ def run_retrospective_pipeline(
 
     _write_csv(output_dir / "racog_campaign_statistics.csv", camp_stats_rows)
 
+    # Separate outputs for all 4 declared analytical populations (BH FDR computed independently per population!)
+    pop_stats_rows: List[Dict[str, Any]] = []
+    for pop_scope in (
+        "ALL_ELIGIBLE_TOTAL",
+        "COMPLETE_DECOMPOSITION",
+        "STRICT_SUPPORTED_CHRONOLOGY",
+        "FALLBACK_INTERPRETATION_ELIGIBLE",
+    ):
+        for cid in campaign_ids:
+            c_rows = [r for r in headline_valid if r["campaign_id"] == cid]
+            for sc in scenarios_order:
+                for br in browsers_order:
+                    cell = [r for r in c_rows if r["scenario_id"] == sc and r["browser"] == br]
+                    st = summarize_stratum_racog(cell, n_iters=bootstrap_iters, seed=seed, population_scope=pop_scope)
+                    st.update({"group_type": "CELL", "campaign_id": cid, "scenario_id": sc, "browser": br})
+                    pop_stats_rows.append(st)
+                sc_rows = [r for r in c_rows if r["scenario_id"] == sc]
+                st_sc = summarize_stratum_racog(sc_rows, n_iters=bootstrap_iters, seed=seed, population_scope=pop_scope)
+                st_sc.update({"group_type": "SCENARIO", "campaign_id": cid, "scenario_id": sc, "browser": "ALL"})
+                pop_stats_rows.append(st_sc)
+            st_all = summarize_stratum_racog(c_rows, n_iters=bootstrap_iters, seed=seed, population_scope=pop_scope)
+            st_all.update({"group_type": "CAMPAIGN_ELIGIBLE_OVERALL", "campaign_id": cid, "scenario_id": "ALL", "browser": "ALL"})
+            pop_stats_rows.append(st_all)
+
+        pop_contrasts: List[Dict[str, Any]] = []
+        for sc in scenarios_order:
+            for br in browsers_order:
+                ha = [r for r in headline_valid if r["campaign_id"] == hist_cid and r["scenario_id"] == sc and r["browser"] == br]
+                pb = [r for r in headline_valid if r["campaign_id"] == part_cid and r["scenario_id"] == sc and r["browser"] == br]
+                comp = compare_two_groups_jointly(ha, pb, n_iters=bootstrap_iters, seed=seed, population_scope=pop_scope)
+                for mk, mv in comp.items():
+                    pop_contrasts.append(
+                        {
+                            "population_scope": pop_scope,
+                            "eligibility_rule": POPULATION_RULES[pop_scope],
+                            "group_type": "CAMPAIGN_CONTRAST",
+                            "campaign_id": f"{part_cid} - {hist_cid}",
+                            "scenario_id": sc,
+                            "browser": br,
+                            "metric": mk,
+                            **mv,
+                        }
+                    )
+        apply_per_metric_bh_fdr(pop_contrasts, family_key="metric", population_key="population_scope", family_prefix="CAMPAIGN_REPEATABILITY:")
+        pop_stats_rows.extend(pop_contrasts)
+    _write_csv(output_dir / "racog_population_statistics.csv", pop_stats_rows)
+
     # Browser comparison within each campaign independently (Firefox - Chrome)
     browser_comp_rows: List[Dict[str, Any]] = []
     for cid in campaign_ids:
@@ -490,6 +613,7 @@ def run_retrospective_pipeline(
             for mk, mv in comp.items():
                 per_camp_rows.append(
                     {
+                        "population_scope": "ALL_ELIGIBLE_TOTAL",
                         "campaign_id": cid,
                         "scenario_id": sc,
                         "contrast": "firefox - google-chrome",
@@ -497,9 +621,38 @@ def run_retrospective_pipeline(
                         **mv,
                     }
                 )
-        apply_per_metric_bh_fdr(per_camp_rows, family_key="metric")
+        apply_per_metric_bh_fdr(per_camp_rows, family_key="metric", population_key="population_scope", family_prefix=f"BROWSER_CONTRAST_{cid}:")
         browser_comp_rows.extend(per_camp_rows)
     _write_csv(output_dir / "racog_browser_comparison.csv", browser_comp_rows)
+
+    # HTTPS initiation delay vs transaction RTT summary CSV
+    https_timing_rows: List[Dict[str, Any]] = []
+    for cid in ["ALL"] + campaign_ids:
+        sub_c = headline_valid if cid == "ALL" else [r for r in headline_valid if r["campaign_id"] == cid]
+        for br in browsers_order:
+            sub_b = [r for r in sub_c if r["browser"] == br]
+            row_h: Dict[str, Any] = {"campaign_id": cid, "browser": br, "n_trials": len(sub_b)}
+            for mk in (
+                "https_query_initiation_delay_ms",
+                "matched_https_rtt_ms",
+                "https_answer_availability_interval_ms",
+                "https_query_after_a0_ms",
+            ):
+                vals = sorted(float(r[mk]) for r in sub_b if r.get(mk) is not None)
+                if vals:
+                    row_h[f"{mk}_n"] = len(vals)
+                    row_h[f"{mk}_median"] = round(quantile_linear(vals, 0.50), 4)
+                    row_h[f"{mk}_iqr"] = round(quantile_linear(vals, 0.75) - quantile_linear(vals, 0.25), 4)
+                    row_h[f"{mk}_min"] = round(vals[0], 4)
+                    row_h[f"{mk}_max"] = round(vals[-1], 4)
+                else:
+                    row_h[f"{mk}_n"] = 0
+                    row_h[f"{mk}_median"] = ""
+                    row_h[f"{mk}_iqr"] = ""
+                    row_h[f"{mk}_min"] = ""
+                    row_h[f"{mk}_max"] = ""
+            https_timing_rows.append(row_h)
+    _write_csv(output_dir / "racog_https_timing_summary.csv", https_timing_rows)
 
     # Sensitivity analysis across prespecified grid
     sens_rows = run_sensitivity_on_trials(valid_records)
@@ -545,6 +698,34 @@ def run_retrospective_pipeline(
             svc_counts[sv] = svc_counts.get(sv, 0) + 1
         elig_summary["https_svcb_coverage"][cid] = svc_counts
 
+    elig_summary["ft_independent_eligibility_indicators"] = {
+        "valid_original_trials": len(headline_valid),
+        "total_racog_p_eligible": sum(1 for r in headline_valid if r["racog_p_eligibility"] == "ELIGIBLE"),
+        "total_racog_o_eligible": sum(1 for r in headline_valid if r["racog_o_eligibility"] == "ELIGIBLE"),
+        "decomposition_arithmetic_eligible": sum(1 for r in headline_valid if r["decomposition_arithmetic_eligible"]),
+        "supported_component_interpretation_eligible": sum(
+            1 for r in headline_valid if r["supported_component_interpretation_eligible"]
+        ),
+        "ft_eligible_race_membership_uncertain": sum(
+            1 for r in headline_valid if r["racog_p_eligibility"] == "ELIGIBLE" and r["race_membership_uncertain"]
+        ),
+        "fallback_interpretation_eligible": sum(
+            1 for r in headline_valid if r["fallback_interpretation_eligible"]
+        ),
+        "s4_firefox_total": sum(1 for r in headline_valid if r["scenario_id"] == "S4" and r["browser"] == "firefox"),
+        "s4_firefox_race_uncertain": sum(
+            1
+            for r in headline_valid
+            if r["scenario_id"] == "S4" and r["browser"] == "firefox" and r["race_membership_uncertain"]
+        ),
+        "s4_firefox_fallback_ineligible": sum(
+            1
+            for r in headline_valid
+            if r["scenario_id"] == "S4" and r["browser"] == "firefox" and not r["fallback_interpretation_eligible"]
+        ),
+        "oracle_service_gating_mode": "OMITTED_UNCONSTRAINED_ORACLE",
+    }
+
     for r in records:
         rec = r["reconcile"]
         if rec.discrepancy_notes:
@@ -568,7 +749,9 @@ def run_retrospective_pipeline(
         "headline_valid": headline_valid,
         "elig_summary": elig_summary,
         "camp_stats_rows": camp_stats_rows,
+        "pop_stats_rows": pop_stats_rows,
         "browser_comp_rows": browser_comp_rows,
+        "https_timing_rows": https_timing_rows,
         "sens_rows": sens_rows,
     }
 

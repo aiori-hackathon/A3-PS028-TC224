@@ -113,8 +113,34 @@ async def run_rvc_trial(
     """Executes one genuine dual-stack TCP racing attempt with monotonic telemetry."""
     loop = asyncio.get_running_loop()
     t0_ns = time.monotonic_ns()
+    t0_realtime_ns = time.time_ns()
     rng = random.Random(seed)
     events: List[Dict[str, Any]] = []
+    realized: Dict[str, Any] = {
+        "dns_first_query_ms": None,
+        "dns_a_resp_ms": None,
+        "dns_aaaa_resp_ms": None,
+        "dns_https_resp_ms": None,
+        "dns_a0_ms": None,
+        "rd_timer_armed_ms": None,
+        "rd_intended_deadline_ms": None,
+        "rd_wakeup_ms": None,
+        "rd_early_met_ms": None,
+        "dispatch_armed_ms": None,
+        "dispatch_intended_deadline_ms": None,
+        "dispatch_wakeup_ms": None,
+        "race_start_ms": None,
+        "cad_timer_armed_ms": None,
+        "cad_intended_deadline_ms": None,
+        "cad_wakeup_ms": None,
+        "fr_accelerated_launch_ms": None,
+        "socket_connect_start_ms": {},
+        "socket_connect_success_ms": {},
+        "first_socket_family": None,
+        "winning_socket_start_ms": None,
+        "winning_socket_connect_done_ms": None,
+        "http_done_ms": None,
+    }
 
     def log_ev(kind: str, **kwargs: Any) -> float:
         rel_ms = (time.monotonic_ns() - t0_ns) / 1e6
@@ -144,20 +170,27 @@ async def run_rvc_trial(
         if not label:
             return
         addrs = parsed["addresses"]
-        log_ev("DNS_RESPONSE", qtype=label, rcode=parsed["rcode"], answers=addrs)
+        t_ev = log_ev("DNS_RESPONSE", qtype=label, rcode=parsed["rcode"], answers=addrs)
         if label == "A":
             dns_state["A_done"] = True
+            realized["dns_a_resp_ms"] = round(t_ev, 4)
             if parsed["rcode"] == 0 and addrs:
                 dns_state["A"] = addrs[0]
+                if realized["dns_a0_ms"] is None:
+                    realized["dns_a0_ms"] = round(t_ev, 4)
                 first_pos_event.set()
         elif label == "AAAA":
             dns_state["AAAA_done"] = True
+            realized["dns_aaaa_resp_ms"] = round(t_ev, 4)
             if parsed["rcode"] == 0 and addrs:
                 dns_state["AAAA"] = addrs[0]
+                if realized["dns_a0_ms"] is None:
+                    realized["dns_a0_ms"] = round(t_ev, 4)
                 first_pos_event.set()
         elif label == "HTTPS":
             dns_state["HTTPS_done"] = True
             dns_state["HTTPS"] = parsed["rcode"]
+            realized["dns_https_resp_ms"] = round(t_ev, 4)
 
         if variant.wait_all_dns:
             if dns_state["A_done"] and dns_state["AAAA_done"] and dns_state["HTTPS_done"]:
@@ -182,7 +215,9 @@ async def run_rvc_trial(
             used_ids.add(tid)
             tx_map[tid] = qlabel
             pkt = build_dns_query(hostname, qcode, tid)
-            log_ev("DNS_QUERY_SENT", qtype=qlabel, tx_id=tid)
+            t_q = log_ev("DNS_QUERY_SENT", qtype=qlabel, tx_id=tid)
+            if realized["dns_first_query_ms"] is None:
+                realized["dns_first_query_ms"] = round(t_q, 4)
             transport.sendto(pkt)
 
         # Wait for first positive address within timeout
@@ -193,18 +228,26 @@ async def run_rvc_trial(
                 await asyncio.wait_for(dns_settled_event.wait(), timeout=timeout_s)
         else:
             if not dns_settled_event.is_set() and variant.rd_ms > 0.0:
-                deadline_rd = log_ev("RD_TIMER_ARMED", rd_ms=variant.rd_ms) + variant.rd_ms
+                t_arm = log_ev("RD_TIMER_ARMED", rd_ms=variant.rd_ms)
+                deadline_rd = t_arm + variant.rd_ms
+                realized["rd_timer_armed_ms"] = round(t_arm, 4)
+                realized["rd_intended_deadline_ms"] = round(deadline_rd, 4)
                 try:
                     await asyncio.wait_for(dns_settled_event.wait(), timeout=variant.rd_ms / 1000.0)
-                    log_ev("DNS_READINESS_EARLY_MET")
+                    t_early = log_ev("DNS_READINESS_EARLY_MET")
+                    realized["rd_early_met_ms"] = round(t_early, 4)
                 except asyncio.TimeoutError:
                     actual_ms = log_ev("RD_TIMER_EXPIRED", intended_ms=round(deadline_rd, 4))
-                    _ = actual_ms
+                    realized["rd_wakeup_ms"] = round(actual_ms, 4)
 
         if variant.dispatch_delay_ms > 0.0:
-            intended = log_ev("DISPATCH_DELAY_ARMED", delay_ms=variant.dispatch_delay_ms) + variant.dispatch_delay_ms
+            t_disp = log_ev("DISPATCH_DELAY_ARMED", delay_ms=variant.dispatch_delay_ms)
+            intended = t_disp + variant.dispatch_delay_ms
+            realized["dispatch_armed_ms"] = round(t_disp, 4)
+            realized["dispatch_intended_deadline_ms"] = round(intended, 4)
             await asyncio.sleep(variant.dispatch_delay_ms / 1000.0)
-            log_ev("DISPATCH_DELAY_WAKEUP", intended_ms=round(intended, 4))
+            t_disp_w = log_ev("DISPATCH_DELAY_WAKEUP", intended_ms=round(intended, 4))
+            realized["dispatch_wakeup_ms"] = round(t_disp_w, 4)
 
         # Race connections
         winner: Dict[str, Any] = {}
@@ -220,15 +263,20 @@ async def run_rvc_trial(
             sock.setblocking(False)
             active_sockets.append(sock)
             t_launch = log_ev("SOCKET_CONNECT_START", family=family_name, ip=ip_addr, port=http_port)
+            realized["socket_connect_start_ms"][family_name] = round(t_launch, 4)
             try:
                 addr = (ip_addr, http_port, 0, 0) if af == socket.AF_INET6 else (ip_addr, http_port)
                 await loop.sock_connect(sock, addr)
-                log_ev("SOCKET_CONNECT_SUCCESS", family=family_name, ip=ip_addr)
+                t_conn_ok = log_ev("SOCKET_CONNECT_SUCCESS", family=family_name, ip=ip_addr)
+                realized["socket_connect_success_ms"][family_name] = round(t_conn_ok, 4)
                 if not winner_event.is_set():
                     winner["family"] = family_name
                     winner["ip"] = ip_addr
                     winner["sock"] = sock
                     winner["launch_ms"] = t_launch
+                    winner["done_ms"] = t_conn_ok
+                    realized["winning_socket_start_ms"] = round(t_launch, 4)
+                    realized["winning_socket_connect_done_ms"] = round(t_conn_ok, 4)
                     winner_event.set()
                 else:
                     sock.close()
@@ -246,12 +294,16 @@ async def run_rvc_trial(
         second_fam = "IPv4" if first_fam == "IPv6" else "IPv6"
         first_ip = dns_state["AAAA"] if first_fam == "IPv6" else dns_state["A"]
         t_first_start = log_ev("RACE_START", first_family=first_fam)
+        realized["race_start_ms"] = round(t_first_start, 4)
+        realized["first_socket_family"] = first_fam
         t1 = asyncio.create_task(try_connect(first_fam, first_ip))
         active_tasks.append(t1)
 
         # Wait up to CAD (or accelerated FR deadline) before starting second family
         cad_deadline_ms = t_first_start + variant.cad_ms
-        log_ev("CAD_TIMER_ARMED", cad_ms=variant.cad_ms, intended_ms=round(cad_deadline_ms, 4))
+        t_cad_arm = log_ev("CAD_TIMER_ARMED", cad_ms=variant.cad_ms, intended_ms=round(cad_deadline_ms, 4))
+        realized["cad_timer_armed_ms"] = round(t_cad_arm, 4)
+        realized["cad_intended_deadline_ms"] = round(cad_deadline_ms, 4)
 
         wait_tasks = [asyncio.create_task(winner_event.wait())]
         if variant.failure_responsive:
@@ -271,9 +323,11 @@ async def run_rvc_trial(
                 rem_dmin = max(0.0, variant.fr_dmin_ms - elapsed_since_first)
                 if rem_dmin > 0.0:
                     await asyncio.sleep(rem_dmin / 1000.0)
-                log_ev("FR_ACCELERATED_LAUNCH", family=second_fam)
+                t_fr = log_ev("FR_ACCELERATED_LAUNCH", family=second_fam)
+                realized["fr_accelerated_launch_ms"] = round(t_fr, 4)
             else:
-                log_ev("CAD_TIMER_EXPIRED", intended_ms=round(cad_deadline_ms, 4))
+                t_cad_exp = log_ev("CAD_TIMER_EXPIRED", intended_ms=round(cad_deadline_ms, 4))
+                realized["cad_wakeup_ms"] = round(t_cad_exp, 4)
 
             # Wait briefly if second_ip not yet resolved (late DNS)
             second_key = "AAAA" if second_fam == "IPv6" else "A"
@@ -315,11 +369,39 @@ async def run_rvc_trial(
         parts = first_line.split()
         if len(parts) >= 2 and parts[1].isdigit():
             http_status = int(parts[1])
-        log_ev("HTTP_RESPONSE_RECEIVED", status=http_status, family=winner["family"])
+        t_http = log_ev("HTTP_RESPONSE_RECEIVED", status=http_status, family=winner["family"])
+        realized["http_done_ms"] = round(t_http, 4)
 
         for s in active_sockets:
             if s.fileno() != -1:
                 s.close()
+
+        t1_ns = time.monotonic_ns()
+        t1_realtime_ns = time.time_ns()
+        clock_drift_bound_ms = abs((t1_realtime_ns - t0_realtime_ns) - (t1_ns - t0_ns)) / 1e6
+
+        s0_m = realized["socket_connect_start_ms"].get(first_fam)
+        sw_m = realized["winning_socket_start_ms"]
+        a0_m = realized["dns_a0_ms"]
+        rd_ov = (
+            (realized["rd_wakeup_ms"] - realized["rd_intended_deadline_ms"])
+            if realized["rd_wakeup_ms"] is not None and realized["rd_intended_deadline_ms"] is not None
+            else None
+        )
+        disp_ov = (
+            (realized["dispatch_wakeup_ms"] - realized["dispatch_intended_deadline_ms"])
+            if realized["dispatch_wakeup_ms"] is not None and realized["dispatch_intended_deadline_ms"] is not None
+            else None
+        )
+        cad_ov = (
+            (realized["cad_wakeup_ms"] - realized["cad_intended_deadline_ms"])
+            if realized["cad_wakeup_ms"] is not None and realized["cad_intended_deadline_ms"] is not None
+            else None
+        )
+        realized_cad = (sw_m - s0_m) if (sw_m is not None and s0_m is not None) else None
+        realized_pre = (s0_m - a0_m) if (s0_m is not None and a0_m is not None) else None
+        ref_baseline_rd = 50.0
+        ref_baseline_cad = 250.0
 
         return {
             "status": "OK",
@@ -328,6 +410,59 @@ async def run_rvc_trial(
             "winning_family": winner["family"],
             "winning_ip": winner["ip"],
             "http_status": http_status,
+            "clock_mapping": {
+                "monotonic_origin_ns": t0_ns,
+                "realtime_origin_ns": t0_realtime_ns,
+                "monotonic_end_ns": t1_ns,
+                "realtime_end_ns": t1_realtime_ns,
+                "clock_drift_bound_ms": round(clock_drift_bound_ms, 6),
+                "comparison_rule": "WITHIN_CLOCK_INTERVALS_AND_BRACKETED_CLOCK_MAPPING",
+            },
+            "ground_truth": {
+                "configured_timers": {
+                    "rd_ms": variant.rd_ms,
+                    "cad_ms": variant.cad_ms,
+                    "dispatch_delay_ms": variant.dispatch_delay_ms,
+                    "failure_responsive": variant.failure_responsive,
+                    "fr_dmin_ms": variant.fr_dmin_ms,
+                    "wait_all_dns": variant.wait_all_dns,
+                    "expected_delta_i_ms": variant.expected_delta_i_ms,
+                    "expected_delta_f_ms": variant.expected_delta_f_ms,
+                },
+                "intended_deadlines_ms": {
+                    "rd_intended_deadline_ms": realized["rd_intended_deadline_ms"],
+                    "dispatch_intended_deadline_ms": realized["dispatch_intended_deadline_ms"],
+                    "cad_intended_deadline_ms": realized["cad_intended_deadline_ms"],
+                },
+                "realized_telemetry_ms": {
+                    **realized,
+                    "rd_timer_wakeup_overhead_ms": round(rd_ov, 4) if rd_ov is not None else None,
+                    "dispatch_timer_wakeup_overhead_ms": round(disp_ov, 4) if disp_ov is not None else None,
+                    "cad_timer_wakeup_overhead_ms": round(cad_ov, 4) if cad_ov is not None else None,
+                    "realized_rd_wait_ms": (
+                        round(realized["rd_wakeup_ms"] - realized["rd_timer_armed_ms"], 4)
+                        if (realized["rd_wakeup_ms"] is not None and realized["rd_timer_armed_ms"] is not None)
+                        else (0.0 if variant.rd_ms == 0.0 else None)
+                    ),
+                    "realized_dispatch_wait_ms": (
+                        round(realized["dispatch_wakeup_ms"] - realized["dispatch_armed_ms"], 4)
+                        if (realized["dispatch_wakeup_ms"] is not None and realized["dispatch_armed_ms"] is not None)
+                        else 0.0
+                    ),
+                    "realized_pre_attempt_interval_ms": round(realized_pre, 4) if realized_pre is not None else None,
+                    "realized_progression_interval_ms": round(realized_cad, 4) if realized_cad is not None else None,
+                    "realized_injected_delta_i_ms": (
+                        round(realized_pre - ref_baseline_rd, 4)
+                        if (realized_pre is not None and (realized["rd_wakeup_ms"] is not None or variant.rd_ms != ref_baseline_rd))
+                        else (round(realized["dispatch_wakeup_ms"] - realized["dispatch_armed_ms"], 4) if (realized["dispatch_wakeup_ms"] is not None and realized["dispatch_armed_ms"] is not None) else (0.0 if variant.expected_delta_i_ms == 0.0 else None))
+                    ),
+                    "realized_injected_delta_f_ms": (
+                        round(realized_cad - ref_baseline_cad, 4)
+                        if (realized_cad is not None and winner["family"] != first_fam)
+                        else (0.0 if winner["family"] == first_fam else None)
+                    ),
+                },
+            },
             "events": events,
         }
     except Exception as exc:

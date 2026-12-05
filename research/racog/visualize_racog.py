@@ -167,8 +167,8 @@ def _fig07_signed_decomposition(camp_stats: Sequence[Dict[str, Any]], out_dir: P
     y_max = max(80.0, max(vals) + 25.0) if vals else 150.0
 
     body = [
-        f'<text x="560" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 7. Signed Mean RACOG-P-N Decomposition by Scenario and Campaign</text>',
-        f'<text x="560" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">D04-TCP-RD50-CAD250-FT (Service-Aware, Nominal RTT); S5 excluded (REFERENCE_NOT_MODELLED_STOCHASTIC); diamond = signed net GP</text>',
+        f'<text x="560" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 7. Signed Mean RACOG-P-N Decomposition (Complete Decomposition Population)</text>',
+        f'<text x="560" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">D04-TCP-RD50-CAD250-FT (Service-Aware, Nominal RTT, n=240/campaign; S5 excluded); 53 FF S4/S6 trials race-uncertain (see Fig 16)</text>',
     ]
     # Legend
     leg_items = [("ΔI (Launch)", COLORS["di"]), ("ΔF (Progression)", COLORS["df"]), ("ΔS (Path Diff)", COLORS["ds"]), ("ΔT (Transport)", COLORS["dt"]), ("Net GP", COLORS["gp"])]
@@ -252,7 +252,7 @@ def _fig08_browser_distributions(camp_stats: Sequence[Dict[str, Any]], out_dir: 
 
     body = [
         f'<text x="560" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 8. Browser-Specific RACOG-P-N Mean (+/- 95% Joint Bootstrap CI) by Scenario</text>',
-        f'<text x="560" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">Chrome vs Firefox (n=20 per eligible cell; S5 unmodelled stochastic); bars/points show signed mean GP</text>',
+        f'<text x="560" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">ALL_ELIGIBLE_TOTAL (n=20/cell, S5 stochastic excluded); S4 FF race-uncertain on 15/20 Hist &amp; 19/20 Part (conditional replay)</text>',
         f'<rect x="380" y="68" width="14" height="14" fill="{COLORS["hist"]}" rx="2"/><text x="400" y="80" font-size="12" fill="{COLORS["text"]}">Google Chrome</text>',
         f'<rect x="540" y="68" width="14" height="14" fill="{COLORS["part"]}" rx="2"/><text x="560" y="80" font-size="12" fill="{COLORS["text"]}">Mozilla Firefox</text>',
     ]
@@ -311,7 +311,7 @@ def _fig09_campaign_comparison(camp_stats: Sequence[Dict[str, Any]], out_dir: Pa
 
     body = [
         f'<text x="520" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 9. Campaign Repeatability: Partner minus Historical Mean RACOG-P-N (ms)</text>',
-        f'<text x="520" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">95% joint bootstrap CIs across eligible cells (n=20 vs n=20; S5 excluded)</text>',
+        f'<text x="520" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">ALL_ELIGIBLE_TOTAL (n=20 vs n=20, BH family m=12); only S2 Firefox (q=0.020*) clears 5% FDR (S4 GP q=0.067 NS)</text>',
     ]
     step = 25.0 if (x_max - x_min) <= 200 else 50.0
     tv = math.ceil(x_min / step) * step
@@ -334,7 +334,11 @@ def _fig09_campaign_comparison(camp_stats: Sequence[Dict[str, Any]], out_dir: Pa
         body.append(f'<text x="{x_left-12}" y="{ry+4}" text-anchor="end" font-size="11.5" fill="{COLORS["text"]}">{_esc(lbl)}</text>')
         body.append(f'<line x1="{sx(lo)}" y1="{ry}" x2="{sx(hi)}" y2="{ry}" stroke="{col}" stroke-width="2.5"/>')
         body.append(f'<circle cx="{sx(diff)}" cy="{ry}" r="4.5" fill="{col}"/>')
-        q_str = f"q={q:.3f}" if q is not None else ""
+        if q is not None:
+            sig_tag = "q&lt;0.05*" if float(q) < 0.05 else "NS@5%"
+            q_str = f"q={float(q):.4f} {sig_tag}"
+        else:
+            q_str = ""
         body.append(f'<text x="{sx(hi)+8}" y="{ry+4}" font-size="10.5" fill="{COLORS["muted"]}">{diff:+.2f} ms ({q_str})</text>')
 
     body.append(f'<text x="600" y="502" text-anchor="middle" font-size="12" fill="{COLORS["text"]}">Partner Mean minus Historical Mean GP (ms)</text>')
@@ -536,7 +540,7 @@ def _fig13_rd_cad_sensitivity(sens_rows: Sequence[Dict[str, Any]], out_dir: Path
 
 def _fig14_dns_readiness(records: Sequence[Dict[str, Any]], out_dir: Path) -> Dict[str, Any]:
     w, h = 1040, 480
-    # Summarize authentic matched DNS RTTs & A6-A4 in S0 and S6 by browser
+    # Summarize authentic DNS transaction RTTs & HTTPS initiation vs availability intervals (n=160 in S0 & S6)
     groups: Dict[Tuple[str, str], Dict[str, List[float]]] = defaultdict(lambda: defaultdict(list))
     for r in records:
         if r.get("validity_category") != "VALID_LIVE":
@@ -544,11 +548,21 @@ def _fig14_dns_readiness(records: Sequence[Dict[str, Any]], out_dir: Path) -> Di
         if r["scenario_id"] not in ("S0", "S6"):
             continue
         c = r["companion"]
-        for k in ("matched_a_rtt_ms", "matched_aaaa_rtt_ms", "matched_https_rtt_ms", "actual_pre_attempt_interval_ms"):
+        for k in (
+            "matched_aaaa_rtt_ms",
+            "matched_https_rtt_ms",
+            "https_query_initiation_delay_ms",
+            "https_answer_availability_interval_ms",
+        ):
             if c.get(k) is not None:
                 groups[(r["scenario_id"], r["browser"])][k].append(float(c[k]))
 
-    cells = [("S0", "google-chrome", "S0 Chrome"), ("S0", "firefox", "S0 Firefox"), ("S6", "google-chrome", "S6 Chrome"), ("S6", "firefox", "S6 Firefox")]
+    cells = [
+        ("S0", "google-chrome", "S0 Chrome (n=40)"),
+        ("S0", "firefox", "S0 Firefox (n=40)"),
+        ("S6", "google-chrome", "S6 Chrome (n=40)"),
+        ("S6", "firefox", "S6 Firefox (n=40)"),
+    ]
     y_max = 560.0
     y_top, y_bot = 105, 420
     x0, x1 = 90, 980
@@ -557,19 +571,19 @@ def _fig14_dns_readiness(records: Sequence[Dict[str, Any]], out_dir: Path) -> Di
         return y_bot - (v / y_max) * (y_bot - y_top)
 
     body = [
-        f'<text x="520" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 14. Authentic DNS Transaction RTTs &amp; Pre-Attempt Interval (S0 vs S6, n=560)</text>',
-        f'<text x="520" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">Transaction-ID-correlated A, AAAA, HTTPS RTT medians and observed S0 - A0 pre-attempt interval</text>',
+        f'<text x="520" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 14. HTTPS Query Initiation (QH-Q) vs Transaction RTT (AH-QH) &amp; Availability (AH-Q)</text>',
+        f'<text x="520" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">VALID_LIVE S0 vs S6 (n=160): Firefox HTTPS RTT (AH-QH) is ~0.7 ms; delay is client query initiation (QH-Q ~128 ms)</text>',
     ]
     bars_spec = [
-        ("matched_a_rtt_ms", "A RTT", COLORS["dt"]),
         ("matched_aaaa_rtt_ms", "AAAA RTT", COLORS["di"]),
-        ("matched_https_rtt_ms", "HTTPS (RR65) RTT", COLORS["ds"]),
-        ("actual_pre_attempt_interval_ms", "S0 - A0", COLORS["df"]),
+        ("https_query_initiation_delay_ms", "HTTPS Init (QH-Q)", COLORS["df"]),
+        ("matched_https_rtt_ms", "HTTPS RTT (AH-QH)", COLORS["dt"]),
+        ("https_answer_availability_interval_ms", "HTTPS Avail (AH-Q)", COLORS["ds"]),
     ]
-    lx = 220
+    lx = 150
     for _, lbl, col in bars_spec:
         body.append(f'<rect x="{lx}" y="68" width="12" height="12" fill="{col}" rx="2"/><text x="{lx+18}" y="79" font-size="11.5" fill="{COLORS["text"]}">{_esc(lbl)}</text>')
-        lx += 155
+        lx += 190
 
     for tv in (0, 100, 200, 300, 400, 500):
         yy = sy(tv)
@@ -654,41 +668,57 @@ def _fig15_racog_vs_conventional(records: Sequence[Dict[str, Any]], out_dir: Pat
 
 
 def _fig16_eligibility_matrix(records: Sequence[Dict[str, Any]], out_dir: Path) -> Dict[str, Any]:
-    w, h = 1040, 480
+    w, h = 1120, 490
     scenarios = ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
     cols = [
-        ("ps028-a10-live-20261030-01", "D04-TCP-RD50-CAD250-FT", "Hist FT"),
-        ("ps028-jarvis-fa673da-20261203T075250Z", "D04-TCP-RD50-CAD250-FT", "Part FT"),
-        ("ps028-a10-live-20261030-01", "D04-TCP-RD50-CAD250-FR-D10", "Hist FR-D10"),
-        ("ps028-jarvis-fa673da-20261203T075250Z", "D04-TCP-RD50-CAD250-FR-D10", "Part FR-D10"),
+        ("FT_TOTAL", "FT Total / Decomp (n/40)"),
+        ("STRICT_CHRON", "Strict Supported Chron (n/40)"),
+        ("FALLBACK_ELIG", "Fallback Interp (n/40)"),
+        ("FR_D10", "FR-D10 Policy (n/40)"),
     ]
     valid_only = [r for r in records if r["validity_category"] == "VALID_LIVE"]
     body = [
-        f'<text x="520" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 16. Retrospective Eligibility Matrix Across 560 Valid Original Trials</text>',
-        f'<text x="520" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">Eligible count / 40 per scenario-campaign (2 excluded historical CLEANUP_FAILURE attempts accounted separately)</text>',
+        f'<text x="560" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="{COLORS["text"]}">Figure 16. Independent Eligibility Dimensions Across 560 Valid Trials (Both Campaigns)</text>',
+        f'<text x="560" y="54" text-anchor="middle" font-size="12" fill="{COLORS["muted"]}">Per-scenario Hist+Part (n=80/sc): FT Total/Decomp=480/560; Strict Chronology=427/560 (53 uncertain in S4/S6 FF); Fallback=125/560; FR-D10=400/560</text>',
     ]
-    x0, y0, cw, ch = 150, 95, 200, 46
-    for ci, (_, _, clab) in enumerate(cols):
-        body.append(f'<text x="{x0 + ci*cw + cw/2}" y="{y0-12}" text-anchor="middle" font-size="13" font-weight="bold" fill="{COLORS["text"]}">{_esc(clab)}</text>')
+    x0, y0, cw, ch = 120, 98, 235, 48
+    for ci, (_, clab) in enumerate(cols):
+        body.append(f'<text x="{x0 + ci*cw + cw/2}" y="{y0-12}" text-anchor="middle" font-size="12.5" font-weight="bold" fill="{COLORS["text"]}">{_esc(clab)}</text>')
 
     for ri, sc in enumerate(scenarios):
         ry = y0 + ri * ch
         body.append(f'<text x="{x0-14}" y="{ry+ch/2+5}" text-anchor="end" font-size="13" font-weight="bold" fill="{COLORS["text"]}">{sc}</text>')
-        for ci, (cid, pid, _) in enumerate(cols):
-            cell = [r for r in valid_only if r["campaign_id"] == cid and r["scenario_id"] == sc]
-            n_tot = len(cell)
-            n_elig = sum(1 for r in cell if r["policy_results"][pid].racog_p_eligibility.value == "ELIGIBLE")
-            top_status = Counter(r["policy_results"][pid].racog_p_eligibility.value for r in cell).most_common(1)[0][0]
-            if n_elig == n_tot:
+        h_cell = [r for r in valid_only if r["campaign_id"] == "ps028-a10-live-20261030-01" and r["scenario_id"] == sc]
+        p_cell = [r for r in valid_only if r["campaign_id"] == "ps028-jarvis-fa673da-20261203T075250Z" and r["scenario_id"] == sc]
+        for ci, (ckey, _) in enumerate(cols):
+            if ckey == "FT_TOTAL":
+                nh = sum(1 for r in h_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].racog_p_eligibility.value == "ELIGIBLE")
+                np_ = sum(1 for r in p_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].racog_p_eligibility.value == "ELIGIBLE")
+                txt = f"H:{nh}/40  P:{np_}/40" if (nh or np_) else "0/40 STOCHASTIC"
+            elif ckey == "STRICT_CHRON":
+                nh = sum(1 for r in h_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].supported_component_interpretation_eligible)
+                np_ = sum(1 for r in p_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].supported_component_interpretation_eligible)
+                txt = f"H:{nh}/40  P:{np_}/40" if (nh or np_) else "0/40 STOCHASTIC"
+            elif ckey == "FALLBACK_ELIG":
+                nh = sum(1 for r in h_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].fallback_interpretation_eligible)
+                np_ = sum(1 for r in p_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FT"].fallback_interpretation_eligible)
+                txt = f"H:{nh}/40  P:{np_}/40" if (nh or np_) else "0/40 NOT_FALLBACK"
+            else:
+                nh = sum(1 for r in h_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FR-D10"].racog_p_eligibility.value == "ELIGIBLE")
+                np_ = sum(1 for r in p_cell if r["policy_results"]["D04-TCP-RD50-CAD250-FR-D10"].racog_p_eligibility.value == "ELIGIBLE")
+                if sc == "S5":
+                    txt = "0/40 STOCHASTIC"
+                elif sc == "S2":
+                    txt = "0/40 REF_UNAVAIL"
+                else:
+                    txt = f"H:{nh}/40  P:{np_}/40"
+
+            if nh == 40 and np_ == 40:
                 bg, fg = "#dcfce7", "#14532d"
-                txt = f"{n_elig}/{n_tot} ELIGIBLE"
-            elif n_elig == 0:
-                bg, fg = "#fee2e2" if "STOCHASTIC" not in top_status else "#fef3c7", "#7f1d1d"
-                short = "STOCHASTIC" if "STOCHASTIC" in top_status else ("REF_UNAVAIL" if "REFERENCE_UNAVAILABLE" in top_status else top_status[:12])
-                txt = f"0/{n_tot} {short}"
+            elif nh == 0 and np_ == 0:
+                bg, fg = "#fef3c7" if sc == "S5" else "#fee2e2", "#7f1d1d"
             else:
                 bg, fg = "#fef9c3", "#713f12"
-                txt = f"{n_elig}/{n_tot} PARTIAL"
             rx = x0 + ci * cw
             body.append(f'<rect x="{rx}" y="{ry}" width="{cw-6}" height="{ch-6}" rx="4" fill="{bg}" stroke="#cbd5e1"/>')
             body.append(f'<text x="{rx+(cw-6)/2}" y="{ry+ch/2+4}" text-anchor="middle" font-size="11.5" font-weight="bold" fill="{fg}">{_esc(txt)}</text>')

@@ -133,3 +133,51 @@ def evaluate_component_leakage(
             }
         )
     return rows
+
+
+def evaluate_dual_ground_truth_recovery(
+    configured_x: Sequence[float],
+    realized_x: Sequence[float],
+    recovered_x_hat: Sequence[float],
+    equivalence_margin_ms: float,
+    bootstrap_iters: int = 2000,
+    seed: int = 20261204,
+) -> Dict[str, Any]:
+    """
+    Distinguishes intervention target (`configured_x`), independently recorded client
+    execution (`realized_x`), and wire-captured estimate (`recovered_x_hat`).
+    Computes recovery metrics both relative to configured deviation and relative to
+    realized deviation, plus execution timing overhead (`realized_x - configured_x`).
+    """
+    if not (len(configured_x) == len(realized_x) == len(recovered_x_hat)) or not configured_x:
+        raise ValueError("configured_x, realized_x, and recovered_x_hat must be non-empty and equal length")
+
+    rel_cfg = evaluate_deviation_recovery(
+        configured_x,
+        recovered_x_hat,
+        equivalence_margin_ms=equivalence_margin_ms,
+        bootstrap_iters=bootstrap_iters,
+        seed=seed,
+    )
+    rel_real = evaluate_deviation_recovery(
+        realized_x,
+        recovered_x_hat,
+        equivalence_margin_ms=equivalence_margin_ms,
+        bootstrap_iters=bootstrap_iters,
+        seed=seed,
+    )
+    overheads = [float(r) - float(c) for c, r in zip(configured_x, realized_x)]
+    mean_ov = statistics.fmean(overheads)
+    sd_ov = statistics.stdev(overheads) if len(overheads) >= 2 else 0.0
+    max_abs_ov = max(abs(v) for v in overheads)
+    return {
+        "n": len(configured_x),
+        "equivalence_margin_ms": equivalence_margin_ms,
+        "relative_to_configured": rel_cfg,
+        "relative_to_realized": rel_real,
+        "execution_overhead_realized_minus_configured": {
+            "mean_ms": round(mean_ov, 4),
+            "sd_ms": round(sd_ov, 4),
+            "max_abs_ms": round(max_abs_ov, 4),
+        },
+    }

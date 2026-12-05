@@ -27,17 +27,18 @@ Every trial and policy profile is assigned an explicit status code without disca
 
 ---
 
-## 2. Independent Component-Level Eligibility
+## 2. Independent Component-Level Eligibility & Analytical Populations
 
-Eligibility is evaluated **independently** for:
-1. **`RACOG-P` (`GP`)**: Requires `ELIGIBLE` primary observed handshake ($S_0, S_w, C_w, w$), valid DNS readiness (`L0`), valid non-stochastic policy simulation ($C_\pi$), and valid $H_p, H_w$.
-2. **`RACOG-O` (`GO`)**: Requires valid observed ($C_w$), valid DNS arrival (`A_f`), and valid oracle-viable path reference ($C_O$). Note: `RACOG-O` may remain computable even if a specific policy variant (e.g., `FR` without $\tau_{\text{fail}}$) has `REFERENCE_UNAVAILABLE`.
-3. **Four-Component Decomposition ($\Delta_I, \Delta_F, \Delta_S, \Delta_T$)**:
-   - $\Delta_I$ requires valid $S_0$ and $L_0$ (and records `RACE_MEMBERSHIP_UNCERTAIN` as a separate diagnostic flag if $S_0$ is on a non-primary/speculative stream).
-   - $\Delta_F$ requires valid $S_0, S_w, L_0, L_p$; labelled "fallback-specific" ONLY when $S_w \neq S_0$ and $w \neq \text{first\_family}$ and chronology matches valid fallback.
-   - $\Delta_S$ requires valid $H_w, H_p$.
-   - $\Delta_T$ requires valid $S_w, C_w, H_w$ (note: $\Delta_T$ can sometimes be computed for transport diagnostics even when DNS readiness was unobservable, though excluded from joint `GP` sum unless all 4 components are jointly eligible).
-4. **Reference Policy Variants (`FT`, `FR-D10`, `FR-D100`)** and **DNS Modes (`SERVICE_AWARE`, `A_AAAA_ONLY`)**: Evaluated independently per variant.
+Five independent eligibility indicators are evaluated **independently** per trial (`racog_trial_eligibility_inventory.csv`):
+1. **Total `RACOG-P` (`racog_p_eligibility == ELIGIBLE`)**: Valid primary observed handshake ($S_0, S_w, C_w, w$), valid DNS readiness (`L0`), valid non-stochastic policy simulation ($C_\pi$), and valid $H_p, H_w$ (`480/560` valid retrospective trials under `FT`).
+2. **Total `RACOG-O` (`racog_o_eligibility == ELIGIBLE`)**: Valid observed ($C_w$), valid DNS arrival (`A_f`), and valid oracle-viable path reference ($C_O$) under `oracle_service_gating_mode = "OMITTED_UNCONSTRAINED_ORACLE"`. May remain computable even if a specific policy variant (`FR`) has `REFERENCE_UNAVAILABLE`.
+3. **Complete Arithmetic Decomposition (`decomposition_arithmetic_eligible`)**: All four signed terms ($\Delta_I, \Delta_F, \Delta_S, \Delta_T$) and $G_P$ finite and summing identically (`n_decomp == n_eligible`).
+4. **Strict Supported Chronology (`supported_component_interpretation_eligible`)**: Excludes trials flagged `RACE_MEMBERSHIP_UNCERTAIN` (`53/480` FT-eligible retrospective trials, leaving `427`), isolating clean race-initiation/progression attribution without speculative/ancillary `S0` contamination.
+5. **Fallback-Specific Interpretation (`fallback_interpretation_eligible`)**: True ONLY when `supported_component_interpretation_eligible` holds, multiple distinct-family connections occur cleanly (`w != first_family` and `S_w > S_0`), and the reference policy also models multi-attempt progression (`125/560` retrospective trials; `S4` Firefox retains `5/40`, with `35/40` ineligible for fallback-specific interpretation).
+
+In `racog_population_statistics.csv`, descriptive means, joint component bootstraps, and Mann-Whitney contrasts are computed separately over four analytical populations (`ALL_ELIGIBLE_TOTAL`, `COMPLETE_DECOMPOSITION`, `STRICT_SUPPORTED_CHRONOLOGY`, `FALLBACK_INTERPRETATION_ELIGIBLE`) using the identical trial denominator for $G_P$ and $(\Delta_I, \Delta_F, \Delta_S, \Delta_T)$, with Benjamini-Hochberg FDR applied independently within each `(population_scope, metric)` family.
+
+Reference policy variants (`FT`, `FR-D10`, `FR-D100`) and DNS modes (`SERVICE_AWARE`, `A_AAAA_ONLY`) are likewise evaluated independently. Note that $\Delta_T = (C_w - S_w) - H_w$ may be diagnostic of transport even when DNS readiness fails, though excluded from joint $G_P$ sums unless all 4 components are jointly eligible.
 
 ---
 

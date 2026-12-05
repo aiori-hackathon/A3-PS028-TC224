@@ -32,7 +32,7 @@ For a single trial captured in a verified PCAP:
 | $Q$ | Earliest relevant DNS query timestamp: $Q = \min(Q_4, Q_6, Q_H)$ over observed relevant queries. |
 | $A_4$ | Timestamp of first qualifying **positive** observable IPv4 address availability (transaction-correlated `NOERROR` `A` response carrying target IPv4 address `10.0.2.10` in controlled lab). Undefined/infinite if no qualifying positive A answer arrives. |
 | $A_6$ | Timestamp of first qualifying **positive** observable IPv6 address availability (`NOERROR` `AAAA` response carrying target IPv6 address `2001:db8:2::10`). Undefined/infinite if no qualifying positive AAAA answer arrives. |
-| $A_H$ | Timestamp of qualifying `HTTPS` (RR 65) or `SVCB` (RR 64) response (`NOERROR` positive or definitive negative `NODATA`/`NXDOMAIN`). |
+| $A_H$ | Timestamp of qualifying `HTTPS` (RR 65) or `SVCB` (RR 64) response (`NOERROR` positive or definitive negative `NODATA`/`NXDOMAIN`). Three intervals are reported distinctly: initiation delay ($Q_H - Q$), matched HTTPS transaction RTT ($A_H - Q_H$), and total answer availability ($A_H - Q$). |
 | $B_6$ | Timestamp of earliest qualifying **positive or definitive negative** resolution result for the preferred IPv6 family (`AAAA` response with address, or `NOERROR`/`NODATA` / `NXDOMAIN` confirming absence). |
 | $B_H$ | Observable completion timestamp of service-record (`HTTPS`/`SVCB`) resolution under the supported reference model. Undefined if dependency cannot be observed or uses unsupported parameters. |
 | $A_0$ | Earliest positive eligible address availability: $A_0 = \min(A_4, A_6)$ over positive address arrivals. |
@@ -56,7 +56,7 @@ For a single trial captured in a verified PCAP:
 
 Under the supported one-endpoint-per-family, no-alias, no-hint, no-security-gating model (inspired by `draft-ietf-happy-happyeyeballs-v3-04` §4.2):
 
-1. **Service-Aware TCP Reference** (when `HTTPS`/`SVCB` readiness is explicitly resolved or controlled):
+1. **Service-Aware TCP Reference** (when `HTTPS`/`SVCB` readiness is explicitly resolved or controlled; retrospective analysis is strictly conditional on observed client-generated DNS events and does not model another client's DNS query scheduler):
    $$\text{DR} = A_0 + \text{RD}$$
    $$\text{ER} = \max(A_0, B_6, B_H)$$
    $$L_0 = \min(\text{ER}, \text{DR})$$
@@ -79,14 +79,14 @@ The reference simulation $\pi$ **is strictly non-clairvoyant**: it must not know
 
 ### 4.2 Secondary Oracle-Relative Regret (`RACOG-O`)
 $$G_O = \text{RACOG-O} = C_w - C_O$$
-where $C_O = \min_{f \in \mathcal{V}_O}(A_f + H_f)$ over paths that are viable in the experimental condition (e.g., excluding a blackholed/reset IPv6 path in S1/S2). RACOG-O is explicitly an **estimated oracle-regret gap**, not an observed real-world counterfactual.
+where $C_O = \min_{f \in \mathcal{V}_O}(A_f + H_f)$ over paths that are viable in the experimental condition (e.g., excluding a blackholed/reset IPv6 path in S1/S2). Under `oracle_service_gating_mode = "OMITTED_UNCONSTRAINED_ORACLE"`, $C_O$ intentionally omits `HTTPS`/`SVCB` waiting ($B_H$). RACOG-O is explicitly an **estimated oracle-regret gap**, not an observed real-world counterfactual.
 
 ### 4.3 Modelled Policy Cost ($K_\pi$) and Dual-Reference Identity
 $$K_\pi = C_\pi - C_O$$
 
 **Theorem 1 (Dual-Reference Identity)**: For every trial eligible for both `RACOG-P` and `RACOG-O` under matching path-reference assumptions $(H_4, H_6)$:
 $$G_O = C_w - C_O = (C_\pi - C_O) + (C_w - C_\pi) = K_\pi + G_P$$
-*Interpretation warning*: $K_\pi \ge 0$ represents latency cost induced by the reference policy's non-clairvoyance (e.g., waiting `RD` or `CAD`), and is **not** necessarily avoidable real-world delay without sacrificing IPv6 preference or congestion safety.
+*Interpretation warning*: Because `CO` omits service-record gating while `SERVICE_AWARE` policy $\pi$ waits up to $\text{DR}$ for $B_H$, $K_\pi$ includes both Happy Eyeballs timer cost (`RD`, `CAD`) and policy service-gating wait $L_0 - A_0$. $K_\pi \ge 0$ is **not** necessarily avoidable real-world delay without sacrificing IPv6 preference, SVCB readiness, or congestion safety.
 
 ---
 
@@ -120,9 +120,10 @@ $$\Delta_I + \Delta_F + \Delta_S + \Delta_T = C_w - (L_p + H_p) = C_w - C_\pi = 
 - All components are strictly **signed** and **never clamped to zero**.
 - Negative values (e.g., client launching before $L_0$, tighter CAD than 250 ms, or faster-than-reference handshake) are scientifically meaningful and preserved.
 - Because components may have opposite signs, components MUST NOT be converted into percentages of $G_P$.
-- Over any stratum of $n$ jointly eligible trials, linearity of expectation yields the exact **mean decomposition identity**:
+- Over any stratum of $n$ jointly eligible trials, linearity of expectation yields the exact **mean decomposition identity** using an identical denominator across $G_P$ and all four components (`n_decomp == n_eligible`):
   $$\overline{G_P} = \overline{\Delta_I} + \overline{\Delta_F} + \overline{\Delta_S} + \overline{\Delta_T}$$
   Component medians MUST NOT be summed to estimate $\text{median}(G_P)$. Joint per-trial component vectors MUST be resampled together in bootstrap CIs.
+- Five independent eligibility indicators (`racog_p_eligibility`, `racog_o_eligibility`, `decomposition_arithmetic_eligible`, `supported_component_interpretation_eligible`, `fallback_interpretation_eligible`) and four separated analytical populations (`ALL_ELIGIBLE_TOTAL`, `COMPLETE_DECOMPOSITION`, `STRICT_SUPPORTED_CHRONOLOGY`, `FALLBACK_INTERPRETATION_ELIGIBLE`) are reported cleanly without cross-population BH FDR q-value copying.
 - This identity is purely **mathematical**, not a causal attribution theorem.
 
 ---

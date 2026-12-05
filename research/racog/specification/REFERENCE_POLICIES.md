@@ -33,8 +33,9 @@ If no valid calibrated or scenario-justified failure reference $\tau_{\text{fail
 ## 2. DNS Readiness Mode Labels
 
 Policy evaluation is always tagged with its DNS readiness model:
-1. **`SERVICE_AWARE`**: Uses `A0`, `B6`, and `BH` (`L0 = min(max(A0, B6, BH), A0 + RD)`). Preferred headline reference when `HTTPS`/`SVCB` query/response evidence is observable or controlled.
-2. **`A_AAAA_ONLY`**: Uses `A0` and `B6` only (`L0 = min(max(A0, B6), A0 + RD)`). Reported only as explicitly conditional sensitivity analysis.
+1. **`SERVICE_AWARE`**: Uses `A0`, `B6`, and `BH` (`L0 = min(max(A0, B6, BH), A0 + RD)`). Preferred headline reference when `HTTPS`/`SVCB` query/response evidence is observable or controlled. Retrospective evaluation conditions strictly on client-issued DNS queries ($Q_4, Q_6, Q_H$) and their matched responses; it does **not** reconstruct how another client's DNS scheduler would have timed queries.
+2. **`A_AAAA_ONLY`**: Uses `A0` and `B6` only (`L0 = min(max(A0, B6), A0 + RD)`). Retained separately as an explicit conditional sensitivity analysis model.
+3. **Oracle Assumption (`OMITTED_UNCONSTRAINED_ORACLE`)**: `CO = min(A_f + H_f)` intentionally omits `HTTPS`/`SVCB` waiting (`B_H`); consequently `K_pi = C_pi - C_O` includes both non-clairvoyant Happy Eyeballs timers (`RD`, `CAD`) and policy service-gating wait ($L_0 - A_0$).
 
 ---
 

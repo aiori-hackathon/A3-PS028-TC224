@@ -16,14 +16,27 @@ from research.racog.schema import (
 )
 
 
+def compute_trial_origin_s(
+    dns_summary: DnsReadinessSummary,
+    tcp_summary: TcpEvidenceSummary,
+) -> float:
+    """Returns canonical earliest-event capture clock origin (seconds) for one trial."""
+    origin_candidates = [
+        t for t in (dns_summary.q_earliest_s, dns_summary.a0_s, tcp_summary.s0_s, tcp_summary.sw_s) if t is not None
+    ]
+    return min(origin_candidates) if origin_candidates else 0.0
+
+
 def compute_companion_metrics(
     dns_summary: DnsReadinessSummary,
     tcp_summary: TcpEvidenceSummary,
     sim_p_family: Optional[str],
     sim_eligible: bool,
 ) -> Dict[str, Any]:
-    """Computes all 16 mandatory companion timing & state metrics (Section 21)."""
+    """Computes mandatory companion timing, DNS sub-interval separation, & state metrics."""
     q_s = dns_summary.q_earliest_s
+    qh_s = dns_summary.qh_s
+    ah_s = dns_summary.ah_s
     a0_s = dns_summary.a0_s
     a4_s = dns_summary.a4_s
     a6_s = dns_summary.a6_s
@@ -57,6 +70,9 @@ def compute_companion_metrics(
         "matched_a_rtt_ms": dns_summary.matched_a_rtt_ms,
         "matched_aaaa_rtt_ms": dns_summary.matched_aaaa_rtt_ms,
         "matched_https_rtt_ms": dns_summary.matched_https_rtt_ms,
+        "https_query_initiation_delay_ms": _diff_ms(qh_s, q_s),
+        "https_answer_availability_interval_ms": _diff_ms(ah_s, q_s),
+        "https_query_after_a0_ms": _diff_ms(qh_s, a0_s),
         "address_arrival_diff_a6_minus_a4_ms": _diff_ms(a6_s, a4_s),
         "t_connect_ms": _diff_ms(cw_s, sw_s),
         "t_setup_total_ms": _diff_ms(cw_s, s0_s),
@@ -98,10 +114,7 @@ def evaluate_trial_racog(
     evaluating eligibility independently per metric and component.
     """
     # Select deterministic trial-local clock origin
-    origin_candidates = [
-        t for t in (dns_summary.q_earliest_s, dns_summary.a0_s, tcp_summary.s0_s, tcp_summary.sw_s) if t is not None
-    ]
-    origin_s = min(origin_candidates) if origin_candidates else 0.0
+    origin_s = compute_trial_origin_s(dns_summary, tcp_summary)
 
     def _ms(t_s: Optional[float]) -> Optional[float]:
         return (t_s - origin_s) * 1000.0 if t_s is not None else None
@@ -247,6 +260,33 @@ def evaluate_trial_racog(
         fb_eligible = True
         fb_note = f"Valid fallback progression: actual {tcp_summary.s0_family}->{w_fam}, reference {sim_res.first_launched_family}->{sim_res.p_family}."
 
+    decomp_arith_elig = bool(
+        racog_p_elig == EligibilityStatus.ELIGIBLE
+        and gp_ms is not None
+        and delta_i_ms is not None
+        and delta_f_ms is not None
+        and delta_s_ms is not None
+        and delta_t_ms is not None
+        and decomp_res is not None
+        and abs(decomp_res) < 1e-6
+    )
+    supp_interp_elig = bool(
+        decomp_arith_elig
+        and delta_i_elig == EligibilityStatus.ELIGIBLE
+        and delta_f_elig == EligibilityStatus.ELIGIBLE
+        and delta_s_elig == EligibilityStatus.ELIGIBLE
+        and delta_t_elig == EligibilityStatus.ELIGIBLE
+    )
+    if supp_interp_elig:
+        supp_interp_note = "OK: all components jointly eligible under supported race chronology."
+    elif decomp_arith_elig:
+        supp_interp_note = (
+            f"Decomposition arithmetic valid (GP = dI + dF + dS + dT), but component interpretation "
+            f"restricted: {tcp_summary.race_uncertainty_reason or delta_i_elig.value}."
+        )
+    else:
+        supp_interp_note = f"Decomposition unavailable: {racog_p_reason}"
+
     return RacogMetricsResult(
         policy_id=policy.policy_id,
         profile=handshake_ref.profile,
@@ -276,4 +316,8 @@ def evaluate_trial_racog(
         lp_ms=sim_res.lp_ms if sim_res else None,
         p_family=sim_res.p_family if sim_res else None,
         o_family=ora_res.oracle_family if ora_res else None,
+        decomposition_arithmetic_eligible=decomp_arith_elig,
+        supported_component_interpretation_eligible=supp_interp_elig,
+        supported_component_interpretation_note=supp_interp_note,
+        oracle_service_gating_mode=(ora_res.oracle_service_gating_mode if ora_res else "OMITTED_UNCONSTRAINED_ORACLE"),
     )

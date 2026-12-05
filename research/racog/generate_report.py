@@ -156,7 +156,7 @@ def _build_provenance_json(
             "google_chrome": _cmd_out(["google-chrome", "--version"]),
             "firefox": _cmd_out(["/opt/ps028-firefox-159.0/firefox", "--version"]),
             "capture_interface": "ps028-cl-rt (inside ps028-cl netns)",
-            "clock_convention": "PCAP kernel epoch microsecond clock; RVC uses CLOCK_MONOTONIC (time.monotonic_ns)",
+            "clock_convention": "PCAP kernel epoch microsecond clock; RVC records bracketed CLOCK_MONOTONIC and CLOCK_REALTIME intervals",
         },
         "input_evidence": {
             "historical_raw_dir": str(historical_raw_dir),
@@ -199,10 +199,15 @@ def _write_validation_protocol(output_dir: Path) -> None:
 
 ---
 
-## 2. Uncertainty Budget and Frozen Equivalence Margins
+## 2. Uncertainty Budget, Ground-Truth Separation, and Frozen Equivalence Margins
 
 From `research/racog/calibration.py:compute_uncertainty_budget`:
 $$u_c = \\sqrt{\\sigma_{\\text{timer}}^2 + \\sigma_{\\text{dispatch}}^2 + \\left(\\frac{\\text{IQR}_{H}}{1.349}\\right)^2 + \\left(\\frac{\\text{IQR}_{\\text{dns}}}{1.349}\\right)^2 + \\left(\\frac{\\text{IQR}_{\\text{fail}}}{1.349}\\right)^2 + u_{\\text{pcap}}^2 + u_{\\text{clock}}^2}$$
+
+**Three-Layer Ground-Truth & Clock-Mapping Contract (`RVC` / `validation_analysis.py`)**:
+- **Configured Targets (`configured_timers`, `intended_deadlines_ms`)**: nominal client policy timers (`RD`, `CAD`, `dispatch_delay_ms`, `FR d_min`).
+- **Realized Client Telemetry (`realized_telemetry_ms`)**: in-process realized timer wakes and OS socket dispatch instants measured via `CLOCK_MONOTONIC`, paired with pre/post `CLOCK_REALTIME` brackets (`clock_drift_bound_ms`, `comparison_rule="WITHIN_CLOCK_INTERVALS_AND_BRACKETED_CLOCK_MAPPING"`). Uncontrolled process/asyncio dispatch jitter contributes to $\\sigma_{\\text{timer}}$, $\\sigma_{\\text{dispatch}}$, and $u_{\\text{clock}}$ in $u_c$ and is never suppressed.
+- **Wire Observations (`PCAP`)**: authoritative ground-truth timestamps $(Q, A_4, A_6, B_H, L_0, S_0, S_w, C_w)$. Recovery is evaluated against **both** realized client telemetry (isolating wire-extraction error) and configured targets (testing full end-to-end compliance).
 
 **Prespecified Acceptance Margins (Frozen Prior to Confirmatory Data Collection)**:
 - **E1 Reference-Client Near-Zero Bias (`RVC-BASE`)**: 95% joint bootstrap CI of mean `RACOG-P-C` MUST lie inside $[-M_{\\text{eq}}, +M_{\\text{eq}}]$, where $M_{\\text{eq}} = \\max(5.0\\text{ ms}, 2.5 u_c)$ (5.0 ms baseline candidate if $u_c \\le 2.0\\text{ ms}$).
@@ -222,9 +227,9 @@ $$u_c = \\sqrt{\\sigma_{\\text{timer}}^2 + \\sigma_{\\text{dispatch}}^2 + \\left
 - **E2 (CAD Deviation Recovery)**: `RVC-CAD150, RVC-CAD200, RVC-BASE (CAD250), RVC-CAD300, RVC-CAD350` under S1 ($x \\in \\{-100, -50, 0, +50, +100\\}\\text{ ms}$ on $\\Delta_F$).
 - **E3 (RD Deviation Recovery)**: `RVC-RD0, RVC-BASE (RD50), RVC-RD100, RVC-RD150` under AAAA-delayed condition ($x \\in \\{-50, 0, +50, +100\\}\\text{ ms}$ on $\\Delta_I$).
 - **E4 (Dispatch Delay)**: `RVC-DISPATCH50`, `RVC-DISPATCH100` under S0 ($+50, +100\\text{ ms}$ on $\\Delta_I$).
-- **E5 (Service-Record Readiness)**: Controlled `HTTPS` RR 65 responder delays ($0, 25, 50, 100\\text{ ms}$, plus dropped/missing response) with `RVC-BASE` and `RVC-WAITALL`.
+- **E5 (Service-Record Readiness — Confined Lab Responder)**: Controlled `HTTPS` RR 65 / `SVCB` RR 64 responder delays ($0, 25, 50, 100\\text{ ms}$, plus `NODATA`/`NXDOMAIN`/`DROP`) implemented in `research/racog/experimental_dns_responder.py` (`AA=1, RA=0`, zero upstream forwarding sockets, targeting `ps028-rt` port `53` only while `lab/dns_server.py` is stopped under interactive operator authorization) paired with `RVC-BASE` and `RVC-WAITALL`. Loopback unit-test fixtures are strictly gated behind `allow_loopback_fixture=True`.
 - **E6 (Explicit Rejection)**: `RVC-BASE`, `RVC-FR-D10`, `RVC-FR-D100` under S2 (`ipv6_tcp_rst`), evaluated against both `FT` and `FR` reference policies.
-- **E7 (Common-Mode DNS Delay)**: Equal $(+0, +100, +250, +500\\text{ ms})$ delay on A, AAAA, and HTTPS.
+- **E7 (Common-Mode DNS Delay)**: Equal $(+0, +100, +250, +500\\text{ ms})$ delay on A, AAAA, and HTTPS via `experimental_dns_responder.py`.
 - **E8 (Boundary Traces)**: Deterministic synthetic boundary unit tests (`test_reference_simulator.py`) + near-boundary live probes.
 - **E9 (External Real Clients)**: Google Chrome `156.0.8078.73` default vs `--enable-features=HappyEyeballsV3` (verified binary support in `/opt/google/chrome/chrome`) and Mozilla Firefox `159.0` (`/opt/ps028-firefox-159.0/firefox`), strictly labelled exploratory (never ground truth). Safari unavailable on Linux/WSL2.
 """
@@ -236,8 +241,26 @@ def _write_findings_and_incremental_and_limitations(
     res: Dict[str, Any],
     prov: Dict[str, Any],
 ) -> None:
-    camp_stats = res["camp_stats_rows"]
-    valid = res["valid_records"]
+    elig = res["elig_summary"]
+    ft_ind = elig["ft_independent_eligibility_indicators"]
+    https_rows = res.get("https_timing_rows", [])
+    pop_rows = res.get("pop_stats_rows", [])
+
+    def _https_row(cid: str, browser: str) -> Dict[str, Any]:
+        return next((r for r in https_rows if r["campaign_id"] == cid and r["browser"] == browser), {})
+
+    ch_h = _https_row("ALL", "google-chrome")
+    ff_h = _https_row("ALL", "firefox")
+
+    def _fmt_num(val: Any, decimals: int = 2) -> str:
+        if val is None or val == "":
+            return "N/A"
+        return f"{float(val):.{decimals}f}"
+
+    def _fmt_signed(val: Any, decimals: int = 2) -> str:
+        if val is None or val == "":
+            return "N/A"
+        return f"{float(val):+.{decimals}f}"
 
     # Find real discriminating examples from the 560 trials
     s4_ch = next((r for r in valid if r["scenario_id"] == "S4" and r["browser"] == "google-chrome" and r["campaign_id"] == "ps028-jarvis-fa673da-20261203T075250Z"), None)
@@ -258,6 +281,8 @@ def _write_findings_and_incremental_and_limitations(
             f"`GO={ft.go_ms:+.2f} ms` (`Kπ={ft.k_pi_ms:+.2f} ms`)."
         )
 
+    camp_stats = res["camp_stats_rows"]
+    valid = res["valid_records"]
     inc_md = f"""# RACOG v0.3 Incremental Diagnostic Value Analysis
 
 RACOG does not create independent physical information beyond its packet-capture inputs and reference assumptions; rather, it transforms raw wire timestamps into a structured, reference-relative diagnostic coordinate system (`GP = ΔI + ΔF + ΔS + ΔT`, `GO = Kπ + GP`). Across the 560 authentic retrospective browser trials, six concrete discriminating regimes emerge where conventional metrics conflate distinct mechanisms:
@@ -279,15 +304,22 @@ RACOG does not create independent physical information beyond its packet-capture
 4. **DNS-related delay invisible to `T_connect` and `T_setup_total`**:
    - In `S6`, `T_connect` and `T_setup_total` are both `~20.6 ms`, completely hiding the `~503 ms` wait for the delayed `AAAA` record. `RACOG-P-N` isolates `ΔI ≈ +453 ms` (client waiting ~503 ms vs RD 50 ms) while `ΔT ≈ +0.8 ms` confirms healthy TCP transport.
 
-5. **Service-Record (`SERVICE_AWARE` vs `A_AAAA_ONLY`) sensitivity**:
-   - All 560 valid trials issued `HTTPS` (RR 65) queries and received immediate `NOERROR/NODATA`. Chrome issued `HTTPS -> AAAA -> A` prior to connecting, whereas Firefox issued `A -> AAAA` and queried `HTTPS` after/concurrently with launching TCP (`ΔI ≈ -48 ms` under `SERVICE_AWARE`, vs `~+2 ms` under `A_AAAA_ONLY`, a `~49.6 ms` difference across 200 Firefox trials in S0–S4).
+5. **Service-Record (`SERVICE_AWARE` vs `A_AAAA_ONLY`) sensitivity & HTTPS Timing Decomposition**:
+   - All 560 valid original trials issued `HTTPS` (RR 65) queries and received `NOERROR/NODATA`.
+   - Under `SERVICE_AWARE`, retrospective replay conditions strictly on observed client-generated DNS query events ($Q_4, Q_6, Q_H$ and matched responses $A_4, A_6, A_H$); it is **not** a counterfactual reconstruction of another client's DNS query scheduler. `A_AAAA_ONLY` is retained separately as a conditional sensitivity model.
+   - Separating `HTTPS` query initiation delay ($Q_H - Q$) from matched `HTTPS` transaction RTT ($A_H - Q_H$) and total answer availability ($A_H - Q$) prevents conflating client scheduling with DNS server RTT:
+     - **Chrome** ($n={ch_h.get('n_trials', 280)}$): median `Q_H - Q = {_fmt_num(ch_h.get('https_query_initiation_delay_ms_median'))} ms` (`[{_fmt_num(ch_h.get('https_query_initiation_delay_ms_min'))}, {_fmt_num(ch_h.get('https_query_initiation_delay_ms_max'))}]`), matched `A_H - Q_H = {_fmt_num(ch_h.get('matched_https_rtt_ms_median'))} ms` (`[{_fmt_num(ch_h.get('matched_https_rtt_ms_min'))}, {_fmt_num(ch_h.get('matched_https_rtt_ms_max'))}]`), `A_H - Q = {_fmt_num(ch_h.get('https_answer_availability_interval_ms_median'))} ms`, and `Q_H - A_0 = {_fmt_num(ch_h.get('https_query_after_a0_ms_median'))} ms` (query launched before `A_0` settles).
+     - **Firefox** ($n={ff_h.get('n_trials', 280)}$): median `Q_H - Q = {_fmt_num(ff_h.get('https_query_initiation_delay_ms_median'))} ms` (`[{_fmt_num(ff_h.get('https_query_initiation_delay_ms_min'))}, {_fmt_num(ff_h.get('https_query_initiation_delay_ms_max'))}]`), matched `A_H - Q_H = {_fmt_num(ff_h.get('matched_https_rtt_ms_median'))} ms` (`[{_fmt_num(ff_h.get('matched_https_rtt_ms_min'))}, {_fmt_num(ff_h.get('matched_https_rtt_ms_max'))}]`), `A_H - Q = {_fmt_num(ff_h.get('https_answer_availability_interval_ms_median'))} ms`, and `Q_H - A_0 = {_fmt_num(ff_h.get('https_query_after_a0_ms_median'))} ms` (query initiated after `A_0` under `A -> AAAA -> TCP SYN -> HTTPS`). We report this observed wire chronology without asserting unobservable browser-internal scheduling mechanisms.
 
-6. **Failure-response conclusions (`FT` vs `FR`) on `S2`**:
+6. **Oracle Policy Cost (`Kπ`) and Unconstrained-Oracle Assumption**:
+   - The clairvoyant oracle (`oracle_service_gating_mode = "{ft_ind.get('oracle_service_gating_mode', 'OMITTED_UNCONSTRAINED_ORACLE')}"`) computes $C_O = \\min_{{f \\in \\mathcal{{V}}_O}}(A_f + H_f)$ without waiting for `HTTPS`/`SVCB` settlement ($B_H$). Therefore, $K_\\pi = C_\\pi - C_O$ reflects both Happy Eyeballs timer cost (`RD`, `CAD`) and any `SERVICE_AWARE` service-record gating wait ($L_0 - A_0$).
+
+7. **Failure-response conclusions (`FT` vs `FR`) on `S2`**:
    - Under `FT`, Chrome S2 exhibits `GP ≈ -245 ms` (faster than 250 ms fixed timer). Under conditional `FR` sensitivity (`fail_duration = 10 ms`), `GP` shifts to near `0 ms` (`FR-D10`) or `-80 to -90 ms` (`FR-D100`), proving that whether Chrome appears "ahead of policy" or "matching policy" depends critically on whether `FT` or `FR` is the reference.
 
-7. **Counterexamples and Boundaries**:
+8. **Counterexamples and Independent Eligibility Boundaries**:
    - In `S5` (50% stochastic IPv6 SYN loss), deterministic `RACOG-P` returns `REFERENCE_NOT_MODELLED_STOCHASTIC` (`40` trials/campaign) because substituting a loss-free 20 ms IPv6 reference would misclassify stochastic packet drops as client delay.
-   - In `52` Firefox trials (`23` historical, `29` partner), Firefox opened two parallel/speculative sockets where the earliest SYN (`S0`) later carried `/favicon.ico` after `GET /` completed on another stream, requiring explicit `RACE_MEMBERSHIP_UNCERTAIN` qualification on `ΔI` and `ΔF`.
+   - Across `480` FT-eligible trials, `{ft_ind.get('ft_eligible_race_membership_uncertain', 53)}` trials carry `RACE_MEMBERSHIP_UNCERTAIN` (`S4` Firefox alone accounts for `{ft_ind.get('s4_firefox_race_uncertain', 34)}/{ft_ind.get('s4_firefox_total', 40)}` uncertain trials and `{ft_ind.get('s4_firefox_fallback_ineligible', 35)}/{ft_ind.get('s4_firefox_total', 40)}` trials ineligible for fallback-specific interpretation). `ΔF` is therefore reported separately across total/decomposition-arithmetic (`480`), strict supported chronology (`{ft_ind.get('supported_component_interpretation_eligible', 427)}`), and fallback-specific (`{ft_ind.get('fallback_interpretation_eligible', 125)}`) analytical populations rather than being universally labelled an internal fallback timer.
 """
     (output_dir / "racog_incremental_value_analysis.md").write_text(inc_md, encoding="utf-8")
 
@@ -301,13 +333,22 @@ RACOG does not create independent physical information beyond its packet-capture
         "",
         "> **Exploratory Qualification**: RACOG v0.3 was formulated after acquisition of the historical (`ps028-a10-live-20261030-01`) and partner (`ps028-jarvis-fa673da-20261203T075250Z`) campaigns and uses nominal scenario RTTs (`RACOG-P-N` / `RACOG-O-N`). Live calibrated prospective validation (`Gates D & E`) remains pending.",
         "",
-        "## 1. Overall Eligible Population Accounting",
+        "## 1. Overall Eligible Population Accounting & Independent Eligibility Indicators",
         "- **Total records dissected**: 562 attempts (282 historical + 280 partner); 0 reconciliation discrepancies against accepted `attempts.csv` ledgers.",
-        "- **D04-TCP-RD50-CAD250-FT (Service-Aware)**: 240/280 `ELIGIBLE` per campaign (480/560 total); 40/280 S5 trials `REFERENCE_NOT_MODELLED_STOCHASTIC`; 2 historical `CLEANUP_FAILURE` attempts `CAPTURE_INCOMPLETE`.",
-        "- **D04-TCP-RD50-CAD250-FR-D10 / FR-D100**: 200/280 `ELIGIBLE` per campaign; 40 S2 trials `REFERENCE_UNAVAILABLE` (lacking independent S2 failure calibration); 40 S5 trials `REFERENCE_NOT_MODELLED_STOCHASTIC`.",
+        f"- **1. Total `RACOG-P` (`FT`, `SERVICE_AWARE`)**: {ft_ind.get('total_racog_p_eligible', 480)}/{ft_ind.get('valid_original_trials', 560)} `ELIGIBLE` (240/280 per campaign); 80 S5 trials `REFERENCE_NOT_MODELLED_STOCHASTIC`; 2 historical `CLEANUP_FAILURE` attempts `CAPTURE_INCOMPLETE`.",
+        f"- **2. Total `RACOG-O` (Clairvoyant Oracle)**: {ft_ind.get('total_racog_o_eligible', 480)}/{ft_ind.get('valid_original_trials', 560)} `ELIGIBLE` (`oracle_service_gating_mode={ft_ind.get('oracle_service_gating_mode', 'OMITTED_UNCONSTRAINED_ORACLE')}` — intentionally omits `HTTPS`/`SVCB` waiting so `Kπ` includes policy service-gating wait).",
+        f"- **3. Complete Four-Component Arithmetic Decomposition**: {ft_ind.get('decomposition_arithmetic_eligible', 480)}/{ft_ind.get('valid_original_trials', 560)} `ELIGIBLE` (`n_decomp == n_eligible` in every stratum; zero mean decomposition residual).",
+        f"- **4. Supported Component Chronology (`STRICT_SUPPORTED_CHRONOLOGY`)**: {ft_ind.get('supported_component_interpretation_eligible', 427)}/{ft_ind.get('valid_original_trials', 560)} eligible ({ft_ind.get('ft_eligible_race_membership_uncertain', 53)} FT-eligible trials excluded due to `RACE_MEMBERSHIP_UNCERTAIN`, including {ft_ind.get('s4_firefox_race_uncertain', 34)}/{ft_ind.get('s4_firefox_total', 40)} in `S4` Firefox).",
+        f"- **5. Fallback-Specific Interpretation (`FALLBACK_INTERPRETATION_ELIGIBLE`)**: {ft_ind.get('fallback_interpretation_eligible', 125)}/{ft_ind.get('valid_original_trials', 560)} eligible (`S4` Firefox retains only {ft_ind.get('s4_firefox_total', 40) - ft_ind.get('s4_firefox_fallback_ineligible', 35)}/{ft_ind.get('s4_firefox_total', 40)} trials; {ft_ind.get('s4_firefox_fallback_ineligible', 35)}/40 ineligible).",
+        "- **FR Variants (`D04-TCP-RD50-CAD250-FR-D10 / FR-D100`)**: 200/280 `ELIGIBLE` per campaign; 40 S2 trials `REFERENCE_UNAVAILABLE` (lacking independent S2 failure calibration); 40 S5 trials `REFERENCE_NOT_MODELLED_STOCHASTIC`.",
         "- **HTTPS/SVCB coverage**: 280/280 Historical and 280/280 Partner valid trials issued RR type 65 (`HTTPS`) and received `NOERROR/NODATA`.",
         "",
-        "## 2. Campaign-Specific Scenario Summary (D04 FT, Nominal RTT)",
+        "## 2. Conditional HTTPS Timing Decomposition (Client-Issued Queries vs Server RTT)",
+        "- Retrospective `SERVICE_AWARE` evaluation conditions strictly on the observed client-generated DNS sequence; it is not a counterfactual model of another client's DNS scheduler.",
+        f"- **Chrome (`ALL`, n={ch_h.get('n_trials', 280)})**: median `Q_H - Q = {_fmt_num(ch_h.get('https_query_initiation_delay_ms_median'))} ms`, matched HTTPS RTT `A_H - Q_H = {_fmt_num(ch_h.get('matched_https_rtt_ms_median'))} ms`, total availability `A_H - Q = {_fmt_num(ch_h.get('https_answer_availability_interval_ms_median'))} ms`, `Q_H - A_0 = {_fmt_num(ch_h.get('https_query_after_a0_ms_median'))} ms`.",
+        f"- **Firefox (`ALL`, n={ff_h.get('n_trials', 280)})**: median `Q_H - Q = {_fmt_num(ff_h.get('https_query_initiation_delay_ms_median'))} ms` (min `{_fmt_num(ff_h.get('https_query_initiation_delay_ms_min'))}`, max `{_fmt_num(ff_h.get('https_query_initiation_delay_ms_max'))}`), matched HTTPS RTT `A_H - Q_H = {_fmt_num(ff_h.get('matched_https_rtt_ms_median'))} ms` (min `{_fmt_num(ff_h.get('matched_https_rtt_ms_min'))}`, max `{_fmt_num(ff_h.get('matched_https_rtt_ms_max'))}`), total availability `A_H - Q = {_fmt_num(ff_h.get('https_answer_availability_interval_ms_median'))} ms`, `Q_H - A_0 = {_fmt_num(ff_h.get('https_query_after_a0_ms_median'))} ms`.",
+        "",
+        "## 3. Campaign-Specific Scenario Summary (D04 FT, ALL_ELIGIBLE_TOTAL, Nominal RTT)",
         "",
         "| Campaign | Scenario | n_elig | Mean GP (ms) | Mean ΔI | Mean ΔF | Mean ΔS | Mean ΔT | Mean GO (ms) | Mean Kπ (ms) |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -321,16 +362,37 @@ RACOG does not create independent physical information beyond its packet-capture
                 f"{r['mean_gp_ms']:+.2f} | {r['mean_delta_i_ms']:+.2f} | {r['mean_delta_f_ms']:+.2f} | "
                 f"{r['mean_delta_s_ms']:+.2f} | {r['mean_delta_t_ms']:+.2f} | {r['mean_go_ms']:+.2f} | {r['mean_kpi_ms']:+.2f} |"
             )
-    lines.extend(["", "## 3. Campaign Repeatability Contrasts (Partner minus Historical Mean GP)", ""])
-    lines.append("| Scenario | Browser | Mean Diff (ms) | 95% Joint Boot CI | Mann-Whitney p | BH q |")
-    lines.append("|---|---|---:|---|---:|---:|")
+    lines.extend(["", "## 4. Campaign Repeatability Contrasts (`ALL_ELIGIBLE_TOTAL`, Partner minus Historical Mean GP)", ""])
+    lines.append("| Scenario | Browser | n (H / P) | Mean Diff (ms) | 95% Joint Boot CI | Mann-Whitney p | BH q (FDR 5%) |")
+    lines.append("|---|---|---|---:|---|---:|---:|")
     for r in contrasts:
         if r["mean_diff_b_minus_a"] is None:
-            lines.append(f"| {r['scenario_id']} | {r['browser']} | N/A | - | - | - |")
+            lines.append(f"| {r['scenario_id']} | {r['browser']} | {r['n_a']}/{r['n_b']} | N/A | - | - | - |")
+        else:
+            sig_tag = " *" if (r.get("q_value_bh") is not None and r["q_value_bh"] < 0.05) else " (NS@5%)"
+            lines.append(
+                f"| {r['scenario_id']} | {r['browser']} | {r['n_a']}/{r['n_b']} | {r['mean_diff_b_minus_a']:+.2f} | "
+                f"[{r['ci_mean_diff_low']:+.2f}, {r['ci_mean_diff_high']:+.2f}] | {r['p_value']:.4g} | {r['q_value_bh']:.4g}{sig_tag} |"
+            )
+
+    lines.extend(["", "## 5. Multi-Population Statistical Summary (Independent Per-Family BH FDR)", ""])
+    lines.append("| Population Scope | Scenario | Browser | Metric | n (H / P) | Mean Diff (ms) | p | Independent BH q | Family Size |")
+    lines.append("|---|---|---|---|---|---:|---:|---:|---:|")
+    for r in pop_rows:
+        if r.get("group_type") != "CAMPAIGN_CONTRAST":
+            continue
+        if r.get("metric") not in ("gp_ms", "delta_f_ms"):
+            continue
+        if r.get("scenario_id") not in ("S1", "S2", "S4"):
+            continue
+        if r.get("mean_diff_b_minus_a") is None:
+            lines.append(
+                f"| {r['population_scope']} | {r['scenario_id']} | {r['browser']} | {r['metric']} | {r['n_a']}/{r['n_b']} | N/A | - | - | {r.get('fdr_family_size', 0)} |"
+            )
         else:
             lines.append(
-                f"| {r['scenario_id']} | {r['browser']} | {r['mean_diff_b_minus_a']:+.2f} | "
-                f"[{r['ci_mean_diff_low']:+.2f}, {r['ci_mean_diff_high']:+.2f}] | {r['p_value']:.4g} | {r['q_value_bh']:.4g} |"
+                f"| {r['population_scope']} | {r['scenario_id']} | {r['browser']} | {r['metric']} | {r['n_a']}/{r['n_b']} | "
+                f"{r['mean_diff_b_minus_a']:+.2f} | {r['p_value']:.4g} | {r['q_value_bh']:.4g} | {r.get('fdr_family_size', 0)} |"
             )
     (output_dir / "racog_scientific_findings.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -339,17 +401,20 @@ RACOG does not create independent physical information beyond its packet-capture
 1. **Blocked Live Laboratory Calibration & Confirmatory Validation (Gates D & E)**:
    - On host `{prov['environment']['hostname']}`, the three-namespace PS-028 topology (`ps028-cl`, `ps028-rt`, `ps028-sv`) is torn down (`ip netns list` empty), and `sudo ./lab/setup_topology.sh setup` requires interactive root credentials unavailable in non-interactive execution (`sudo -n` denied).
    - Furthermore, `/usr/local/libexec/ps028/privileged_helper.py` (pinned release `fa673daf2dec2f028d31117159b38782cd3f1467`) and `/etc/sudoers.d/ps028-helper` strictly confine `NOPASSWD` to 24 existing helper subcommands that do not permit `curl -4`/`curl -6 --resolve` calibration probes, launching the Python `RVC` client inside `ps028-cl`, or configuring `HTTPS`/`SVCB` DNS response delays.
+   - `research/racog/experimental_dns_responder.py` implements the confined E5/E7 authoritative DNS responder (`AA=1, RA=0`, zero upstream sockets); however, live port-53 binding in `ps028-rt` requires pausing `lab/dns_server.py` (`stop-dns`) and interactive operator `sudo` authorization (or a separately reviewed helper extension).
    - Consequently, empirical `RACOG-P-C` calibration, `RVC` E1–E8 ground-truth recovery curves, and E9 `HappyEyeballsV3` browser-flag runs were **not executed**, and no fabricated validation claims are made.
-2. **Retrospective Nominal Reference (`RACOG-P-N`)**:
-   - Retrospective results use nominal configured scenario RTTs (`20 ms`, `150 ms`, `600 ms`) rather than independently calibrated handshake distributions; nominal RTT is an approximate path reference, not measured handshake duration.
-3. **S2 Explicit Rejection (`FR`) Limitation**:
+2. **Pre-Existing Baseline Lab Integration Test Prerequisites (`lab/tests/`)**:
+   - Independent reproduction confirms all 10 `lab/` test failures (9 failures + 1 error) exist identically on starting baseline `3bfb215c6f368f3c9fe965d6ba24270b98e6b661` and result from missing/torn-down `ps028-*` netns/host environment prerequisites (`BASELINE_FAILURE_RECONCILIATION.md`). No existing tests were modified or weakened.
+3. **Retrospective Nominal Reference (`RACOG-P-N`) & Conditional Replay**:
+   - Retrospective results use nominal configured scenario RTTs (`20 ms`, `150 ms`, `600 ms`) rather than independently calibrated handshake distributions, and `SERVICE_AWARE` evaluation conditions strictly on client-issued DNS queries rather than modelling alternative browser DNS schedulers.
+4. **S2 Explicit Rejection (`FR`) Limitation**:
    - Retrospective `FR-D10` and `FR-D100` mark S2 as `REFERENCE_UNAVAILABLE` because no independent pre-specified S2 failure duration calibration exists; sensitivity grids with `fail_duration = 10 ms` are explicitly conditional.
-4. **S5 Stochastic Impairment Boundary**:
+5. **S5 Stochastic Impairment Boundary**:
    - All `80` S5 trials (`40` per campaign) retain `REFERENCE_NOT_MODELLED_STOCHASTIC` under deterministic RACOG; probabilistic survival/Monte Carlo extensions remain unvalidated without dedicated calibration.
-5. **External Browser & Platform Scope**:
+6. **External Browser & Platform Scope**:
    - Safari is unavailable on Linux/WSL2 (`Lazy Eye Inspection`, ACM IMC 2025 identified Safari as implementing dynamic CAD/RD/interleaving). Historical physical host identity and historical release SHA remain unresolved from schema `1.0.0` records.
-6. **Speculative Multi-Socket Behavior in Firefox**:
-   - `52` Firefox trials (`23` historical, `29` partner) showed `EARLIEST_SYN_LATER_SERVED_FAVICON` and `27` total trials across browsers showed `SAME_FAMILY_PRECEDING_STREAM`, requiring `RACE_MEMBERSHIP_UNCERTAIN` qualification on `ΔI` and `ΔF`.
+7. **Speculative Multi-Socket & Chronology Ambiguity (`RACE_MEMBERSHIP_UNCERTAIN`)**:
+   - `{ft_ind.get('ft_eligible_race_membership_uncertain', 53)}` FT-eligible trials carry `RACE_MEMBERSHIP_UNCERTAIN` (`52` Firefox `EARLIEST_SYN_LATER_SERVED_FAVICON` plus pre-primary ancillary streams), leaving `S4` Firefox with `34/40` uncertain trials and `35/40` trials ineligible for fallback-specific `ΔF` interpretation.
 """
     (output_dir / "racog_limitations.md").write_text(lim_md, encoding="utf-8")
 
@@ -383,18 +448,55 @@ python3 -B research/racog/generate_report.py \\
 ## 3. Authorized Live Laboratory Execution (Operator Action Required for Gates D & E)
 To execute Gates D (forced-family `curl -4`/`curl -6` calibration) and E (controlled `RVC` experiments E1–E9):
 1. Authorize topology provisioning interactively: `sudo ./lab/setup_topology.sh setup`.
-2. Deploy an authorized extension to `privileged_helper.py` / `dns_server.py` (supporting constrained `curl -4/-6 --resolve`, constrained `RVC` runner inside `ps028-cl`, and `HTTPS`/`SVCB` delay rules) via `sudo ./lab/deploy_privileged_helper.sh`.
-3. Execute calibration (`curl -4`/`curl -6`), freeze `uncertainty_budget`, execute randomized `RVC` E1–E8 blocks, verify recovery metrics via `research/racog/validation_analysis.py`, and run `sudo ./lab/teardown.sh` with host-baseline invariance verification.
+2. For E5/E7 controlled `HTTPS`/`SVCB` delay experiments, pause the baseline `lab/dns_server.py` daemon (`stop-dns`) and launch `research/racog/experimental_dns_responder.py` bound strictly to `10.0.1.1:53` inside `ps028-rt` (`AA=1, RA=0`, no upstream forwarding) under interactive operator `sudo` (or via a separately reviewed `privileged_helper.py` extension), then restore `lab/dns_server.py` afterward.
+3. For Gate D / E1–E8 probes without modifying pinned `privileged_helper.py`, execute constrained probes under operator review with non-root privilege drop (`setpriv`) inside `ps028-cl`, or deploy a separately audited helper update via `sudo ./lab/deploy_privileged_helper.sh`.
+4. Execute calibration (`curl -4`/`curl -6`), freeze `uncertainty_budget`, execute randomized `RVC` E1–E8 blocks recording both `configured_timers` and `realized_telemetry_ms` with bracketed `clock_mapping`, verify dual recovery via `research/racog/validation_analysis.py:evaluate_dual_ground_truth_recovery`, and run `sudo ./lab/teardown.sh` with host-baseline invariance verification.
 """
     (output_dir / "RACOG_REPRODUCIBILITY_RUNBOOK.md").write_text(txt, encoding="utf-8")
 
 
 def _write_academic_report_and_pdf(output_dir: Path, res: Dict[str, Any], prov: Dict[str, Any], figs: List[Dict[str, Any]]) -> None:
     elig = res["elig_summary"]
+    ft_ind = elig.get("ft_independent_eligibility_indicators", {})
     camp_stats = res["camp_stats_rows"]
+    pop_stats = res.get("pop_stats_rows", [])
+    https_rows = res.get("https_timing_rows", [])
     overall = {r["campaign_id"]: r for r in camp_stats if r["group_type"] == "CAMPAIGN_ELIGIBLE_OVERALL"}
     h_ov = overall.get("ps028-a10-live-20261030-01", {})
     p_ov = overall.get("ps028-jarvis-fa673da-20261203T075250Z", {})
+
+    def _pop_contrast(pop_scope: str, sc: str, br: str, metric: str) -> Dict[str, Any]:
+        return next(
+            (
+                r for r in pop_stats
+                if r.get("population_scope") == pop_scope
+                and r.get("group_type") == "CAMPAIGN_CONTRAST"
+                and r.get("scenario_id") == sc
+                and r.get("browser") == br
+                and r.get("metric") == metric
+            ),
+            {},
+        )
+
+    def _https_all(br: str) -> Dict[str, Any]:
+        return next((r for r in https_rows if r.get("campaign_id") == "ALL" and r.get("browser") == br), {})
+
+    s2_ff_gp = _pop_contrast("ALL_ELIGIBLE_TOTAL", "S2", "firefox", "gp_ms")
+    s2_ff_df = _pop_contrast("ALL_ELIGIBLE_TOTAL", "S2", "firefox", "delta_f_ms")
+    s4_ff_gp = _pop_contrast("ALL_ELIGIBLE_TOTAL", "S4", "firefox", "gp_ms")
+    s4_ff_df = _pop_contrast("ALL_ELIGIBLE_TOTAL", "S4", "firefox", "delta_f_ms")
+    ch_h = _https_all("google-chrome")
+    ff_h = _https_all("firefox")
+
+    def _f2(v: Any, signed: bool = False) -> str:
+        if v is None or v == "":
+            return "N/A"
+        return f"{float(v):+.2f}" if signed else f"{float(v):.2f}"
+
+    def _f4(v: Any) -> str:
+        if v is None or v == "":
+            return "N/A"
+        return f"{float(v):.4g}"
 
     fig_list_md = "\n".join(f"- `{Path(f['svg']).name}` / `{Path(f['png']).name}` ({f['width']}x{f['height']})" for f in figs)
 
@@ -435,19 +537,19 @@ $$G_P = \Delta_I + \Delta_F + \Delta_S + \Delta_T$$
 where $\Delta_I = S_0 - L_0$, $\Delta_F = (S_w - S_0) - (L_p - L_0)$, $\Delta_S = H_w - H_p$, and $\Delta_T = (C_w - S_w) - H_w$. Components remain signed (never clamped to zero) and are aggregated via arithmetic means and joint per-trial component-vector bootstrap resampling.
 
 ## 9. Oracle Versus Policy Reference
-$K_\pi = C_\pi - C_O$ quantifies the latency cost imposed by the reference policy's non-clairvoyance (e.g., waiting `RD = 50 ms` or `CAD = 250 ms`), satisfying $G_O = K_\pi + G_P$ identically across all jointly eligible trials.
+$K_\pi = C_\pi - C_O$ quantifies the latency cost imposed by the reference policy's non-clairvoyance (`RD = 50 ms`, `CAD = 250 ms`, and `SERVICE_AWARE` `HTTPS`/`SVCB` waiting), satisfying $G_O = K_\pi + G_P$ identically across all jointly eligible trials (`oracle_service_gating_mode = "__ORACLE_MODE__"`). Because the clairvoyant oracle intentionally omits `HTTPS`/`SVCB` gating ($C_O = \min_{f \in \mathcal{V}_O}(A_f + H_f)$), $K_\pi$ includes any policy service-gating wait $L_0 - A_0$ whenever $B_H > A_0$.
 
 ## 10. Reference Simulator
 `research/racog/reference_simulator.py` implements an event-driven discrete-event priority queue covering 13 event types with declared deterministic tie-breaking (`HANDSHAKE_SUCCESS` < `EXPLICIT_CONNECTION_FAILURE` < `DNS_ARRIVAL` < `RD_EXPIRATION` < `CAD_EXPIRATION`). Policies `D04-TCP-RD50-CAD250-FT`, `FR-D10`, and `FR-D100` are evaluated distinctly.
 
 ## 11. DNS and Service-Record Readiness
-`research/racog/dns_extractor.py` dissects `A`, `AAAA`, `HTTPS` (RR 65), and `SVCB` (RR 64) via TShark 4.2.2, decoupling answer record type from IP transport family, detecting reused TIDs, duplicate responses, truncated UDP, DNS-over-TCP, CNAMEs, and unsupported SVCB parameters (`AliasMode`, `ipv4hint`/`ipv6hint`, `ech`, non-default `TargetName`/`Port`). Both `SERVICE_AWARE` and conditional `A_AAAA_ONLY` models are implemented.
+`research/racog/dns_extractor.py` dissects `A`, `AAAA`, `HTTPS` (RR 65), and `SVCB` (RR 64) via TShark 4.2.2, decoupling answer record type from IP transport family, detecting reused TIDs, duplicate responses, truncated UDP, DNS-over-TCP, CNAMEs, and unsupported SVCB parameters (`AliasMode`, `ipv4hint`/`ipv6hint`, `ech`, non-default `TargetName`/`Port`). Retrospective `SERVICE_AWARE` replay is strictly **conditional on observed client-generated DNS events** ($Q_4, Q_6, Q_H$ and responses); it is not a complete counterfactual model of another client's DNS query scheduler. `A_AAAA_ONLY` is retained separately as a conditional sensitivity model. Three HTTPS intervals are reported distinctly: initiation delay ($Q_H - Q$), matched transaction RTT ($A_H - Q_H$), and total answer availability ($A_H - Q$).
 
-## 12. Packet-Level Extraction Methodology
-`research/racog/tcp_extractor.py` enforces RFC 9293 §3.5 sequence-validated 3-way handshake tracking, SYN retransmission invariance, RFC 5961 §3.2 RST validation, root `GET /` HTTP flow correlation, separate recording of earliest completed handshake vs primary HTTP flow, and distinction between pre-primary ancillary `/favicon.ico` streams and post-GET speculative socket reuse (`RACE_MEMBERSHIP_UNCERTAIN`).
+## 12. Packet-Level Extraction Methodology & Independent Eligibility
+`research/racog/tcp_extractor.py` enforces RFC 9293 §3.5 sequence-validated 3-way handshake tracking, SYN retransmission invariance, RFC 5961 §3.2 RST validation, root `GET /` HTTP flow correlation, separate recording of earliest completed handshake vs primary HTTP flow, and distinction between pre-primary ancillary `/favicon.ico` streams and post-GET speculative socket reuse (`RACE_MEMBERSHIP_UNCERTAIN`). Five independent eligibility indicators are tracked per trial: Total `RACOG-P` (`__ELIG_P__/560`), Total `RACOG-O` (`__ELIG_O__/560`), Complete Arithmetic Decomposition (`__ELIG_DECOMP__/560`), Strict Supported Chronology (`__ELIG_STRICT__/560`, excluding `__UNCERTAIN__` uncertain trials), and Fallback-Specific Interpretation (`__ELIG_FB__/560`). Progression deviation $\Delta_F$ is not universally labelled an internal browser fallback timer unless fallback chronology holds.
 
-## 13. Independent Controlled Validation Client
-`research/racog/reference_client/` implements **RVC**, a standalone `asyncio`/raw-socket client with zero imports from `reference_simulator.py` or `reference_policy.py`, supporting 13 non-negative variants (`RVC-BASE`, `RVC-CAD150..350`, `RVC-RD0..150`, `RVC-WAITALL`, `RVC-DISPATCH50/100`, `RVC-FR-D10/100`). Software execution over localhost UDP DNS + TCP HTTP loopback is verified in deterministic tests (`test_rvc_loopback_software_execution`).
+## 13. Independent Controlled Validation Client & Confined E5 Responder
+`research/racog/reference_client/` implements **RVC**, a standalone `asyncio`/raw-socket client with zero imports from `reference_simulator.py` or `reference_policy.py`, supporting 13 non-negative variants (`RVC-BASE`, `RVC-CAD150..350`, `RVC-RD0..150`, `RVC-WAITALL`, `RVC-DISPATCH50/100`, `RVC-FR-D10/100`). RVC explicitly separates configured targets (`configured_timers`, `intended_deadlines_ms`), realized in-process telemetry (`realized_telemetry_ms`), and bracketed `CLOCK_MONOTONIC`/`CLOCK_REALTIME` clock mappings (`clock_drift_bound_ms`, `comparison_rule="WITHIN_CLOCK_INTERVALS_AND_BRACKETED_CLOCK_MAPPING"`), with process execution jitter accounted for in $u_c$. `research/racog/experimental_dns_responder.py` provides a confined `AA=1, RA=0` E5/E7 responder (`0–5000 ms` per-qtype delays, zero upstream forwarding, loopback fixture gated behind `allow_loopback_fixture=True`). Software execution over localhost DNS + TCP HTTP loopback is verified in deterministic unit tests.
 
 ## 14. Calibration Methodology
 `research/racog/calibration.py` implements forced-family handshake median summarization (`Hf = median(valid)`), strict zero-success protection (`median=None`), combined standard uncertainty budgeting $u_c$, and bootstrap uncertainty propagation through the full simulator. **Live lab calibration (Gate D) could not execute due to non-interactive privilege/helper blockers.**
@@ -460,22 +562,24 @@ Across 560 valid original trials (`280` historical + `280` partner) plus `2` exc
 - **Reconciliation**: 0 discrepancies across all 562 attempts against accepted `attempts.csv` ledgers.
 - **Historical `D04-FT` (`n=240` eligible)**: overall mean `GP = __H_GP__ ms` (`ΔI = __H_DI__`, `ΔF = __H_DF__`, `ΔS = __H_DS__`, `ΔT = __H_DT__`), mean `GO = __H_GO__ ms`, mean `Kπ = __H_KPI__ ms`.
 - **Partner `D04-FT` (`n=240` eligible)**: overall mean `GP = __P_GP__ ms` (`ΔI = __P_DI__`, `ΔF = __P_DF__`, `ΔS = __P_DS__`, `ΔT = __P_DT__`), mean `GO = __P_GO__ ms`, mean `Kπ = __P_KPI__ ms`.
-- See `racog_scientific_findings.md` and `racog_campaign_statistics.csv` for complete cell-level breakdowns.
+- All mean decompositions within every population stratum enforce exact sample equality (`n_decomp == n_eligible`, mean decomposition residual = `0.0000 ms`).
+- See `racog_scientific_findings.md`, `racog_campaign_statistics.csv` (`ALL_ELIGIBLE_TOTAL`), `racog_population_statistics.csv` (all 4 populations with independent per-family BH FDR), and `racog_trial_eligibility_inventory.csv` (`562` attempts) for complete cell-level breakdowns.
 
-## 17. Ground-Truth Validation Results
-**Gate E (Live Confirmatory RVC Validation) is BLOCKED** by the same host-privilege and helper-confinement boundaries blocking Gate D (`sudo -n` topology setup denied; `privileged_helper.py` disallows arbitrary Python clients and `curl -4/-6 --resolve`). Therefore, no empirical E1–E8 ground-truth recovery figures are reported. Deterministic software verification (`28/28` unit tests) passes.
+## 17. Ground-Truth Validation & Pre-Existing Baseline Lab Suite Reconciliation
+**Gate E (Live Confirmatory RVC Validation) is BLOCKED** by host-privilege and helper-confinement boundaries blocking Gate D (`sudo -n` topology setup denied; `privileged_helper.py` disallows arbitrary Python clients, `curl -4/-6 --resolve`, and runtime HTTPS/SVCB DNS delay rules). Therefore, no empirical E1–E8 ground-truth recovery figures are reported. Deterministic `research/racog/tests/` software verification passes offline without weakening any baseline tests. Separately, 10 pre-existing `lab/tests/` failures (9 failures + 1 error) were reproduced identically on baseline `3bfb215c6f368f3c9fe965d6ba24270b98e6b661` and candidate `research/racog-timing-metric` due to torn-down `ps028-*` netns/environment prerequisites (`BASELINE_FAILURE_RECONCILIATION.md`).
 
 ## 18. Known-Deviation Recovery Results
-Pending authorized live execution of E2 (`CAD` sweep) and E3–E4 (`RD` / dispatch sweep) under `RACOG_VALIDATION_PROTOCOL.md`. The statistical recovery evaluator (`validation_analysis.py`) is implemented and unit-tested.
+Pending authorized live execution of E2 (`CAD` sweep) and E3–E4 (`RD` / dispatch sweep) under `RACOG_VALIDATION_PROTOCOL.md`. Dual configured-vs-realized ground-truth recovery evaluation (`validation_analysis.py:evaluate_dual_ground_truth_recovery`) is implemented and unit-tested.
 
 ## 19. Campaign Repeatability
-Across 12 testable `scenario x browser` cells (`S0–S4, S6`):
-- Chrome cells replicate tightly (`|Partner - Historical|` mean `GP` diff $\le 1.89\text{ ms}$, all BH $q \ge 0.296$).
-- Firefox `S2` (`+73.22 ms`, $p=0.00163, q=0.0195$) and `S4` (`+39.00 ms` `GP`, $p=0.0179, q=0.0668$; `+68.28 ms` `ΔF`, $p=0.00364, q=0.0218$) diverge significantly in connection progression (`ΔF`).
+Across 12 testable `scenario x browser` cells (`S0–S4, S6`, `n=20/cell`) under `ALL_ELIGIBLE_TOTAL` with independent 12-test per-metric BH FDR (5% level):
+- Chrome cells show small observed differences (`|Partner - Historical|` mean `GP` diff $\le 1.89\text{ ms}$, all BH $q \ge 0.296$); non-rejection in $n=20$ cells does **not** prove formal statistical equivalence (which requires a prespecified equivalence bound).
+- Firefox `S2` exhibits statistically significant repeatability divergence in `GP` (`__S2_FF_GP__ ms`, $p=__S2_FF_GP_P__$, BH $q=__S2_FF_GP_Q__$) and $\Delta_F$ (`__S2_FF_DF__ ms`, $p=__S2_FF_DF_P__$, BH $q=__S2_FF_DF_Q__$).
+- Firefox `S4` shows a nominal `GP` difference (`__S4_FF_GP__ ms`, $p=__S4_FF_GP_P__$) that is **NOT statistically significant at 5% BH FDR** ($q=__S4_FF_GP_Q__ \ge 0.05$), while progression interval $\Delta_F$ reaches FDR significance (`__S4_FF_DF__ ms`, $p=__S4_FF_DF_P__$, BH $q=__S4_FF_DF_Q__$). Furthermore, under `STRICT_SUPPORTED_CHRONOLOGY` (excluding `__S4_FF_UNCERT__/40` `RACE_MEMBERSHIP_UNCERTAIN` trials, leaving `n=6` total in `S4` Firefox) and `FALLBACK_INTERPRETATION_ELIGIBLE` (leaving `n=5/40` total in `S4` Firefox), sample sizes are severely reduced (`n_eligible=0` or `n<=5` per campaign), so `S4` Firefox `ΔF` cannot be cleanly interpreted as an isolated internal fallback timer.
 
 ## 20. Browser-Specific Findings
-1. **DNS Query Ordering & Service-Record Sensitivity**: Chrome sends `HTTPS -> AAAA -> A` before TCP launch (`ΔI ≈ +3 to +4 ms` in S0–S4). Firefox sends `A -> AAAA` and launches TCP immediately before querying `HTTPS` (`ΔI ≈ -48 ms` under `SERVICE_AWARE` vs `~+2 ms` under `A_AAAA_ONLY`).
-2. **Speculative Multi-Socket Behavior**: 52 Firefox trials exhibited `EARLIEST_SYN_LATER_SERVED_FAVICON` and 19 Firefox trials had `primary_differs_from_earliest_completed = True` (0 in Chrome).
+1. **Conditional DNS Query Timing (`HTTPS` Delay vs RTT)**: Conditioned on observed queries, Chrome (`n=__CH_N__`) initiates `HTTPS` immediately with `A`/`AAAA` (median `Q_H - Q = __CH_QH_Q__ ms`, `Q_H - A_0 = __CH_QH_A0__ ms`; matched `HTTPS` RTT `A_H - Q_H = __CH_RTT__ ms`, `A_H - Q = __CH_AH_Q__ ms`), yielding `ΔI ≈ +3 to +4 ms` in S0–S4. Firefox (`n=__FF_N__`) exhibits median `Q_H - Q = __FF_QH_Q__ ms` (`Q_H - A_0 = __FF_QH_A0__ ms`) vs tiny matched `HTTPS` RTT `A_H - Q_H = __FF_RTT__ ms` (total `A_H - Q = __FF_AH_Q__ ms`), producing `ΔI ≈ -48 ms` under `SERVICE_AWARE` vs `~+2 ms` under `A_AAAA_ONLY`. This documents observed packet timing rather than inferring unobservable browser-internal scheduling logic.
+2. **Speculative Multi-Socket Behavior**: `__UNCERTAIN__` FT-eligible trials carry `RACE_MEMBERSHIP_UNCERTAIN` (`52` Firefox `EARLIEST_SYN_LATER_SERVED_FAVICON`; `__S4_FF_UNCERT__/40` in `S4` Firefox), and `19` Firefox trials had `primary_differs_from_earliest_completed = True` (`0` in Chrome).
 3. **S2 Active RST Response**: Chrome falls back immediately (`GP ≈ -245 ms`), whereas Firefox waits significantly longer (`-119 ms` Historical vs `-46 ms` Partner).
 
 ## 21. Reference Sensitivity
@@ -536,6 +640,36 @@ RACOG v0.3 establishes a mathematically rigorous, packet-derived, DNS-readiness-
         "__P_DT__": str(p_ov.get("mean_delta_t_ms", "N/A")),
         "__P_GO__": str(p_ov.get("mean_go_ms", "N/A")),
         "__P_KPI__": str(p_ov.get("mean_kpi_ms", "N/A")),
+        "__ORACLE_MODE__": str(ft_ind.get("oracle_service_gating_mode", "OMITTED_UNCONSTRAINED_ORACLE")),
+        "__ELIG_P__": str(ft_ind.get("total_racog_p_eligible", 480)),
+        "__ELIG_O__": str(ft_ind.get("total_racog_o_eligible", 480)),
+        "__ELIG_DECOMP__": str(ft_ind.get("decomposition_arithmetic_eligible", 480)),
+        "__ELIG_STRICT__": str(ft_ind.get("supported_component_interpretation_eligible", 427)),
+        "__ELIG_FB__": str(ft_ind.get("fallback_interpretation_eligible", 125)),
+        "__UNCERTAIN__": str(ft_ind.get("ft_eligible_race_membership_uncertain", 53)),
+        "__S4_FF_UNCERT__": str(ft_ind.get("s4_firefox_race_uncertain", 34)),
+        "__S2_FF_GP__": _f2(s2_ff_gp.get("mean_diff_b_minus_a"), signed=True),
+        "__S2_FF_GP_P__": _f4(s2_ff_gp.get("p_value")),
+        "__S2_FF_GP_Q__": _f4(s2_ff_gp.get("q_value_bh")),
+        "__S2_FF_DF__": _f2(s2_ff_df.get("mean_diff_b_minus_a"), signed=True),
+        "__S2_FF_DF_P__": _f4(s2_ff_df.get("p_value")),
+        "__S2_FF_DF_Q__": _f4(s2_ff_df.get("q_value_bh")),
+        "__S4_FF_GP__": _f2(s4_ff_gp.get("mean_diff_b_minus_a"), signed=True),
+        "__S4_FF_GP_P__": _f4(s4_ff_gp.get("p_value")),
+        "__S4_FF_GP_Q__": _f4(s4_ff_gp.get("q_value_bh")),
+        "__S4_FF_DF__": _f2(s4_ff_df.get("mean_diff_b_minus_a"), signed=True),
+        "__S4_FF_DF_P__": _f4(s4_ff_df.get("p_value")),
+        "__S4_FF_DF_Q__": _f4(s4_ff_df.get("q_value_bh")),
+        "__CH_N__": str(ch_h.get("n_trials", 280)),
+        "__CH_QH_Q__": _f2(ch_h.get("https_query_initiation_delay_ms_median")),
+        "__CH_QH_A0__": _f2(ch_h.get("https_query_after_a0_ms_median")),
+        "__CH_RTT__": _f2(ch_h.get("matched_https_rtt_ms_median")),
+        "__CH_AH_Q__": _f2(ch_h.get("https_answer_availability_interval_ms_median")),
+        "__FF_N__": str(ff_h.get("n_trials", 280)),
+        "__FF_QH_Q__": _f2(ff_h.get("https_query_initiation_delay_ms_median")),
+        "__FF_QH_A0__": _f2(ff_h.get("https_query_after_a0_ms_median")),
+        "__FF_RTT__": _f2(ff_h.get("matched_https_rtt_ms_median")),
+        "__FF_AH_Q__": _f2(ff_h.get("https_answer_availability_interval_ms_median")),
         "__FIG_LIST__": fig_list_md,
     }
     report_md = report_template
@@ -631,7 +765,7 @@ def main() -> int:
                 "status": "VALIDATION_PENDING_BLOCKED",
                 "calibration_executed": False,
                 "confirmatory_validation_executed": False,
-                "reason": "PS-028 netns topology is torn down and non-interactive sudo/helper confinement prevents provisioning netns, curl -4/-6 --resolve calibration, RVC netns execution, and HTTPS/SVCB DNS delay injection.",
+                "reason": "PS-028 netns topology is torn down and non-interactive sudo/helper confinement prevents provisioning netns, curl -4/-6 --resolve calibration, RVC netns execution, and interactive port-53 switch to experimental_dns_responder.py inside ps028-rt.",
             },
             indent=2,
         ) + "\n",
@@ -641,7 +775,7 @@ def main() -> int:
     blockers = {
         "topology_present": False,
         "sudo_noninteractive_topology": "BLOCKED (sudo -n setup_topology.sh requires interactive root password)",
-        "helper_confinement": "BLOCKED (/usr/local/libexec/ps028/privileged_helper.py fa673daf does not authorize curl -4/-6 --resolve, arbitrary Python RVC inside ps028-cl, or HTTPS/SVCB delay rules in dns_server.py)",
+        "helper_confinement": "BLOCKED (/usr/local/libexec/ps028/privileged_helper.py fa673daf does not authorize curl -4/-6 --resolve, arbitrary Python RVC inside ps028-cl, or live port-53 switch from dns_server.py to research/racog/experimental_dns_responder.py)",
     }
 
     _build_reference_profiles_json(out_dir)

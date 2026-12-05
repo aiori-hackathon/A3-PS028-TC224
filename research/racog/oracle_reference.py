@@ -18,8 +18,15 @@ def compute_clairvoyant_oracle(
     origin_s: float,
 ) -> OracleResult:
     """
-    Computes CO = min(Af + Hf) over viable paths under the declared oracle model.
-    Explicitly an estimated clairvoyant oracle-regret benchmark, not an observed counterfactual.
+    Computes CO = min(Af + Hf) over viable paths under the declared clairvoyant oracle model.
+
+    Oracle Service-Readiness Assumption (`OMITTED_UNCONSTRAINED_ORACLE`):
+    The clairvoyant oracle intentionally omits HTTPS/SVCB service-record gating (assuming
+    an omniscient endpoint knows valid host connectivity and parameters once A/AAAA arrives).
+    Consequently, when the non-clairvoyant policy reference `pi` waits for B_H (or RD=50ms
+    before HTTPS settles), modelled policy cost K_pi = C_pi - C_O includes that policy
+    service-readiness waiting cost in addition to preferred-family RD/CAD waiting cost.
+    Explicitly an estimated oracle-regret benchmark, never an observed counterfactual.
     """
     if handshake_ref.is_stochastic:
         return OracleResult(
@@ -27,6 +34,7 @@ def compute_clairvoyant_oracle(
             reason="Stochastic loss scenario is excluded from deterministic oracle reference.",
             c_o_ms=None,
             oracle_family=None,
+            oracle_service_gating_mode="OMITTED_UNCONSTRAINED_ORACLE",
         )
 
     if dns_summary.ambiguity_reasons:
@@ -35,6 +43,7 @@ def compute_clairvoyant_oracle(
             reason=f"DNS ambiguity prevents unambiguous Af: {', '.join(dns_summary.ambiguity_reasons)}",
             c_o_ms=None,
             oracle_family=None,
+            oracle_service_gating_mode="OMITTED_UNCONSTRAINED_ORACLE",
         )
 
     candidates: list[Tuple[float, int, str]] = []
@@ -52,12 +61,14 @@ def compute_clairvoyant_oracle(
                 reason="No positive DNS address arrival for any viable path.",
                 c_o_ms=None,
                 oracle_family=None,
+                oracle_service_gating_mode="OMITTED_UNCONSTRAINED_ORACLE",
             )
         return OracleResult(
             eligibility=EligibilityStatus.CONNECTION_FAILED,
             reason="No viable family with positive DNS arrival under oracle model.",
             c_o_ms=None,
             oracle_family=None,
+            oracle_service_gating_mode="OMITTED_UNCONSTRAINED_ORACLE",
         )
 
     candidates.sort(key=lambda item: (item[0], item[1]))
@@ -67,4 +78,5 @@ def compute_clairvoyant_oracle(
         reason="OK",
         c_o_ms=c_o_ms,
         oracle_family=o_fam,
+        oracle_service_gating_mode="OMITTED_UNCONSTRAINED_ORACLE",
     )

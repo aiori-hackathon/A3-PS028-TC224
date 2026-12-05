@@ -233,6 +233,7 @@ class OracleResult:
     reason: str
     c_o_ms: Optional[float]
     oracle_family: Optional[str]
+    oracle_service_gating_mode: str = "OMITTED_UNCONSTRAINED_ORACLE"
 
 
 @dataclass
@@ -265,6 +266,10 @@ class RacogMetricsResult:
     lp_ms: Optional[float]
     p_family: Optional[str]
     o_family: Optional[str]
+    decomposition_arithmetic_eligible: bool = False
+    supported_component_interpretation_eligible: bool = False
+    supported_component_interpretation_note: str = ""
+    oracle_service_gating_mode: str = "OMITTED_UNCONSTRAINED_ORACLE"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

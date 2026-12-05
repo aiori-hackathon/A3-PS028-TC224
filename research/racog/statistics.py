@@ -17,6 +17,52 @@ from research.stats_utils import (
 
 COMPONENT_KEYS = ("gp_ms", "go_ms", "k_pi_ms", "delta_i_ms", "delta_f_ms", "delta_s_ms", "delta_t_ms")
 
+POPULATION_RULES: Dict[str, str] = {
+    "ALL_ELIGIBLE_TOTAL": "racog_p_eligibility == ELIGIBLE (total policy-relative gap & complete algebraic decomposition)",
+    "COMPLETE_DECOMPOSITION": "racog_p_eligibility == ELIGIBLE and all 4 decomposition components finite with |residual| < 1e-6",
+    "STRICT_SUPPORTED_CHRONOLOGY": "COMPLETE_DECOMPOSITION and supported_component_interpretation_eligible (excludes RACE_MEMBERSHIP_UNCERTAIN)",
+    "FALLBACK_INTERPRETATION_ELIGIBLE": "STRICT_SUPPORTED_CHRONOLOGY and fallback_interpretation_eligible (valid opposing-family fallback chronology)",
+}
+
+
+def row_matches_population(row: Dict[str, Any], population_scope: str) -> bool:
+    """Evaluates whether a trial row belongs to the declared analytical population."""
+    if row.get("racog_p_eligibility") != "ELIGIBLE":
+        return False
+    has_all_comp = all(
+        row.get(k) is not None and math.isfinite(float(row[k]))
+        for k in ("gp_ms", "delta_i_ms", "delta_f_ms", "delta_s_ms", "delta_t_ms")
+    )
+    if population_scope == "ALL_ELIGIBLE_TOTAL":
+        return has_all_comp
+    if not has_all_comp:
+        return False
+    arith_ok = row.get("decomposition_arithmetic_eligible")
+    if arith_ok is not None and str(arith_ok).lower() not in ("true", "1"):
+        return False
+    if population_scope == "COMPLETE_DECOMPOSITION":
+        return True
+
+    # Strict supported chronology requires no uncertainty flags on Delta_I / Delta_F
+    uncertain = row.get("race_membership_uncertain")
+    if uncertain is True or str(uncertain).lower() == "true":
+        return False
+    for ck in ("delta_i_eligibility", "delta_f_eligibility", "delta_s_eligibility", "delta_t_eligibility"):
+        cv = row.get(ck)
+        if cv is not None and cv != "ELIGIBLE":
+            return False
+    supp = row.get("supported_component_interpretation_eligible")
+    if supp is not None and str(supp).lower() not in ("true", "1"):
+        return False
+    if population_scope == "STRICT_SUPPORTED_CHRONOLOGY":
+        return True
+
+    if population_scope == "FALLBACK_INTERPRETATION_ELIGIBLE":
+        fb = row.get("fallback_interpretation_eligible")
+        return fb is True or str(fb).lower() == "true"
+
+    raise ValueError(f"Unknown population_scope: {population_scope!r}")
+
 
 def joint_component_bootstrap_ci(
     rows: Sequence[Dict[str, Any]],
@@ -74,27 +120,38 @@ def summarize_stratum_racog(
     rows: Sequence[Dict[str, Any]],
     n_iters: int = 2000,
     seed: int = 20261204,
+    population_scope: str = "ALL_ELIGIBLE_TOTAL",
 ) -> Dict[str, Any]:
     """
-    Computes descriptive & additive mean decomposition summary for one stratum.
+    Computes descriptive & additive mean decomposition summary for one stratum
+    under an explicit population rule (`ALL_ELIGIBLE_TOTAL`, `COMPLETE_DECOMPOSITION`,
+    `STRICT_SUPPORTED_CHRONOLOGY`, or `FALLBACK_INTERPRETATION_ELIGIBLE`).
+    All four components are averaged over the exact same selected `elig_rows` denominator.
     Uses mean/median/IQR/SD/min/max (never p95 as primary statistic for n=20 cells).
     """
     n_original = len(rows)
-    elig_rows = [
-        r for r in rows
-        if r.get("racog_p_eligibility") == "ELIGIBLE"
-        and all(r.get(k) is not None for k in ("gp_ms", "delta_i_ms", "delta_f_ms", "delta_s_ms", "delta_t_ms"))
-    ]
+    elig_rows = [r for r in rows if row_matches_population(r, population_scope)]
     n_eligible = len(elig_rows)
     n_ineligible = n_original - n_eligible
     inelig_reasons = Counter(
-        str(r.get("racog_p_eligibility", "UNKNOWN"))
+        (
+            str(r.get("racog_p_eligibility", "UNKNOWN"))
+            if r.get("racog_p_eligibility") != "ELIGIBLE"
+            else (
+                f"UNCERTAIN_RACE:{r.get('race_uncertainty_reason') or r.get('delta_i_eligibility', 'UNCERTAIN')}"
+                if population_scope in ("STRICT_SUPPORTED_CHRONOLOGY", "FALLBACK_INTERPRETATION_ELIGIBLE")
+                and (r.get("race_membership_uncertain") is True or str(r.get("race_membership_uncertain")).lower() == "true")
+                else f"EXCLUDED_BY_{population_scope}"
+            )
+        )
         for r in rows
-        if r.get("racog_p_eligibility") != "ELIGIBLE"
+        if not row_matches_population(r, population_scope)
     )
 
     if n_eligible == 0:
         return {
+            "population_scope": population_scope,
+            "eligibility_rule": POPULATION_RULES.get(population_scope, population_scope),
             "n_original": n_original,
             "n_eligible": 0,
             "n_ineligible": n_ineligible,
@@ -139,6 +196,8 @@ def summarize_stratum_racog(
 
     cis = joint_component_bootstrap_ci(elig_rows, n_iters=n_iters, seed=seed)
     return {
+        "population_scope": population_scope,
+        "eligibility_rule": POPULATION_RULES.get(population_scope, population_scope),
         "n_original": n_original,
         "n_eligible": n_eligible,
         "n_ineligible": n_ineligible,
@@ -175,13 +234,15 @@ def compare_two_groups_jointly(
     metric_keys: Sequence[str] = ("gp_ms", "delta_i_ms", "delta_f_ms", "delta_s_ms", "delta_t_ms"),
     n_iters: int = 2000,
     seed: int = 20261204,
+    population_scope: str = "ALL_ELIGIBLE_TOTAL",
 ) -> Dict[str, Dict[str, Any]]:
     """
     Compares group_b - group_a (e.g., Partner - Historical, or Firefox - Chrome)
-    with joint component resampling, Cliff's delta, Hodges-Lehmann shift, and Mann-Whitney U.
+    within a declared analytical population (`population_scope`), computing joint
+    component resampling, Cliff's delta, Hodges-Lehmann shift, and Mann-Whitney U.
     """
-    elig_a = [r for r in group_a_rows if r.get("racog_p_eligibility") == "ELIGIBLE"]
-    elig_b = [r for r in group_b_rows if r.get("racog_p_eligibility") == "ELIGIBLE"]
+    elig_a = [r for r in group_a_rows if row_matches_population(r, population_scope)]
+    elig_b = [r for r in group_b_rows if row_matches_population(r, population_scope)]
 
     rng = random.Random(seed)
     boot_diffs: Dict[str, List[float]] = {k: [] for k in metric_keys}
@@ -247,14 +308,28 @@ def compare_two_groups_jointly(
     return results
 
 
-def apply_per_metric_bh_fdr(rows: List[Dict[str, Any]], family_key: str = "metric") -> None:
-    """Applies Benjamini-Hochberg FDR across testable strata separately per metric family."""
-    by_fam: Dict[str, List[int]] = defaultdict(list)
+def apply_per_metric_bh_fdr(
+    rows: List[Dict[str, Any]],
+    family_key: str = "metric",
+    population_key: Optional[str] = "population_scope",
+    family_prefix: str = "",
+) -> None:
+    """
+    Applies Benjamini-Hochberg FDR independently per `(population_scope, metric)` family
+    and records `fdr_family_name` and `fdr_family_size` so adjusted q-values are never
+    transferred across distinct analytical populations or hypotheses families.
+    """
+    by_fam: Dict[Tuple[str, str], List[int]] = defaultdict(list)
     for idx, row in enumerate(rows):
         if row.get("p_value") is not None:
-            by_fam[str(row.get(family_key, ""))].append(idx)
-    for idxs in by_fam.values():
+            pop = str(row.get(population_key, "ALL_ELIGIBLE_TOTAL")) if population_key else "ALL_ELIGIBLE_TOTAL"
+            met = str(row.get(family_key, ""))
+            by_fam[(pop, met)].append(idx)
+    for (pop, met), idxs in by_fam.items():
         pvals = [float(rows[i]["p_value"]) for i in idxs]
         qvals = benjamini_hochberg(pvals)
+        fam_name = f"{family_prefix}{pop}:{met}" if family_prefix else f"{pop}:{met}"
         for i, qv in zip(idxs, qvals):
             rows[i]["q_value_bh"] = round(qv, 6)
+            rows[i]["fdr_family_name"] = fam_name
+            rows[i]["fdr_family_size"] = len(idxs)
