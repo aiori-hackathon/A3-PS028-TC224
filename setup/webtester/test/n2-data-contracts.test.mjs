@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveCampaignEntry, assertFiniteOrNullMetrics } from '../src/lib/n2-data-contracts.ts';
+import { resolveCampaignEntry, assertFiniteOrNullMetrics, SUPPORTED_TRIAL_BUNDLE_SCHEMAS } from '../src/lib/n2-data-contracts.ts';
 
 test('resolveCampaignEntry rejects unknown or duplicate campaigns without silent fallback', () => {
   const registry = {
@@ -27,4 +27,10 @@ test('assertFiniteOrNullMetrics allows null and finite numbers, rejects NaN/stri
   assertFiniteOrNullMetrics({ t_connect_ms: 20.5, cad_ms: null });
   assert.throws(() => assertFiniteOrNullMetrics({ cad_ms: Number.NaN }), /Invalid metric value/);
   assert.throws(() => assertFiniteOrNullMetrics({ cad_ms: 'STRUCTURALLY_INAPPLICABLE' }), /Invalid metric value/);
+});
+
+test('SUPPORTED_TRIAL_BUNDLE_SCHEMAS accepts v1 and v1.1 and rejects unknown versions', () => {
+  assert.ok(SUPPORTED_TRIAL_BUNDLE_SCHEMAS.has('ps028-n2-sanitized-trial-bundle-v1'));
+  assert.ok(SUPPORTED_TRIAL_BUNDLE_SCHEMAS.has('ps028-n2-sanitized-trial-bundle-v1.1'));
+  assert.ok(!SUPPORTED_TRIAL_BUNDLE_SCHEMAS.has('ps028-n2-sanitized-trial-bundle-v99'));
 });

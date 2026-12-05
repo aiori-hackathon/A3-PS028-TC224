@@ -13,6 +13,7 @@ from research.prepare_n2_data import (
     COMPARATIVE_SCHEMA,
     REGISTRY_SCHEMA,
     _make_public_trial_id,
+    _sanitize_timeline_events,
     _scan_prohibited,
     validate_n2_public_bundle,
 )
@@ -165,6 +166,65 @@ class TestN2DataFoundation(unittest.TestCase):
             comp_p.write_text(json.dumps(comp_bad), encoding="utf-8")
             with self.assertRaises(ValueError):
                 validate_n2_public_bundle(root)
+
+    def test_sanitize_timeline_events_authoritative_csv_mapping_and_decimal_timing(self) -> None:
+        raw_evs = [
+            {
+                "event_source": "HARNESS",
+                "event_timestamp_epoch": "1793307265.000100",
+                "event_type": "TRIAL_START",
+                "address_family": "",
+                "tcp_stream": "",
+                "frame_number": "",
+                "details": "Harness initiates trial setup",
+            },
+            {
+                "event_source": "PCAP",
+                "event_timestamp_epoch": "1793307265.000100",
+                "event_type": "TCP_SYN",
+                "address_family": "IPv6",
+                "tcp_stream": "0",
+                "frame_number": "12",
+                "details": "IPv6 SYN",
+            },
+            {
+                "event_source": "BROWSER_TELEMETRY",
+                "event_timestamp_epoch": "1793307265.505050",
+                "event_type": "SOCKET_CONNECT",
+                "address_family": "",
+                "tcp_stream": "",
+                "frame_number": "",
+                "details": "Socket connect",
+            },
+        ]
+        sanitized, time_origin = _sanitize_timeline_events(raw_evs, "ps028-oct-S0-chrome-r01")
+        self.assertEqual(time_origin, "TRIAL_FIRST_EVENT")
+        self.assertEqual(len(sanitized), 3)
+        self.assertEqual(sanitized[0]["source"], "HARNESS")
+        self.assertEqual(sanitized[0]["relative_ms"], 0.0)
+        self.assertIsNone(sanitized[0]["family"])
+        self.assertIsNone(sanitized[0]["stream_id"])
+        # Tied timestamp & stream ID "0" preserved
+        self.assertEqual(sanitized[1]["source"], "PCAP")
+        self.assertEqual(sanitized[1]["relative_ms"], 0.0)
+        self.assertEqual(sanitized[1]["family"], "IPv6")
+        self.assertEqual(sanitized[1]["stream_id"], "0")
+        self.assertEqual(sanitized[1]["frame_number"], 12)
+        # Decimal precision
+        self.assertEqual(sanitized[2]["source"], "BROWSER_TELEMETRY")
+        self.assertEqual(sanitized[2]["relative_ms"], 504.95)
+
+    def test_sanitize_timeline_events_rejects_conflicts_and_unsupported_sources(self) -> None:
+        with self.assertRaises(ValueError):
+            _sanitize_timeline_events(
+                [{"event_source": "PCAP", "source": "HARNESS", "event_type": "TCP_SYN"}],
+                "ps028-oct-S0-chrome-r01",
+            )
+        with self.assertRaises(ValueError):
+            _sanitize_timeline_events(
+                [{"event_source": "BOGUS_SOURCE", "event_type": "TCP_SYN"}],
+                "ps028-oct-S0-chrome-r01",
+            )
 
 
 if __name__ == "__main__":

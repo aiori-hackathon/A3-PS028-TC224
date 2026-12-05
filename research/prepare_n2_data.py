@@ -23,6 +23,7 @@ import math
 import re
 import sys
 from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -38,10 +39,96 @@ from research.analyze_replication import (
 )
 
 REGISTRY_SCHEMA = "ps028-n2-campaign-registry-v1"
-TRIAL_BUNDLE_SCHEMA = "ps028-n2-sanitized-trial-bundle-v1"
+TRIAL_BUNDLE_SCHEMA = "ps028-n2-sanitized-trial-bundle-v1.1"
+SUPPORTED_TRIAL_BUNDLE_SCHEMAS = {
+    "ps028-n2-sanitized-trial-bundle-v1",
+    "ps028-n2-sanitized-trial-bundle-v1.1",
+}
+PREDECESSOR_CANDIDATE_MANIFEST_SHA256 = "49da4668dc157fb2b20959a1ec1a50f66ba40614b6778216bfc8cff8c81812eb"
 ANALYTICS_SCHEMA = "ps028-n2-campaign-analytics-v1"
 COMPARATIVE_SCHEMA = "ps028-n2-comparative-research-v1"
 ECDF_BUNDLE_SCHEMA = "ps028-n2-ecdf-bundle-v1"
+
+VALID_EVENT_SOURCES = {"HARNESS", "PCAP", "BROWSER_TELEMETRY"}
+VALID_ADDRESS_FAMILIES = {"IPv4", "IPv6"}
+
+
+def _pick_non_conflicting(ev: Dict[str, Any], primary_key: str, alt_key: str) -> Optional[str]:
+    has_p = primary_key in ev and ev[primary_key] not in (None, "")
+    has_a = alt_key in ev and ev[alt_key] not in (None, "")
+    if has_p and has_a:
+        pv = str(ev[primary_key]).strip()
+        av = str(ev[alt_key]).strip()
+        if pv != av:
+            raise ValueError(f"Conflicting {primary_key}={pv!r} vs {alt_key}={av!r}")
+        return pv
+    if has_p:
+        return str(ev[primary_key]).strip()
+    if has_a:
+        return str(ev[alt_key]).strip()
+    return None
+
+
+def _sanitize_timeline_events(raw_evs: List[Dict[str, Any]], pub_tid: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Convert authoritative Phase C timeline rows into privacy-safe v1.1 timeline events."""
+    epochs: List[Decimal] = []
+    for ev in raw_evs:
+        ep_raw = ev.get("event_timestamp_epoch")
+        if ep_raw not in (None, ""):
+            epochs.append(Decimal(str(ep_raw).strip()))
+
+    t0_epoch = min(epochs) if epochs else None
+    time_origin = "TRIAL_FIRST_EVENT" if t0_epoch is not None else None
+
+    sanitized_evs: List[Dict[str, Any]] = []
+    for idx, ev in enumerate(raw_evs):
+        ep_raw = ev.get("event_timestamp_epoch")
+        rel_fallback = _pick_non_conflicting(ev, "relative_ms", "offset_ms")
+        if ep_raw not in (None, ""):
+            if rel_fallback is not None:
+                # Verify consistency if both are provided
+                computed = ((Decimal(str(ep_raw).strip()) - t0_epoch) * Decimal("1000")).quantize(
+                    Decimal("0.001"), rounding=ROUND_HALF_UP
+                )
+                if abs(computed - Decimal(rel_fallback)) > Decimal("0.01"):
+                    raise ValueError(f"Conflicting epoch vs relative_ms in {pub_tid} event {idx}")
+            rel_dec = ((Decimal(str(ep_raw).strip()) - t0_epoch) * Decimal("1000")).quantize(
+                Decimal("0.001"), rounding=ROUND_HALF_UP
+            )
+            rel_ms: Optional[float] = float(rel_dec)
+        elif rel_fallback is not None:
+            rel_ms = float(Decimal(rel_fallback).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+        else:
+            rel_ms = None
+
+        src_val = _pick_non_conflicting(ev, "event_source", "source")
+        if src_val is not None:
+            if src_val not in VALID_EVENT_SOURCES:
+                raise ValueError(f"Unsupported event_source {src_val!r} in {pub_tid}")
+            source_out = src_val
+        else:
+            source_out = "UNKNOWN"
+
+        fam_val = _pick_non_conflicting(ev, "address_family", "family")
+        if fam_val is not None and fam_val not in VALID_ADDRESS_FAMILIES:
+            raise ValueError(f"Unsupported address_family {fam_val!r} in {pub_tid}")
+
+        stream_val = _pick_non_conflicting(ev, "tcp_stream", "stream_id")
+        frame_raw = ev.get("frame_number")
+        frame_num = int(str(frame_raw).strip()) if frame_raw not in (None, "") else None
+
+        sanitized_evs.append({
+            "event_index": idx,
+            "relative_ms": rel_ms,
+            "source": source_out,
+            "event_type": ev.get("event_type"),
+            "family": fam_val,
+            "stream_id": stream_val,
+            "frame_number": frame_num,
+            "details": _sanitize_details(str(ev.get("details") or ""), pub_tid),
+        })
+
+    return sanitized_evs, time_origin
 
 PUBLIC_CAMPAIGN_SPECS = {
     "historical": {
@@ -212,20 +299,7 @@ def _build_campaign_sanitized_outputs(
 
         # Relative timeline events (ordered, stripped of raw paths/IPs)
         raw_evs = events_by_tid.get(orig_tid, [])
-        sanitized_evs: List[Dict[str, Any]] = []
-        for idx, ev in enumerate(raw_evs):
-            rel_ms_raw = ev.get("relative_ms") or ev.get("offset_ms")
-            rel_ms = float(rel_ms_raw) if rel_ms_raw not in (None, "") else None
-            sanitized_evs.append({
-                "event_index": idx,
-                "relative_ms": rel_ms,
-                "source": ev.get("source"),
-                "event_type": ev.get("event_type"),
-                "family": ev.get("family") or None,
-                "stream_id": ev.get("stream_id") or None,
-                "frame_number": int(ev["frame_number"]) if ev.get("frame_number") not in (None, "") else None,
-                "details": _sanitize_details(str(ev.get("details") or ""), pub_tid),
-            })
+        sanitized_evs, time_origin = _sanitize_timeline_events(raw_evs, pub_tid)
         total_events += len(sanitized_evs)
 
         trial_detail_rel = f"trials/{pub_tid}.json"
@@ -240,6 +314,8 @@ def _build_campaign_sanitized_outputs(
             "validity_category": "VALID_LIVE",
             "classification": tr["classification"],
             "http_status_code": 200,
+            "time_origin": time_origin or "UNAVAILABLE",
+            "relative_ms_unit": "ms",
             "metrics": tm,
             "null_reasons": null_reasons,
             "observation_window": obs_window,
@@ -525,6 +601,8 @@ def validate_n2_public_bundle(public_dir: Path) -> Dict[str, Any]:
 
         sb_path = public_dir / c_entry["bundle_summary_path"]
         sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        if sb.get("schema_version") not in SUPPORTED_TRIAL_BUNDLE_SCHEMAS:
+            raise ValueError(f"Unsupported summary schema in {cid}: {sb.get('schema_version')!r}")
         hits = _scan_prohibited(sb, f"{cid}.summary_bundle")
         if hits:
             raise ValueError(f"Privacy violation in {cid} summary_bundle: {hits[:3]}")
@@ -541,6 +619,8 @@ def validate_n2_public_bundle(public_dir: Path) -> Dict[str, Any]:
             if not td_path.is_file():
                 raise ValueError(f"Missing trial detail file {t['detail_path']}")
             td = json.loads(td_path.read_text(encoding="utf-8"))
+            if td.get("schema_version") not in SUPPORTED_TRIAL_BUNDLE_SCHEMAS:
+                raise ValueError(f"Unsupported trial detail schema in {tid}: {td.get('schema_version')!r}")
             if td["public_trial_id"] != tid or td["campaign_id"] != cid:
                 raise ValueError(f"Trial identity conflict in {td_path}")
             hits = _scan_prohibited(td, f"{cid}.{tid}")
@@ -630,6 +710,7 @@ def build_n2_data_foundation(
 
     registry = {
         "schema_version": REGISTRY_SCHEMA,
+        "predecessor_manifest_sha256": PREDECESSOR_CANDIDATE_MANIFEST_SHA256,
         "comparative_research_path": "comparative_research.json",
         "campaigns": reg_entries,
     }

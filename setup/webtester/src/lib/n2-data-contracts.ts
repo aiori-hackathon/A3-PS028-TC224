@@ -37,8 +37,18 @@ export interface CampaignRegistryEntry {
   provenance_limitations: string[];
 }
 
+export const SUPPORTED_TRIAL_BUNDLE_SCHEMAS = new Set<string>([
+  'ps028-n2-sanitized-trial-bundle-v1',
+  'ps028-n2-sanitized-trial-bundle-v1.1',
+]);
+
+export type TrialBundleSchemaVersion =
+  | 'ps028-n2-sanitized-trial-bundle-v1'
+  | 'ps028-n2-sanitized-trial-bundle-v1.1';
+
 export interface CampaignRegistry {
   schema_version: 'ps028-n2-campaign-registry-v1';
+  predecessor_manifest_sha256?: string;
   comparative_research_path: string;
   campaigns: CampaignRegistryEntry[];
 }
@@ -85,7 +95,7 @@ export interface SanitizedTrialSummary {
 }
 
 export interface SanitizedTrialDetail {
-  schema_version: 'ps028-n2-sanitized-trial-bundle-v1';
+  schema_version: TrialBundleSchemaVersion;
   public_trial_id: string;
   campaign_id: PublicCampaignId | string;
   scenario_id: string;
@@ -95,6 +105,8 @@ export interface SanitizedTrialDetail {
   validity_category: 'VALID_LIVE' | string;
   classification: string;
   http_status_code: number;
+  time_origin?: 'TRIAL_FIRST_EVENT' | 'UNAVAILABLE' | string;
+  relative_ms_unit?: 'ms' | string;
   metrics: Record<string, number | null>;
   null_reasons: Record<string, string>;
   observation_window: {
@@ -110,7 +122,7 @@ export interface SanitizedTrialDetail {
 export type SanitizedTrialDetailEvent = SanitizedTimelineEvent;
 
 export interface SanitizedCampaignSummaryBundle {
-  schema_version: 'ps028-n2-sanitized-trial-bundle-v1';
+  schema_version: TrialBundleSchemaVersion;
   campaign_id: PublicCampaignId | string;
   label: string;
   acquisition_period_utc: string;

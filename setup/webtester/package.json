@@ -3,7 +3,8 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
-    "prepare:data": "node scripts/prepare-historical-data.mjs",
+    "prepare:data": "node scripts/prepare-historical-data.mjs && node scripts/prepare-n2-data.mjs",
+    "prepare:n2": "node scripts/prepare-n2-data.mjs",
     "dev": "npm run prepare:data && astro dev",
     "build": "npm run prepare:data && astro build",
     "preview": "astro preview",
