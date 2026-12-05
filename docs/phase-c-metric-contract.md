@@ -408,3 +408,69 @@ response gap and the SYN and GET intervals have no v1.0.0 counterpart.
 The output directory is private. The trial measurements and transaction
 ledger contain private identifiers and must remain outside public Git and
 frontend artifacts.
+
+## N1.2-C TCP stream evidence contract
+
+The private offline output version is `ps028-tcp-stream-evidence-v1`.
+The [JSON Schema](tcp-stream-evidence-v1.schema.json) defines individual
+records in `stream_evidence.jsonl` and `trial_capture_windows.jsonl`.
+Join them on `campaign` and the generated `trial` alias. Stream IDs and frame
+numbers are local to one capture. `legacy_classification` copies the accepted
+stream ledger, including its historical terminology. Existing dissection,
+CSV exports, comparative statistics and publications retain their contracts.
+
+| Fields | Evidence semantics |
+|---|---|
+| `role`, `address_family` | The primary root HTTP stream, another established stream, or unresolved role. Address family is that of the target TCP connection. |
+| `initial_syn`, `matching_synack`, `matching_final_ack`, `handshake` | Supporting frame references from the existing sequence-aware dissector. Verified completion requires a complete, chronologically consistent SYN, matching SYN/ACK and matching final ACK in the capture. Standalone server SYN/ACK flag observations appear separately in `server_synack_packets`. |
+| `*_observed` | `true` means supporting evidence was observed. `false` means absent in the usable recorded window. `null` means incomplete or ambiguous evidence prevents an absence determination. |
+| `termination_packets` | Directional RST and FIN flags. Phase compares the frame with verified establishment, or reports that establishment or chronology is unresolved. A server reset sequence check and client-reset/SYNACK sequence consistency are specific observations. A flagged packet does not establish that the receiver acted on it or that the browser canceled a socket. |
+| `observed_syn_retransmission_count`, `syn_retransmission_packets` | Later client SYN frames with the same ISN and compatible payload length, including a zero-payload retry. Ambiguous or incomplete input yields a null count. |
+| `first_stream_packet`, `last_stream_packet`, `stream_packet_span_ms` | Stream record endpoints and packet-to-packet duration in milliseconds, with nulls for unavailable or invalid timing. Packet offsets use the first observed capture packet as their origin. |
+| `availability`, `reasons`, `anomaly_codes` | Stream evidence quality, explicit observation limitations, and sanitized existing parser anomaly codes. A usable packet window says nothing about events outside the recording. |
+| `pre_establishment_followup` | Records a verified handshake, an observed directional termination flag, or unresolved follow-up at the observation boundary. Missing SYN/ACK or final ACK does not establish a timeout or a pending socket at recorder exit. |
+
+Stream reason codes are `INCOMPLETE_OR_NONMONOTONIC_STREAM_PACKET_EVIDENCE`
+for missing frame identity, timestamp, required fields or order,
+`NO_VERIFIED_INITIAL_SYN_FRAME` and `SYN_SEQUENCE_UNAVAILABLE` for missing
+initial evidence, `HANDSHAKE_SEQUENCE_AMBIGUITY` for existing parser
+sequence or state conflicts, and `HANDSHAKE_FRAME_EVIDENCE_UNAVAILABLE`
+or `MATCHED_SYNACK_FRAME_EVIDENCE_UNAVAILABLE` when frame confirmation fails.
+Window codes are `EXACT_RECORDER_CUTOFF_UNAVAILABLE`,
+`MISSING_OR_NONMONOTONIC_PACKET_CLOCK`,
+`HARNESS_PACKET_CLOCK_RELATION_UNVERIFIED`, `READINESS_MARKER_UNAVAILABLE`,
+`CAPTURE_LOSS_REPORTED`, `CAPTURE_LOSS_METADATA_UNAVAILABLE`, and
+`INCOMPLETE_PACKET_RECORDS_PRESENT`.
+
+Capture-window records distinguish the harness start and stop-return markers,
+the untimed tcpdump readiness message, and the first and last recorded packets.
+A last-packet-to-stop-marker duration is available only when valid packet times
+fall within the recorded harness bracket. This check does not calibrate clocks.
+Epoch nanoseconds for harness markers are decimal strings for lossless JSON
+interchange. An independently timed readiness event and recorder cutoff are
+unavailable for these inputs. Recorded loss is nullable and zero reported loss
+does not establish capture completeness. No response horizon is a classification
+threshold in this schema.
+
+Run `python3 -B -m research.derive_tcp_stream_evidence --help` for the offline
+command. The driver checks the accepted evidence inventories and verifies all
+N1.1 DNS metric values and S4 forensic references. Outputs and input provenance
+remain private. Before a later frontend export, review the approved sanitized
+allowlist and remove private source identifiers, endpoints, raw captures and
+telemetry. Use reviewed public aliases, relative timing and sanitized bundle
+digests. This schema does not authorize publication by itself.
+
+### Proposed future capture instrumentation
+
+A later acquisition batch should give each recorder instance a correlation ID
+and record initialization request, verified readiness, stop request,
+termination acknowledgement, process exit and validated capture close as
+separate events with source and confirmation status. Record the earliest and
+latest packet, readout completeness, snap length, truncation and drop counters
+with their counting layer. Preserve harness monotonic and UTC timestamps,
+recorder packet clock and timestamp resolution. Sample clock correspondence
+and report drift or uncertainty before combining independent clocks. Capture
+readiness and stop-call completion should never substitute for an independently
+verified recorder boundary. A separately authorized live acceptance run should
+check ordering, failure paths, and the relationship between recorder events
+and packet coverage.
