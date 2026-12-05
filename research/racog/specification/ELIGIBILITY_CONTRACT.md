@@ -61,3 +61,12 @@ Reference policy variants (`FT`, `FR-D10`, `FR-D100`) and DNS modes (`SERVICE_AW
 - Under `FT`, S2 is modelled deterministically using `CAD = 250 ms` (IPv6 does not complete; IPv4 launches at `L0 + 250 ms`).
 - Under `FR` (`D10` and `D100`), S2 requires an independently calibrated event-relative failure duration $\tau_{\text{fail}, 6}$ (`F6 = L6 + failure_reference_duration`).
 - In retrospective offline analysis where no independent pre-specified S2 failure calibration exists, `FR` MUST either be marked `REFERENCE_UNAVAILABLE` or reported strictly as an explicitly tagged sensitivity estimate (never misrepresented as independent prospective calibration).
+
+---
+
+## 5. Prospective Calibration, Uncertainty Ceiling & Fail-Closed Acceptance
+
+- **Pool Segregation**: Pilot, Gate D calibration, confirmatory E1–E8, and exploratory E9 directories and trial/PCAP sets MUST be strictly disjoint.
+- **No Inference of Non-Viability from Missing Calibration**: Absent, incomplete, or zero-executed calibration strata MUST fail closed as missing reference evidence, NEVER interpreted as proof of path non-viability (`S1 IPv6` non-viability requires explicit bounded-timeout observation with `n_valid == 0`).
+- **Pilot Uncertainty & Margin Ceiling**: Combined standard uncertainty $u_c$ combines independent 7-component pilot error variances using $\text{IQR}/1.349$ Gaussian-equivalent scaling without treating missing variance terms as zero. Equivalence margin $M_{\text{eq}} = \max(5.0\text{ ms}, \text{round}(2.5 u_c, 2))$ is valid ONLY while $u_c \le 4.0\text{ ms}$ ($M_{\text{eq}} \le 10.0\text{ ms}$); higher pilot noise yields `INSUFFICIENT_MEASUREMENT_ENVIRONMENT` rather than expanding acceptance bounds. Margins MUST be frozen before confirmatory acquisition.
+- **Aggregate Recovery & Leakage Acceptance**: Confirmatory recovery requires all six frozen metrics simultaneously across both configured and realized truth layers (`bias 95% CI`, `MAE`, `RMSE`, `OLS slope beta in [0.95, 1.05]`, `|intercept alpha| <= M_eq`, `100%` sign accuracy for $|x| \ge 50\text{ ms}$), plus fail-closed cross-component leakage (`net mean <= 3.0 ms`, `|slope| <= 0.05`, `residual MAE <= 3.0 ms`, zero missing/nonfinite entries).

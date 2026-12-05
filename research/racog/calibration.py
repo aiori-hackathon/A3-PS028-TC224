@@ -41,18 +41,28 @@ class CalibrationStratumSummary:
     provenance: Dict[str, Any] = field(default_factory=dict)
 
 
+MAX_PERMISSIBLE_UC_MS = 4.0
+MAX_PERMISSIBLE_EQUIVALENCE_MARGIN_MS = 10.0
+
+
 @dataclass
 class UncertaintyBudget:
-    timer_wakeup_sd_ms: float
-    socket_dispatch_sd_ms: float
-    packet_timestamp_precision_ms: float
-    clock_alignment_uncertainty_ms: float
-    resolver_processing_iqr_ms: float
-    handshake_reference_iqr_ms: float
-    failure_duration_iqr_ms: float
-    combined_standard_uncertainty_ms: float
-    recommended_equivalence_margin_ms: float
-    notes: str
+    timer_wakeup_sd_ms: Optional[float]
+    socket_dispatch_sd_ms: Optional[float]
+    packet_timestamp_precision_ms: Optional[float]
+    clock_alignment_uncertainty_ms: Optional[float]
+    resolver_processing_iqr_ms: Optional[float]
+    handshake_reference_iqr_ms: Optional[float]
+    failure_duration_iqr_ms: Optional[float]
+    combined_standard_uncertainty_ms: Optional[float]
+    recommended_equivalence_margin_ms: Optional[float]
+    unbounded_2_5_uc_ms: Optional[float] = None
+    max_permissible_uc_ms: float = MAX_PERMISSIBLE_UC_MS
+    environment_sufficient: bool = True
+    status: str = "SUFFICIENT"
+    missing_dimensions: List[str] = field(default_factory=list)
+    assumptions: Dict[str, Any] = field(default_factory=dict)
+    notes: str = ""
 
 
 def summarize_calibration_stratum(
@@ -205,27 +215,130 @@ def propagate_calibration_uncertainty(
 def compute_uncertainty_budget(
     timer_wakeup_errors_ms: Sequence[float],
     socket_dispatch_errors_ms: Sequence[float],
-    handshake_iqr_ms: float,
-    resolver_iqr_ms: float = 0.0,
-    failure_iqr_ms: float = 0.0,
-    packet_ts_precision_ms: float = 0.001,
-    clock_alignment_ms: float = 0.5,
+    handshake_iqr_ms: Optional[float],
+    resolver_iqr_ms: Optional[float] = None,
+    failure_iqr_ms: Optional[float] = 0.0,
+    packet_ts_precision_ms: Optional[float] = 0.001,
+    clock_alignment_ms: Optional[float] = 0.5,
+    *,
+    require_failure_iqr: bool = False,
+    max_permissible_uc_ms: float = MAX_PERMISSIBLE_UC_MS,
 ) -> UncertaintyBudget:
-    t_sd = statistics.stdev(timer_wakeup_errors_ms) if len(timer_wakeup_errors_ms) >= 2 else 0.0
-    d_sd = statistics.stdev(socket_dispatch_errors_ms) if len(socket_dispatch_errors_ms) >= 2 else 0.0
-    h_sigma = handshake_iqr_ms / 1.349 if handshake_iqr_ms > 0 else 0.0
-    r_sigma = resolver_iqr_ms / 1.349 if resolver_iqr_ms > 0 else 0.0
-    f_sigma = failure_iqr_ms / 1.349 if failure_iqr_ms > 0 else 0.0
-    combined = math.sqrt(t_sd**2 + d_sd**2 + h_sigma**2 + r_sigma**2 + f_sigma**2 + packet_ts_precision_ms**2 + clock_alignment_ms**2)
+    """
+    Computes conservative combined standard uncertainty u_c and frozen M_eq.
+
+    Assumptions:
+    - Independent error sources combined via root-sum-square (no negative covariance cancellation).
+    - Robust Gaussian-equivalent scale IQR / 1.349 for skewed latency strata (handshake, DNS, RST).
+    - Missing required telemetry dimensions MUST NOT be treated as 0.0 variability.
+    - Upper ceiling: if u_c > max_permissible_uc_ms (default 4.0 ms => M_eq = 10.0 ms ceiling, 5x below
+      50 ms target deviations), marks environment_sufficient=False and declines to expand M_eq.
+    """
+    missing: List[str] = []
+
+    t_vals = [float(v) for v in timer_wakeup_errors_ms if v is not None and math.isfinite(float(v))]
+    d_vals = [float(v) for v in socket_dispatch_errors_ms if v is not None and math.isfinite(float(v))]
+    if len(t_vals) < 2:
+        missing.append("timer_wakeup_errors_ms (n >= 2 required)")
+    if len(d_vals) < 2:
+        missing.append("socket_dispatch_errors_ms (n >= 2 required)")
+    if handshake_iqr_ms is None or not math.isfinite(float(handshake_iqr_ms)) or float(handshake_iqr_ms) < 0.0:
+        missing.append("handshake_iqr_ms")
+    if resolver_iqr_ms is None or not math.isfinite(float(resolver_iqr_ms)) or float(resolver_iqr_ms) < 0.0:
+        missing.append("resolver_iqr_ms")
+    if require_failure_iqr and (
+        failure_iqr_ms is None or not math.isfinite(float(failure_iqr_ms)) or float(failure_iqr_ms) < 0.0
+    ):
+        missing.append("failure_iqr_ms")
+    elif failure_iqr_ms is not None and (not math.isfinite(float(failure_iqr_ms)) or float(failure_iqr_ms) < 0.0):
+        missing.append("failure_iqr_ms")
+    if packet_ts_precision_ms is None or not math.isfinite(float(packet_ts_precision_ms)) or float(packet_ts_precision_ms) <= 0.0:
+        missing.append("packet_ts_precision_ms")
+    if clock_alignment_ms is None or not math.isfinite(float(clock_alignment_ms)) or float(clock_alignment_ms) < 0.0:
+        missing.append("clock_alignment_ms")
+
+    t_sd = statistics.stdev(t_vals) if len(t_vals) >= 2 else None
+    d_sd = statistics.stdev(d_vals) if len(d_vals) >= 2 else None
+    h_iqr_f = float(handshake_iqr_ms) if (handshake_iqr_ms is not None and math.isfinite(float(handshake_iqr_ms)) and float(handshake_iqr_ms) >= 0.0) else None
+    r_iqr_f = float(resolver_iqr_ms) if (resolver_iqr_ms is not None and math.isfinite(float(resolver_iqr_ms)) and float(resolver_iqr_ms) >= 0.0) else None
+    f_iqr_f = float(failure_iqr_ms) if (failure_iqr_ms is not None and math.isfinite(float(failure_iqr_ms)) and float(failure_iqr_ms) >= 0.0) else None
+    p_ts_f = float(packet_ts_precision_ms) if (packet_ts_precision_ms is not None and math.isfinite(float(packet_ts_precision_ms)) and float(packet_ts_precision_ms) > 0.0) else None
+    clk_f = float(clock_alignment_ms) if (clock_alignment_ms is not None and math.isfinite(float(clock_alignment_ms)) and float(clock_alignment_ms) >= 0.0) else None
+
+    assumptions = {
+        "combination_rule": "root_sum_square_independent",
+        "iqr_scale_divisor": 1.349,
+        "ceiling_rationale": "u_c <= 4.0 ms keeps M_eq = max(5.0, 2.5*u_c) <= 10.0 ms (at least 5x headroom to resolve 50 ms deviations).",
+        "missing_zero_coercion_prohibited": True,
+    }
+
+    if missing:
+        return UncertaintyBudget(
+            timer_wakeup_sd_ms=t_sd,
+            socket_dispatch_sd_ms=d_sd,
+            packet_timestamp_precision_ms=p_ts_f,
+            clock_alignment_uncertainty_ms=clk_f,
+            resolver_processing_iqr_ms=r_iqr_f,
+            handshake_reference_iqr_ms=h_iqr_f,
+            failure_duration_iqr_ms=f_iqr_f,
+            combined_standard_uncertainty_ms=None,
+            recommended_equivalence_margin_ms=None,
+            unbounded_2_5_uc_ms=None,
+            max_permissible_uc_ms=max_permissible_uc_ms,
+            environment_sufficient=False,
+            status="MISSING_UNCERTAINTY_SAMPLES",
+            missing_dimensions=missing,
+            assumptions=assumptions,
+            notes=f"Refused to treat missing uncertainty dimensions as zero: {', '.join(missing)}.",
+        )
+
+    assert t_sd is not None and d_sd is not None and h_iqr_f is not None and r_iqr_f is not None and p_ts_f is not None and clk_f is not None
+    h_sigma = h_iqr_f / 1.349
+    r_sigma = r_iqr_f / 1.349
+    f_sigma = (f_iqr_f / 1.349) if f_iqr_f is not None else 0.0
+    combined = math.sqrt(t_sd**2 + d_sd**2 + h_sigma**2 + r_sigma**2 + f_sigma**2 + p_ts_f**2 + clk_f**2)
+    unbounded_meq = round(2.5 * combined, 4)
+
+    if combined > max_permissible_uc_ms:
+        return UncertaintyBudget(
+            timer_wakeup_sd_ms=t_sd,
+            socket_dispatch_sd_ms=d_sd,
+            packet_timestamp_precision_ms=p_ts_f,
+            clock_alignment_uncertainty_ms=clk_f,
+            resolver_processing_iqr_ms=r_iqr_f,
+            handshake_reference_iqr_ms=h_iqr_f,
+            failure_duration_iqr_ms=f_iqr_f,
+            combined_standard_uncertainty_ms=combined,
+            recommended_equivalence_margin_ms=None,
+            unbounded_2_5_uc_ms=unbounded_meq,
+            max_permissible_uc_ms=max_permissible_uc_ms,
+            environment_sufficient=False,
+            status="INSUFFICIENT_MEASUREMENT_ENVIRONMENT",
+            missing_dimensions=[],
+            assumptions=assumptions,
+            notes=(
+                f"Combined uncertainty u_c={combined:.4f} ms exceeds permissible upper bound "
+                f"{max_permissible_uc_ms:.2f} ms (2.5*u_c={unbounded_meq:.2f} ms > 10.0 ms). "
+                "Environment fails pilot readiness rather than expanding tolerance."
+            ),
+        )
+
+    rec_margin = max(5.0, round(2.5 * combined, 2))
     return UncertaintyBudget(
         timer_wakeup_sd_ms=t_sd,
         socket_dispatch_sd_ms=d_sd,
-        packet_timestamp_precision_ms=packet_ts_precision_ms,
-        clock_alignment_uncertainty_ms=clock_alignment_ms,
-        resolver_processing_iqr_ms=resolver_iqr_ms,
-        handshake_reference_iqr_ms=handshake_iqr_ms,
-        failure_duration_iqr_ms=failure_iqr_ms,
+        packet_timestamp_precision_ms=p_ts_f,
+        clock_alignment_uncertainty_ms=clk_f,
+        resolver_processing_iqr_ms=r_iqr_f,
+        handshake_reference_iqr_ms=h_iqr_f,
+        failure_duration_iqr_ms=f_iqr_f,
         combined_standard_uncertainty_ms=combined,
-        recommended_equivalence_margin_ms=max(5.0, round(2.5 * combined, 2)),
-        notes="Conservative combined standard uncertainty (root-sum-square) using IQR/1.349 robust scale.",
+        recommended_equivalence_margin_ms=rec_margin,
+        unbounded_2_5_uc_ms=unbounded_meq,
+        max_permissible_uc_ms=max_permissible_uc_ms,
+        environment_sufficient=True,
+        status="SUFFICIENT",
+        missing_dimensions=[],
+        assumptions=assumptions,
+        notes="Conservative combined standard uncertainty (root-sum-square) using IQR/1.349 robust scale within permissible ceiling.",
     )

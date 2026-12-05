@@ -12,11 +12,13 @@ Implements **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)**, a pac
 - `reference_policy.py` — Parameterized policy definitions (`FT`, `FR-D10`, `FR-D100`, `SERVICE_AWARE`, `A_AAAA_ONLY`, `NOMINAL`, `CALIBRATED`).
 - `reference_simulator.py` — Discrete event-driven non-clairvoyant reference policy simulator.
 - `oracle_reference.py` — Clairvoyant oracle (`CO` under explicit `OMITTED_UNCONSTRAINED_ORACLE`), `RACOG-O`, and modelled policy cost (`Kpi`).
-- `experimental_dns_responder.py` — Confined E5/E7 lab authoritative DNS responder (`AA=1, RA=0`, `A`/`AAAA`/`HTTPS`/`SVCB`, `0–5000 ms` delays, `nodata`/`nxdomain`/`drop`, zero upstream forwarding).
-- `calibration.py` — Forced-family TCP handshake calibration analyzer, uncertainty budget, and bootstrap/Monte Carlo calibration uncertainty propagation.
+- `experimental_dns_responder.py` — Confined E5/E7 lab authoritative DNS responder (`AA=1, RA=0`, `A`/`AAAA`/`HTTPS`/`SVCB`, `0–5000 ms` delays, action+RCODE validation, `(st_dev, st_ino)` netns validation required for all production `10.0.1.1:53` binds, zero upstream forwarding).
+- `calibration.py` — Forced-family TCP handshake calibration analyzer, fail-closed 7-component uncertainty budget (`u_c <= 4.0 ms` ceiling), and bootstrap/Monte Carlo calibration uncertainty propagation.
 - `compute_racog.py` — End-to-end single-trial RACOG computation, four-component decomposition (`ΔI, ΔF, ΔS, ΔT`), five independent eligibility indicators, HTTPS initiation/RTT metrics, and companion timing metrics.
 - `retrospective_analysis.py` — Offline reconstruction across all 560 original trials (+ 2 excluded historical attempts), multi-population exports, and complete eligibility inventory.
-- `validation_analysis.py` — Known-deviation recovery metrics (Bias, MAE, RMSE, OLS slope/intercept, cross-component leakage, equivalence testing, and dual configured-vs-realized ground-truth recovery).
+- `prospective_analysis.py` — Executable fail-closed Gate D & Gate E1–E8 prospective validation pipeline into isolated non-colliding output directories.
+- `validation_analysis.py` — Known-deviation recovery metrics (Bias, MAE, RMSE, OLS slope/intercept, sign accuracy, fail-closed cross-component leakage, equivalence testing, and dual configured-vs-realized ground-truth recovery).
+- `RACOG_LIVE_EXPERIMENT_INVENTORY.json` & `RACOG_JARVIS_OPERATOR_RUNBOOK.md` — Authoritative synchronized Gate D/E experiment matrix (`2,710` planned executions) and operator live execution procedure.
 - `sensitivity_analysis.py` — Reference parameter and profile sensitivity analysis.
 - `statistics.py` — Campaign-specific descriptive statistics, separated analytical populations (`ALL_ELIGIBLE_TOTAL`, `COMPLETE_DECOMPOSITION`, `STRICT_SUPPORTED_CHRONOLOGY`, `FALLBACK_INTERPRETATION_ELIGIBLE`), joint component-vector stratified bootstrap, and independent per-family BH FDR comparisons reusing `research/stats_utils.py`.
 - `visualize_racog.py` — XML-validated SVG and headless-Chrome PNG figure generator.

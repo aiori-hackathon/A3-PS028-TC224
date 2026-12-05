@@ -127,6 +127,14 @@ def validate_experimental_dns_config(
             raise ExperimentalDnsConfigError(f"Invalid RCODE in rules.{qtype}: {rcode_str!r}") from exc
 
         action = rule.get("action", "positive" if qtype in ("A", "AAAA") else "nodata")
+        if action == "positive" and rcode_str != "NOERROR":
+            raise ExperimentalDnsConfigError(f"rules.{qtype} action='positive' requires rcode='NOERROR', got {rcode_str!r}")
+        if action == "nodata" and rcode_str != "NOERROR":
+            raise ExperimentalDnsConfigError(f"rules.{qtype} action='nodata' requires rcode='NOERROR', got {rcode_str!r}")
+        if action == "nxdomain" and rcode_str != "NXDOMAIN":
+            raise ExperimentalDnsConfigError(f"rules.{qtype} action='nxdomain' requires rcode='NXDOMAIN', got {rcode_str!r}")
+        if action == "drop" and rcode_str not in ("NOERROR", "DROPPED"):
+            raise ExperimentalDnsConfigError(f"rules.{qtype} action='drop' requires sentinel rcode 'NOERROR' or 'DROPPED', got {rcode_str!r}")
         if qtype in ("A", "AAAA"):
             if action not in ALLOWED_ACTIONS:
                 raise ExperimentalDnsConfigError(f"Invalid action for {qtype}: {action!r}")
@@ -135,12 +143,12 @@ def validate_experimental_dns_config(
                 raise ExperimentalDnsConfigError(f"rules.{qtype}.address must be string")
             if qtype == "A":
                 ip_obj = ipaddress.IPv4Address(addr)
-                permitted_v4 = {"10.0.2.10"} | ({"127.0.0.1"} if allow_loopback_fixture else set())
+                permitted_v4 = {"127.0.0.1"} if allow_loopback_fixture else {"10.0.2.10"}
                 if str(ip_obj) not in permitted_v4:
                     raise ExperimentalDnsConfigError(f"Disallowed IPv4 target answer {addr!r}")
             else:
                 ip_obj = ipaddress.IPv6Address(addr)
-                permitted_v6 = {"2001:db8:2::10"} | ({"::1"} if allow_loopback_fixture else set())
+                permitted_v6 = {"::1"} if allow_loopback_fixture else {"2001:db8:2::10"}
                 if ip_obj.compressed not in permitted_v6:
                     raise ExperimentalDnsConfigError(f"Disallowed IPv6 target answer {addr!r}")
         else:
@@ -163,8 +171,9 @@ def validate_bind_endpoint(
     *,
     allow_loopback_fixture: bool = False,
     expected_netns: Optional[str] = "ps028-rt",
+    stat_fn=os.stat,
 ) -> Tuple[str, int]:
-    """Confines bind endpoint and verifies netns inode when `expected_netns` is specified."""
+    """Confines bind endpoint and enforces (st_dev, st_ino) netns identity for production binds."""
     if type(port) is not int:
         raise ExperimentalDnsConfigError(f"port must be integer, got {type(port).__name__}")
     try:
@@ -176,17 +185,17 @@ def validate_bind_endpoint(
         raise ExperimentalDnsConfigError(f"Wildcard unspecified bind {bind_ip!r} is prohibited")
 
     norm_ip = ip_obj.compressed
-    allowed_ips = set(ALLOWED_PRODUCTION_BIND_IPS)
-    if allow_loopback_fixture:
-        allowed_ips |= set(ALLOWED_LOOPBACK_BIND_IPS)
+    allowed_ips = set(ALLOWED_LOOPBACK_BIND_IPS) if allow_loopback_fixture else set(ALLOWED_PRODUCTION_BIND_IPS)
     if norm_ip not in allowed_ips:
         raise ExperimentalDnsConfigError(
-            f"Unauthorized bind IP {bind_ip!r}; allowed={sorted(allowed_ips)}"
+            f"Unauthorized bind IP {bind_ip!r} for mode allow_loopback_fixture={allow_loopback_fixture}; allowed={sorted(allowed_ips)}"
         )
 
     if not allow_loopback_fixture:
         if port != 53:
             raise ExperimentalDnsConfigError(f"Production bind port must be 53, got {port}")
+        if expected_netns is None:
+            raise ExperimentalDnsConfigError("Production bind requires explicit expected_netns='ps028-rt' (None prohibited)")
     else:
         if not (0 <= port <= 65535):
             raise ExperimentalDnsConfigError(f"Port out of range [0, 65535]: {port}")
@@ -194,13 +203,19 @@ def validate_bind_endpoint(
     if expected_netns is not None:
         if expected_netns not in ALLOWED_EXPERIMENTAL_NETNS:
             raise ExperimentalDnsConfigError(f"Unauthorized network namespace {expected_netns!r}")
-        ns_path = Path(f"/run/netns/{expected_netns}")
-        self_ns = Path("/proc/self/ns/net")
-        if not ns_path.exists():
-            raise ExperimentalDnsConfigError(f"Expected network namespace '{expected_netns}' missing at {ns_path}")
-        if ns_path.stat()[:2] != self_ns.stat()[:2]:
+        ns_path = f"/run/netns/{expected_netns}"
+        self_ns = "/proc/self/ns/net"
+        try:
+            ns_st = stat_fn(ns_path)
+            self_st = stat_fn(self_ns)
+        except FileNotFoundError as exc:
             raise ExperimentalDnsConfigError(
-                f"Responder is not running inside expected namespace '{expected_netns}'"
+                f"Expected network namespace '{expected_netns}' missing at {ns_path}"
+            ) from exc
+        if (ns_st.st_dev, ns_st.st_ino) != (self_st.st_dev, self_st.st_ino):
+            raise ExperimentalDnsConfigError(
+                f"Responder is not running inside expected namespace '{expected_netns}' "
+                f"(dev/ino {(self_st.st_dev, self_st.st_ino)} != {(ns_st.st_dev, ns_st.st_ino)})"
             )
 
     return norm_ip, port
@@ -232,8 +247,9 @@ class _UdpProtocol(asyncio.DatagramProtocol):
         self.transport = transport  # type: ignore[assignment]
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
-        if self.transport is not None:
-            asyncio.create_task(self.responder.handle_udp_query(data, addr, self.transport))
+        if self.transport is not None and self.responder.is_running:
+            tsk = asyncio.create_task(self.responder.handle_udp_query(data, addr, self.transport))
+            self.responder._track_task(tsk)
 
 
 class ExperimentalE5DnsResponder:
@@ -249,6 +265,8 @@ class ExperimentalE5DnsResponder:
         *,
         allow_loopback_fixture: bool = False,
         expected_netns: Optional[str] = "ps028-rt",
+        event_log_jsonl: Optional[Path] = None,
+        stat_fn=os.stat,
     ) -> None:
         self.allow_loopback_fixture = allow_loopback_fixture
         self.expected_netns = expected_netns
@@ -257,18 +275,37 @@ class ExperimentalE5DnsResponder:
             port,
             allow_loopback_fixture=allow_loopback_fixture,
             expected_netns=expected_netns,
+            stat_fn=stat_fn,
         )
         self.config_path = Path(config_path).resolve()
         self.log_file = Path(log_file).resolve()
         self.pid_file = Path(pid_file).resolve() if pid_file else None
+        self.event_log_jsonl = Path(event_log_jsonl).resolve() if event_log_jsonl else None
         self.config: Dict[str, Any] = {}
         self.log_fp = None
+        self.event_fp = None
         self.udp_transport: Optional[asyncio.DatagramTransport] = None
         self.tcp_server: Optional[asyncio.AbstractServer] = None
         self.bound_port: int = self.port
         self.is_running: bool = False
         self.dropped_count: int = 0
+        self.responded_counts: Dict[str, int] = {}
+        self.dropped_counts: Dict[str, int] = {}
+        self._pending_tasks: set[asyncio.Task] = set()
         self.load_configuration()
+
+    def _track_task(self, tsk: asyncio.Task) -> None:
+        self._pending_tasks.add(tsk)
+        tsk.add_done_callback(self._pending_tasks.discard)
+
+    def _emit_event(self, payload: Dict[str, Any]) -> None:
+        if self.event_fp and not self.event_fp.closed:
+            rec = {
+                "ts_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
+                **payload,
+            }
+            self.event_fp.write(json.dumps(rec) + "\n")
+            self.event_fp.flush()
 
     def load_configuration(self) -> None:
         raw = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -358,13 +395,18 @@ class ExperimentalE5DnsResponder:
 
         if wire is None:
             self.dropped_count += 1
-            self._log(f"proto=UDP client={addr[0]}:{addr[1]} qname={qname} qtype={qtype} action=DROP delay_ms={delay_s*1000:.1f}")
+            self.dropped_counts[qtype] = self.dropped_counts.get(qtype, 0) + 1
+            self._emit_event({"proto": "UDP", "tx_id": req.id, "qname": qname, "qtype": qtype, "disposition": "CONTROLLED_DROP", "delay_ms": round(delay_s * 1000.0, 2)})
+            self._log(f"proto=UDP client={addr[0]}:{addr[1]} qname={qname} qtype={qtype} action=DROP disposition=CONTROLLED_DROP delay_ms={delay_s*1000:.1f}")
             return
 
-        transport.sendto(wire, addr)
+        if self.is_running:
+            transport.sendto(wire, addr)
+        self.responded_counts[qtype] = self.responded_counts.get(qtype, 0) + 1
+        self._emit_event({"proto": "UDP", "tx_id": req.id, "qname": qname, "qtype": qtype, "rcode": outcome, "action": action, "disposition": "RESPONDED", "delay_ms": round(delay_s * 1000.0, 2)})
         self._log(
             f"proto=UDP client={addr[0]}:{addr[1]} id={req.id} qname={qname} qtype={qtype} "
-            f"rcode={outcome} action={action} delay_ms={delay_s*1000:.1f}"
+            f"rcode={outcome} action={action} disposition=RESPONDED delay_ms={delay_s*1000:.1f}"
         )
 
     async def handle_tcp_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -391,13 +433,17 @@ class ExperimentalE5DnsResponder:
                     await asyncio.sleep(delay_s)
                 if wire is None:
                     self.dropped_count += 1
-                    self._log(f"proto=TCP client={peer_str} qname={qname} qtype={qtype} action=DROP delay_ms={delay_s*1000:.1f}")
+                    self.dropped_counts[qtype] = self.dropped_counts.get(qtype, 0) + 1
+                    self._emit_event({"proto": "TCP", "tx_id": req.id, "qname": qname, "qtype": qtype, "disposition": "CONTROLLED_DROP", "delay_ms": round(delay_s * 1000.0, 2)})
+                    self._log(f"proto=TCP client={peer_str} qname={qname} qtype={qtype} action=DROP disposition=CONTROLLED_DROP delay_ms={delay_s*1000:.1f}")
                     break
                 writer.write(len(wire).to_bytes(2, "big") + wire)
                 await writer.drain()
+                self.responded_counts[qtype] = self.responded_counts.get(qtype, 0) + 1
+                self._emit_event({"proto": "TCP", "tx_id": req.id, "qname": qname, "qtype": qtype, "rcode": outcome, "action": action, "disposition": "RESPONDED", "delay_ms": round(delay_s * 1000.0, 2)})
                 self._log(
                     f"proto=TCP client={peer_str} id={req.id} qname={qname} qtype={qtype} "
-                    f"rcode={outcome} action={action} delay_ms={delay_s*1000:.1f}"
+                    f"rcode={outcome} action={action} disposition=RESPONDED delay_ms={delay_s*1000:.1f}"
                 )
         finally:
             try:
@@ -411,6 +457,9 @@ class ExperimentalE5DnsResponder:
         self.load_configuration()
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.log_fp = open(self.log_file, "a", encoding="utf-8", buffering=1)
+        if self.event_log_jsonl is not None:
+            self.event_log_jsonl.parent.mkdir(parents=True, exist_ok=True)
+            self.event_fp = open(self.event_log_jsonl, "a", encoding="utf-8", buffering=1)
         loop = asyncio.get_running_loop()
 
         self.udp_transport, _ = await loop.create_datagram_endpoint(
@@ -452,6 +501,12 @@ class ExperimentalE5DnsResponder:
 
     async def stop(self) -> None:
         self.is_running = False
+        pending = list(self._pending_tasks)
+        for tsk in pending:
+            if not tsk.done():
+                tsk.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         if self.tcp_server is not None:
             self.tcp_server.close()
             await self.tcp_server.wait_closed()
@@ -466,6 +521,8 @@ class ExperimentalE5DnsResponder:
             except OSError:
                 pass
         self._log("[OK] Experimental E5 DNS responder stopped cleanly.")
+        if self.event_fp and not self.event_fp.closed:
+            self.event_fp.close()
         if self.log_fp and not self.log_fp.closed:
             self.log_fp.close()
 
@@ -476,6 +533,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=53)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--log-file", type=Path, required=True)
+    parser.add_argument("--event-log-jsonl", type=Path, default=None)
     parser.add_argument("--pid-file", type=Path, default=None)
     parser.add_argument("--allow-loopback-fixture", action="store_true")
     parser.add_argument("--expected-netns", default="ps028-rt")
@@ -490,6 +548,7 @@ def main() -> int:
         pid_file=args.pid_file,
         allow_loopback_fixture=args.allow_loopback_fixture,
         expected_netns=exp_ns,
+        event_log_jsonl=args.event_log_jsonl,
     )
     asyncio.run(responder.serve())
     return 0
