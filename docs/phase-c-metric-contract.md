@@ -332,3 +332,79 @@ All verification reports and batch gate reports MUST partition evidence into fou
 4. **Class D: New Live Acceptance**: New live network namespace executions (`ps028-cl`, `ps028-rt`, `ps028-sv`) performed ONLY under explicit operator approval.
 
 These four classes MUST NEVER be merged into a single generic "PASS" indicator.
+
+## N1.1 Offline Transaction-Correlated DNS Metrics
+
+The N1.1 derivation is versioned as `ps028-n1.1-dns-v1`. It reuses the two-pass
+TShark dissection, TCP handshake tracking, and root HTTP request/response
+correlation. The v1.0.0 publication, timeline-derived intervals, and earlier
+dissection fields keep their original values and semantics.
+
+### Evidence and correlation rules
+
+- All times come from packet epoch timestamps at the client capture interface
+  `ps028-cl-rt`. Timestamp arithmetic uses integer nanoseconds and reports
+  elapsed values in milliseconds.
+- A transaction requires a complete, non-truncated, single-question IN DNS
+  packet for the exact normalized trial hostname. The key includes DNS ID,
+  lowercase question name with trailing dots stripped, A or AAAA question type,
+  UDP or TCP, and client and resolver addresses and ports. TCP also requires the
+  same TShark TCP stream. The query and response must have opposite directions
+  relative to the port-53 resolver. The response must follow the query in capture
+  frame order and have a timestamp at least as late.
+- Multiple outstanding queries of the same identity make the response
+  ambiguous. Same-identity reuse after an observed response is also treated
+  conservatively because a delayed response can resemble the response to the new
+  query. A response repeating the observed status and address set with no new
+  query is recorded as a duplicate. A conflicting response with no new query
+  invalidates the prior match. Incomplete, orphan, unanswered, duplicate and
+  unsupported observations are retained in the private evidence ledger.
+  HTTPS/SVCB and other question types do not enter these latency metrics.
+- The primary connection must have a verified TCP handshake and root GET. The
+  request start requires the observed GET prefix at the first client data
+  sequence. The response first byte requires the first observed server payload
+  at the first server data sequence, an HTTP/1.x status prefix consistent with
+  the linked root response, and same-frame or explicit TShark reassembly
+  evidence. The request and response must agree with the available HTTP frame
+  references and appear in chronological order. A reassembly completion frame
+  can establish the association while the first contributing segment supplies
+  the first-byte timestamp. This is client-capture timing for the HTTP response
+  status line. Browser-observed TTFB and response-body start are separate events.
+
+### Definitions
+
+| Metric | Start and end events | Availability |
+|---|---|---|
+| `dns_a_transaction_latency_ms`, `dns_aaaa_transaction_latency_ms` | Query to response for the first unambiguous completed pair of that type, ordered by response timestamp and frame | At least one strict pair of that type. Negative DNS answers can contribute to transaction latency. |
+| `dns_aaaa_minus_a_response_gap_ms` | First matched positive AAAA response arrival minus first matched positive A response arrival | A NOERROR answer with address data for each family. Negative values mean AAAA arrived first. |
+| `dns_matched_observation_window_ms` | Earliest query across strict A/AAAA pairs to the latest response across those pairs | A strict completed pair for both families. This is the span of the matching observations in the capture. |
+| `dns_answer_to_primary_syn_ms` | Arrival of the unique matched positive DNS answer containing the primary server IP to the primary client SYN | A verified primary SYN and exactly one qualifying answer before it. |
+| `dns_answer_to_primary_request_ms` | Arrival of that answer to the first byte of the linked root GET | The same DNS anchor and a verified request start. |
+| `dns_answer_to_primary_response_first_byte_ms` | Arrival of that answer to the first byte of the linked root HTTP response | The same DNS anchor and a verified response start. |
+| `dns_query_to_primary_response_first_byte_ms` | Query of the same anchor transaction to the first byte of the linked HTTP response | The same DNS anchor and a verified response start. |
+
+The DNS anchor shows that the observed answer contained the server address and
+preceded the connection. The capture does not establish that the browser used
+that particular DNS reply. Several qualifying replies produce a null
+application interval with an explicit reason. An absent packet, invalid
+sequence or ambiguous application frame also produces a null with a reason.
+Later independent, unambiguous transactions may still be eligible for the
+explicitly defined first-match latency. All candidate evidence statuses are
+retained for auditing availability and selection effects.
+
+### Offline reproduction and publication boundary
+
+Run `python3 -B -m research.derive_correlated_dns --help` from the repository
+root. Supply both verified raw campaign directories, the accepted derived
+export directories, and a fresh output path outside Git. The derivation checks
+each capture against its recorded and accepted hashes. It also compares each
+opt-in result, excluding the new evidence field, with the default dissection.
+
+The output includes trial measurements, the per-capture transaction ledger,
+scenario/browser summaries with paired legacy comparisons where defined,
+provenance and SHA-256 digests. Application timing comparisons against the old
+payload intervals are comparisons of different event definitions. The
+response gap and the SYN and GET intervals have no v1.0.0 counterpart.
+The output directory is private. The trial measurements and transaction
+ledger contain private identifiers and must remain outside public Git and
+frontend artifacts.
