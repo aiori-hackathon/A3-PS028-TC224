@@ -17,6 +17,12 @@ from unittest.mock import patch
 
 from research.racog.compute_racog import compute_companion_metrics, evaluate_trial_racog
 from research.racog.experimental_dns_responder import ExperimentalE5DnsResponder
+from research.racog.generate_report import (
+    _write_academic_report_and_pdf,
+    _write_findings_and_incremental_and_limitations,
+    _write_runbook,
+    _write_validation_protocol,
+)
 from research.racog.reference_client.client import run_rvc_trial
 from research.racog.reference_client.variants import RVC_VARIANTS
 from research.racog.reference_policy import POLICY_FR_D10_SERVICE_AWARE, POLICY_FT_SERVICE_AWARE
@@ -467,6 +473,96 @@ class TestScientificCorrections(unittest.TestCase):
             self.assertIn("NS", fig09)
             fig16 = (out_dir / "fig16_eligibility_missingness_matrix.svg").read_text(encoding="utf-8")
             self.assertIn("Supported", fig16)
+
+    def test_report_writer_helpers_smoke(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            res = {
+                "valid_records": [],
+                "camp_stats_rows": [
+                    {
+                        "group_type": "CAMPAIGN_ELIGIBLE_OVERALL",
+                        "campaign_id": "ps028-a10-live-20261030-01",
+                        "mean_gp_ms": 1.0,
+                        "mean_delta_i_ms": 0.5,
+                        "mean_delta_f_ms": 0.2,
+                        "mean_delta_s_ms": 0.0,
+                        "mean_delta_t_ms": 0.3,
+                        "mean_go_ms": 10.0,
+                        "mean_kpi_ms": 9.0,
+                    },
+                    {
+                        "group_type": "CAMPAIGN_ELIGIBLE_OVERALL",
+                        "campaign_id": "ps028-jarvis-fa673da-20261203T075250Z",
+                        "mean_gp_ms": 1.1,
+                        "mean_delta_i_ms": 0.5,
+                        "mean_delta_f_ms": 0.3,
+                        "mean_delta_s_ms": 0.0,
+                        "mean_delta_t_ms": 0.3,
+                        "mean_go_ms": 10.1,
+                        "mean_kpi_ms": 9.0,
+                    },
+                ],
+                "pop_stats_rows": [],
+                "https_timing_rows": [
+                    {
+                        "campaign_id": "ALL",
+                        "browser": "google-chrome",
+                        "n_trials": 280,
+                        "https_query_initiation_delay_ms_median": 0.0,
+                        "https_query_initiation_delay_ms_min": 0.0,
+                        "https_query_initiation_delay_ms_max": 0.0,
+                        "matched_https_rtt_ms_median": 1.17,
+                        "matched_https_rtt_ms_min": 0.39,
+                        "matched_https_rtt_ms_max": 18.28,
+                        "https_answer_availability_interval_ms_median": 1.17,
+                        "https_query_after_a0_ms_median": -2.58,
+                    },
+                    {
+                        "campaign_id": "ALL",
+                        "browser": "firefox",
+                        "n_trials": 280,
+                        "https_query_initiation_delay_ms_median": 127.96,
+                        "https_query_initiation_delay_ms_min": 92.17,
+                        "https_query_initiation_delay_ms_max": 633.69,
+                        "matched_https_rtt_ms_median": 0.72,
+                        "matched_https_rtt_ms_min": 0.45,
+                        "matched_https_rtt_ms_max": 4.94,
+                        "https_answer_availability_interval_ms_median": 128.68,
+                        "https_query_after_a0_ms_median": 126.9,
+                    },
+                ],
+                "elig_summary": {
+                    "ft_independent_eligibility_indicators": {
+                        "valid_original_trials": 560,
+                        "total_racog_p_eligible": 480,
+                        "total_racog_o_eligible": 480,
+                        "decomposition_arithmetic_eligible": 480,
+                        "supported_component_interpretation_eligible": 427,
+                        "ft_eligible_race_membership_uncertain": 53,
+                        "fallback_interpretation_eligible": 125,
+                        "s4_firefox_total": 40,
+                        "s4_firefox_race_uncertain": 34,
+                        "s4_firefox_fallback_ineligible": 35,
+                        "oracle_service_gating_mode": "OMITTED_UNCONSTRAINED_ORACLE",
+                    }
+                },
+            }
+            prov = {
+                "git_commit": "0000000",
+                "git_branch": "research/racog-timing-metric",
+                "environment": {"hostname": "TEST"},
+            }
+            _write_validation_protocol(out_dir)
+            _write_findings_and_incremental_and_limitations(out_dir, res, prov)
+            _write_runbook(out_dir)
+            _write_academic_report_and_pdf(out_dir, res, prov, [])
+            report_txt = (out_dir / "RACOG_RESEARCH_REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("OMITTED_UNCONSTRAINED_ORACLE", report_txt)
+            self.assertIn("427/560", report_txt)
+            self.assertIn("127.96", report_txt)
+            self.assertNotIn("__ORACLE_MODE__", report_txt)
+            self.assertNotIn("__FF_QH_Q__", report_txt)
 
 
 if __name__ == "__main__":

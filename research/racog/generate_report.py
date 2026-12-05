@@ -245,6 +245,8 @@ def _write_findings_and_incremental_and_limitations(
     ft_ind = elig["ft_independent_eligibility_indicators"]
     https_rows = res.get("https_timing_rows", [])
     pop_rows = res.get("pop_stats_rows", [])
+    camp_stats = res["camp_stats_rows"]
+    valid = res["valid_records"]
 
     def _https_row(cid: str, browser: str) -> Dict[str, Any]:
         return next((r for r in https_rows if r["campaign_id"] == cid and r["browser"] == browser), {})
@@ -281,8 +283,6 @@ def _write_findings_and_incremental_and_limitations(
             f"`GO={ft.go_ms:+.2f} ms` (`Kπ={ft.k_pi_ms:+.2f} ms`)."
         )
 
-    camp_stats = res["camp_stats_rows"]
-    valid = res["valid_records"]
     inc_md = f"""# RACOG v0.3 Incremental Diagnostic Value Analysis
 
 RACOG does not create independent physical information beyond its packet-capture inputs and reference assumptions; rather, it transforms raw wire timestamps into a structured, reference-relative diagnostic coordinate system (`GP = ΔI + ΔF + ΔS + ΔT`, `GO = Kπ + GP`). Across the 560 authentic retrospective browser trials, six concrete discriminating regimes emerge where conventional metrics conflate distinct mechanisms:
@@ -437,7 +437,7 @@ python3 -B lab/export_campaign_evidence.py \\
 ```
 Then execute the full RACOG v0.3 retrospective pipeline, figures, reports, and checksums:
 ```bash
-python3 -B research/racog/generate_report.py \\
+python3 -B -m research.racog.generate_report \\
   --historical-raw-dir lab/campaigns/ps028-a10-live-20261030-01 \\
   --historical-attempts-csv lab/derived/phase-c/attempts.csv \\
   --partner-raw-dir <PARTNER_RAW_DIR> \\
