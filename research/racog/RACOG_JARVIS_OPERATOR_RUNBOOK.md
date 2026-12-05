@@ -18,7 +18,9 @@ git status --short
 ip netns list   # Expected: empty
 
 export RUN_ROOT="$HOME/ps028-racog-live-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "${RUN_ROOT}"/{pilot,calibration,confirmatory_E1_E8,exploratory_E9,prospective_results,self_tests}
+mkdir -p "${RUN_ROOT}/self_tests"
+# NOTE: Leave pilot, pilot_report, calibration, confirmatory_E1_E8, exploratory_E9,
+# prospective_results, and final_report uncreated so fail-closed collision checks verify fresh dirs.
 ./lab/setup_topology.sh snapshot-host "${RUN_ROOT}/host-baseline-pre.txt"
 ./lab/setup_topology.sh check-host-invariance "$HOME/.local/state/ps028/host-network-baseline-JARVIS.txt"
 ```
@@ -70,56 +72,78 @@ sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g
 
 ## 5. Gate D Pilot Characterization & Frozen Margin Gate (`${RUN_ROOT}/pilot`) `[INTERACTIVE SUDO]`
 
-1. Execute `240` forced-family `curl -4` / `curl -6 --resolve` pilot probes across `S0, S1, S2, S3, S4, S6` (`n=20`/cell) and `30` `RVC-BASE` pilot runs (`n=5`/scenario) strictly inside `${RUN_ROOT}/pilot/`:
+1. Execute `270` pilot runs (`240` forced-family `curl -4`/`-6 --resolve` probes across `S0, S1, S2, S3, S4, S6` + `18` `RVC-BASE` + `12` `RVC-DISPATCH50`) strictly inside `${RUN_ROOT}/pilot/` via `live_acquisition.py`:
 ```bash
-sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs --inh-caps=-all \
-  /usr/bin/env -i PATH=/usr/bin:/bin \
-  /usr/bin/curl -4 -q --noproxy '*' --max-redirs 0 --proto =http --globoff \
-  --resolve "pilot-v4-01.he.test:80:10.0.2.10" --connect-timeout 3 -m 5 \
-  -s -S -o /dev/null -w "%{http_code} %{remote_ip} %{time_connect}\n" \
-  "http://pilot-v4-01.he.test/"
+python3 -B -m research.racog.live_acquisition \
+  --mode pilot \
+  --output-dir "${RUN_ROOT}/pilot" \
+  --seed 20261205
 ```
-2. Verify all 7 telemetry dimensions in `calibration.py:compute_uncertainty_budget(..., require_failure_iqr=True)`:
+2. Run standalone `pilot_analysis.py` using ONLY `${RUN_ROOT}/pilot` (prior to any calibration/confirmatory execution) into fresh `${RUN_ROOT}/pilot_report`:
+```bash
+python3 -B -m research.racog.pilot_analysis \
+  --pilot-dir "${RUN_ROOT}/pilot" \
+  --output-dir "${RUN_ROOT}/pilot_report"
+```
+   - Inspect `${RUN_ROOT}/pilot_report/pilot_uncertainty_report.md` and `${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json`.
    - Required upper ceiling: `u_c <= 4.0 ms` (`M_eq <= 10.0 ms`). If `u_c > 4.0 ms` or any dimension is missing, **HALT** with `INSUFFICIENT_MEASUREMENT_ENVIRONMENT` — do NOT expand `M_eq`.
-   - Freeze `racog_frozen_margins.json` before starting Step 6 or Step 7.
+   - **OPERATOR GATE**: Review and accept the frozen contract BEFORE starting Step 6 or Step 7.
 
 ---
 
 ## 6. Independent Forced-Family Calibration (`${RUN_ROOT}/calibration`) `[INTERACTIVE SUDO]`
 
-- Acquire `1,000` viable forced-family probes (`n=100` across `S0 v4/v6, S1 v4, S2 v4, S3 v4/v6, S4 v4/v6, S6 v4/v6`), `20` `S1:IPv6` bounded timeout probes (confirming `0/20` completions), and `100` `S2:IPv6` RST probes (extracting wire `t_rst - t_syn`), wrapped cleanly in `start-capture` / `stop-capture` (`packets_dropped_by_kernel == 0`).
+- Acquire `1,120` probes (`1,000` viable probes `n=100` across `S0 v4/v6, S1 v4, S2 v4, S3 v4/v6, S4 v4/v6, S6 v4/v6`, `20` `S1:IPv6` bounded blackhole probes, and `100` `S2:IPv6` RST probes) strictly inside fresh `${RUN_ROOT}/calibration`:
+```bash
+python3 -B -m research.racog.live_acquisition \
+  --mode calibration \
+  --output-dir "${RUN_ROOT}/calibration" \
+  --seed 20261205
+```
 
 ---
 
-## 7. Confirmatory E1–E8 Execution (`${RUN_ROOT}/confirmatory_E1_E8`) `[INTERACTIVE SUDO]`
+## 7. Confirmatory E1–E8 Execution & Evaluation (`${RUN_ROOT}/confirmatory_E1_E8`) `[INTERACTIVE SUDO]`
 
-- Single unprivileged `RVC` client invocation inside `ps028-cl`:
+1. Execute the reproducible confirmatory E1–E8 schedule (`960` trials, managing least-privilege `setpriv` inside `ps028-cl` and confined `experimental_dns_responder.py` lifecycle in `ps028-rt` with `(st_dev, st_ino)` + `stop-dns`/`start-dns` restoration automatically):
 ```bash
-sudo ip netns exec ps028-cl /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs --inh-caps=-all \
-  /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" \
-  /usr/bin/python3 -I "${REPO_ROOT}/research/racog/reference_client/client.py" \
-  --variant RVC-BASE --hostname trial-e1-001.he.test --dns-server 10.0.1.1 \
-  --dns-port 53 --http-port 80 --timeout 10.0 --seed 1 \
-  --output-json "${RUN_ROOT}/confirmatory_E1_E8/trial-e1-001/rvc.json"
+python3 -B -m research.racog.live_acquisition \
+  --mode confirmatory \
+  --output-dir "${RUN_ROOT}/confirmatory_E1_E8" \
+  --seed 20261205
 ```
-- **E5 (`HTTPS` 0/25/50/100 ms & controlled DROP + `SVCB` 0ms control) & E7 (`A`, `AAAA`, `HTTPS` common-mode delay parity)**:
-  1. Pause baseline DNS: `sudo -n /usr/bin/python3 -I /usr/local/libexec/ps028/privileged_helper.py stop-dns`
-  2. Launch confined `experimental_dns_responder.py` inside `ps028-rt` with `(st_dev, st_ino)` namespace verification, `--bind 10.0.1.1 --port 53 --expected-netns ps028-rt`, recording `--event-log-jsonl "${RUN_ROOT}/confirmatory_E1_E8/<trial>/dns_responder.jsonl"`.
-  3. Stop responder cleanly (`SIGTERM`), restart baseline DNS (`start-dns`), and verify (`status-dns` + `verify-baseline`).
-- Execute offline fail-closed prospective acceptance evaluation into non-colliding `${RUN_ROOT}/prospective_results`:
+2. Execute offline fail-closed prospective acceptance evaluation into fresh non-colliding `${RUN_ROOT}/prospective_results` referencing the frozen pilot contract:
 ```bash
 python3 -B -m research.racog.prospective_analysis \
   --pilot-dir "${RUN_ROOT}/pilot" \
   --calibration-dir "${RUN_ROOT}/calibration" \
   --confirmatory-dir "${RUN_ROOT}/confirmatory_E1_E8" \
+  --frozen-contract "${RUN_ROOT}/pilot_report/racog_frozen_acceptance_contract.json" \
   --output-dir "${RUN_ROOT}/prospective_results"
+```
+3. Generate combined retrospective + empirical prospective report & figures into fresh `${RUN_ROOT}/final_report`:
+```bash
+python3 -B -m research.racog.generate_report \
+  --historical-raw-dir lab/campaigns/ps028-a10-live-20261030-01 \
+  --historical-attempts-csv lab/derived/phase-c/attempts.csv \
+  --partner-raw-dir <PARTNER_RAW_DIR> \
+  --partner-attempts-csv <PARTNER_ATTEMPTS_CSV> \
+  --pilot-dir "${RUN_ROOT}/pilot_report" \
+  --prospective-dir "${RUN_ROOT}/prospective_results" \
+  --output-dir "${RUN_ROOT}/final_report"
 ```
 
 ---
 
 ## 8. Exploratory E9 Real Browsers (`${RUN_ROOT}/exploratory_E9`, Optional) `[INTERACTIVE / HELPER]`
 
-- Strictly labelled **EXPLORATORY** (never ground truth). Note that accepting `--enable-features=HappyEyeballsV3` on Chrome CLI is invocation metadata only and does not prove modified packet-level scheduling unless observed in PCAP timestamps.
+- Strictly labelled **EXPLORATORY** (never ground truth). Note that accepting `--enable-features=HappyEyeballsV3` on Chrome CLI is invocation metadata only and does not prove modified packet-level scheduling unless observed in PCAP timestamps:
+```bash
+python3 -B -m research.racog.live_acquisition \
+  --mode exploratory \
+  --output-dir "${RUN_ROOT}/exploratory_E9" \
+  --seed 20261205
+```
 
 ---
 

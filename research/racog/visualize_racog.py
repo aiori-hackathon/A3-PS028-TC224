@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import html
+import json
 import math
 import statistics
 import subprocess
@@ -806,3 +808,162 @@ def generate_racog_figures(
         _fig17_common_mode_invariance(records, figures_dir),
     ]
     return generated
+
+
+def _read_csv_rows(path: Path) -> List[Dict[str, str]]:
+    if not path.is_file():
+        return []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _fig03_forced_family_calibration(cal_rows: Sequence[Dict[str, str]], out_dir: Path) -> Dict[str, Any]:
+    w, h = 920, 440
+    pl, pr, pt, pb = 110, 40, 72, 95
+    pw = w - pl - pr
+    ph = h - pt - pb
+    items: List[Tuple[str, float, float]] = []
+    for r in cal_rows:
+        cond, fam = r.get("condition_id", ""), r.get("family", "")
+        if r.get("median_ms"):
+            items.append((f"{cond}:{fam}", float(r["median_ms"]), float(r.get("iqr_ms") or 0.0)))
+        elif r.get("failure_duration_median_ms"):
+            items.append((f"{cond}:{fam} (RST)", float(r["failure_duration_median_ms"]), float(r.get("failure_duration_iqr_ms") or 0.0)))
+    ymax = max([v + iqr for _, v, iqr in items] + [50.0]) * 1.15
+    body: List[str] = [
+        '<text x="460" y="28" text-anchor="middle" font-size="16" font-weight="bold">Figure 3: Gate D Forced-Family Calibration Medians and IQRs</text>',
+        '<text x="460" y="48" text-anchor="middle" font-size="11" fill="#475569">Empirical live laboratory handshake H_f = C - S0 and S2 validated RST failure medians</text>',
+        f'<line x1="{pl}" y1="{pt+ph}" x2="{pl+pw}" y2="{pt+ph}" stroke="#334155"/>',
+        f'<line x1="{pl}" y1="{pt}" x2="{pl}" y2="{pt+ph}" stroke="#334155"/>',
+    ]
+    def sy(v: float) -> float:
+        return pt + ph - (max(0.0, v) / ymax) * ph
+    for tick in range(0, int(ymax) + 1, max(20, int(ymax // 5))):
+        yy = sy(float(tick))
+        body.append(f'<line x1="{pl}" y1="{yy:.1f}" x2="{pl+pw}" y2="{yy:.1f}" stroke="{COLORS["grid"]}"/>')
+        body.append(f'<text x="{pl-8}" y="{yy+4:.1f}" text-anchor="end" font-size="10">{tick}</text>')
+    if items:
+        step = pw / len(items)
+        for idx, (lbl, med, iqr) in enumerate(items):
+            cx = pl + (idx + 0.5) * step
+            bw = min(38.0, step * 0.56)
+            y_bar = sy(med)
+            color = COLORS["gp"] if "RST" in lbl else (COLORS["di"] if "IPv4" in lbl else COLORS["ds"])
+            body.append(f'<rect x="{cx - bw/2:.1f}" y="{y_bar:.1f}" width="{bw:.1f}" height="{(pt+ph-y_bar):.1f}" fill="{color}" opacity="0.85"/>')
+            body.append(f'<line x1="{cx:.1f}" y1="{sy(med + iqr/2):.1f}" x2="{cx:.1f}" y2="{sy(max(0.0, med - iqr/2)):.1f}" stroke="#0f172a" stroke-width="1.5"/>')
+            body.append(f'<text x="{cx:.1f}" y="{pt+ph+16}" text-anchor="end" transform="rotate(-35 {cx:.1f} {pt+ph+16})" font-size="9.5">{_esc(lbl)}</text>')
+    body.append(f'<text x="26" y="{pt+ph/2:.1f}" text-anchor="middle" transform="rotate(-90 26 {pt+ph/2:.1f})" font-size="11">Median Duration (ms)</text>')
+    return _save_and_render(out_dir / "fig03_forced_family_calibration.svg", out_dir / "fig03_forced_family_calibration.png", w, h, body)
+
+
+def _fig04_deviation_recovery(rec_rows: Sequence[Dict[str, str]], out_dir: Path) -> Dict[str, Any]:
+    w, h = 900, 420
+    pl, pr, pt, pb = 100, 40, 72, 80
+    pw, ph = w - pl - pr, h - pt - pb
+    rows = [r for r in rec_rows if r.get("slope") not in (None, "") and r.get("residual_mae_ms") not in (None, "")]
+    ymax = max([float(r["residual_mae_ms"]) for r in rows] + [10.0]) * 1.2
+    body: List[str] = [
+        '<text x="450" y="28" text-anchor="middle" font-size="16" font-weight="bold">Figure 4: Dual Configured vs Realized Deviation Recovery (E2-E4)</text>',
+        '<text x="450" y="48" text-anchor="middle" font-size="11" fill="#475569">Residual MAE (ms) and fitted slope relative to configured and realized telemetry</text>',
+        f'<line x1="{pl}" y1="{pt+ph}" x2="{pl+pw}" y2="{pt+ph}" stroke="#334155"/>',
+        f'<line x1="{pl}" y1="{pt}" x2="{pl}" y2="{pt+ph}" stroke="#334155"/>',
+    ]
+    def sy(v: float) -> float:
+        return pt + ph - (max(0.0, v) / ymax) * ph
+    if rows:
+        step = pw / len(rows)
+        for i, r in enumerate(rows):
+            cx = pl + (i + 0.5) * step
+            mae = float(r["residual_mae_ms"])
+            slp = float(r["slope"])
+            ok = str(r.get("overall_recovery_pass", "")).lower() == "true"
+            col = COLORS["dt"] if ok else COLORS["gp"]
+            yy = sy(mae)
+            body.append(f'<rect x="{cx-22:.1f}" y="{yy:.1f}" width="44" height="{(pt+ph-yy):.1f}" fill="{col}" opacity="0.85"/>')
+            body.append(f'<text x="{cx:.1f}" y="{yy-6:.1f}" text-anchor="middle" font-size="9">m={slp:.3f}</text>')
+            lbl = f"{r.get('experiment_id')}:{r.get('truth_layer')}"
+            body.append(f'<text x="{cx:.1f}" y="{pt+ph+16}" text-anchor="middle" font-size="9.5">{_esc(lbl)}</text>')
+    body.append(f'<text x="26" y="{pt+ph/2:.1f}" text-anchor="middle" transform="rotate(-90 26 {pt+ph/2:.1f})" font-size="11">Residual MAE (ms)</text>')
+    return _save_and_render(out_dir / "fig04_deviation_recovery.svg", out_dir / "fig04_deviation_recovery.png", w, h, body)
+
+
+def _fig05_component_leakage(leak_rows: Sequence[Dict[str, str]], out_dir: Path) -> Dict[str, Any]:
+    w, h = 920, 420
+    pl, pr, pt, pb = 100, 40, 72, 95
+    pw, ph = w - pl - pr, h - pt - pb
+    rows = [r for r in leak_rows if r.get("max_abs_excess_leakage_ms") not in (None, "")]
+    ymax = max([float(r["max_abs_excess_leakage_ms"]) for r in rows] + [5.0]) * 1.2
+    body: List[str] = [
+        '<text x="460" y="28" text-anchor="middle" font-size="16" font-weight="bold">Figure 5: Cross-Component Leakage Bound Verification (E2-E4)</text>',
+        '<text x="460" y="48" text-anchor="middle" font-size="11" fill="#475569">Maximum absolute excess leakage (ms) into orthogonal RACOG components</text>',
+        f'<line x1="{pl}" y1="{pt+ph}" x2="{pl+pw}" y2="{pt+ph}" stroke="#334155"/>',
+        f'<line x1="{pl}" y1="{pt}" x2="{pl}" y2="{pt+ph}" stroke="#334155"/>',
+    ]
+    def sy(v: float) -> float:
+        return pt + ph - (max(0.0, v) / ymax) * ph
+    y3 = sy(3.0)
+    body.append(f'<line x1="{pl}" y1="{y3:.1f}" x2="{pl+pw}" y2="{y3:.1f}" stroke="{COLORS["gp"]}" stroke-dasharray="5,4"/>')
+    if rows:
+        step = pw / len(rows)
+        for i, r in enumerate(rows):
+            cx = pl + (i + 0.5) * step
+            val = float(r["max_abs_excess_leakage_ms"])
+            ok = str(r.get("within_margin", "")).lower() == "true"
+            yy = sy(val)
+            col = COLORS["dt"] if ok else COLORS["gp"]
+            body.append(f'<rect x="{cx-16:.1f}" y="{yy:.1f}" width="32" height="{(pt+ph-yy):.1f}" fill="{col}" opacity="0.85"/>')
+            lbl = f"{r.get('experiment_id')}->{r.get('other_component')}"
+            body.append(f'<text x="{cx:.1f}" y="{pt+ph+14}" text-anchor="end" transform="rotate(-35 {cx:.1f} {pt+ph+14})" font-size="9">{_esc(lbl)}</text>')
+    body.append(f'<text x="26" y="{pt+ph/2:.1f}" text-anchor="middle" transform="rotate(-90 26 {pt+ph/2:.1f})" font-size="11">Max |Excess Leakage| (ms)</text>')
+    return _save_and_render(out_dir / "fig05_component_leakage.svg", out_dir / "fig05_component_leakage.png", w, h, body)
+
+
+def _fig18_acceptance_matrix(matrix_rows: Sequence[Dict[str, str]], out_dir: Path) -> Dict[str, Any]:
+    w, h = 920, max(280, 110 + 28 * len(matrix_rows))
+    body: List[str] = [
+        '<text x="460" y="28" text-anchor="middle" font-size="16" font-weight="bold">Figure 18: Mandatory Gate D &amp; Gate E Acceptance Matrix</text>',
+    ]
+    y = 66
+    for r in matrix_rows:
+        ok = str(r.get("passed", "")).lower() == "true"
+        fill = "#dcfce7" if ok else "#fee2e2"
+        txt_col = "#166534" if ok else "#991b1b"
+        body.append(f'<rect x="40" y="{y}" width="840" height="22" rx="4" fill="{fill}" stroke="#cbd5e1"/>')
+        body.append(f'<text x="52" y="{y+15}" font-size="10.5" font-weight="bold" fill="#0f172a">{_esc(r.get("criterion_id", ""))}</text>')
+        body.append(f'<text x="360" y="{y+15}" font-size="10.5" font-weight="bold" fill="{txt_col}">{_esc(r.get("status", ""))}</text>')
+        body.append(f'<text x="440" y="{y+15}" font-size="9.5" fill="#334155">{_esc(str(r.get("details", ""))[:68])}</text>')
+        y += 28
+    return _save_and_render(out_dir / "fig18_acceptance_matrix.svg", out_dir / "fig18_acceptance_matrix.png", w, h, body)
+
+
+def generate_prospective_figures(prospective_dir: Path, figures_dir: Path) -> List[Dict[str, Any]]:
+    """
+    Renders empirical Gate D & Gate E validation figures strictly when supplied an authentic
+    EMPIRICAL_LIVE_LABORATORY prospective directory with populated CSVs.
+    Never fabricates prospective figures for synthetic or incomplete runs.
+    """
+    acc_path = prospective_dir / "racog_validation_acceptance.json"
+    if not acc_path.is_file():
+        return []
+    acc = json.loads(acc_path.read_text(encoding="utf-8"))
+    if acc.get("evidence_class") != "EMPIRICAL_LIVE_LABORATORY":
+        return []
+
+    cal_rows = _read_csv_rows(prospective_dir / "racog_calibration_summary.csv")
+    rec_rows = _read_csv_rows(prospective_dir / "racog_deviation_recovery.csv")
+    leak_rows = _read_csv_rows(prospective_dir / "racog_component_leakage.csv")
+    mat_rows = _read_csv_rows(prospective_dir / "racog_mandatory_acceptance_matrix.csv")
+    if not (cal_rows or rec_rows or leak_rows or mat_rows):
+        return []
+
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    out: List[Dict[str, Any]] = []
+    if cal_rows:
+        out.append(_fig03_forced_family_calibration(cal_rows, figures_dir))
+    if rec_rows:
+        out.append(_fig04_deviation_recovery(rec_rows, figures_dir))
+    if leak_rows:
+        out.append(_fig05_component_leakage(leak_rows, figures_dir))
+    if mat_rows:
+        out.append(_fig18_acceptance_matrix(mat_rows, figures_dir))
+    return out

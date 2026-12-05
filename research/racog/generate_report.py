@@ -30,8 +30,9 @@ from research.racog.reference_policy import (
     POLICY_FT_A_AAAA_ONLY,
     POLICY_FT_SERVICE_AWARE,
 )
+from research.racog.prospective_common import validate_safe_output_dir
 from research.racog.retrospective_analysis import compute_sha256, run_retrospective_pipeline
-from research.racog.visualize_racog import generate_racog_figures
+from research.racog.visualize_racog import generate_prospective_figures, generate_racog_figures
 
 
 def _cmd_out(cmd: List[str]) -> str:
@@ -445,16 +446,17 @@ python3 -B -m research.racog.generate_report \\
   --output-dir <OUT_DIR>
 ```
 
-## 3. Authorized Live Laboratory Execution & Prospective Pipeline (`prospective_analysis.py`)
+## 3. Authorized Live Laboratory Execution & Prospective Pipeline (`pilot_analysis.py` + `prospective_analysis.py`)
 1. Review `research/racog/RACOG_JARVIS_OPERATOR_RUNBOOK.md`, `research/racog/RACOG_LIVE_EXPERIMENT_INVENTORY.json`, and safety controls before interactive authorization (`sudo ./lab/setup_topology.sh setup`).
 2. Run repository self-tests using exact supported flags: `python3 -B lab/self_test_scenarios.py --scenarios S0,S1,S2,S3,S4,S5,S6 --probes 20 --bundle --output-dir <OUT_DIR>/self_tests`.
-3. For E5/E7 controlled `HTTPS`/`SVCB` delay experiments, pause `lab/dns_server.py` (`stop-dns`) and launch `research/racog/experimental_dns_responder.py` bound strictly to `10.0.1.1:53` inside `ps028-rt` (`(st_dev, st_ino)` verified, `AA=1, RA=0`, no upstream forwarding) under interactive operator authorization, then restore `lab/dns_server.py` afterward.
-4. Execute disjoint pilot (`<RUN_ROOT>/pilot`), freeze `racog_frozen_margins.json` (`u_c <= 4.0 ms`), acquire Gate D calibration (`<RUN_ROOT>/calibration`) and confirmatory E1–E8 (`<RUN_ROOT>/confirmatory_E1_E8`), then evaluate via:
+3. For E5/E7 controlled `HTTPS`/`SVCB` delay experiments, pause `lab/dns_server.py` (`stop-dns`), launch `research/racog/experimental_dns_responder.py` bound strictly to `10.0.1.1:53` inside `ps028-rt` (`(st_dev, st_ino)` verified, `AA=1, RA=0`, no upstream forwarding), and restore `lab/dns_server.py` afterward.
+4. Execute pilot-only acquisition (`live_acquisition.py --mode pilot --output-dir <RUN_ROOT>/pilot`), run standalone `pilot_analysis.py --pilot-dir <RUN_ROOT>/pilot --output-dir <RUN_ROOT>/pilot_report` to freeze `racog_frozen_acceptance_contract.json` (`u_c <= 4.0 ms`), STOP for human review of the frozen contract, then acquire Gate D calibration (`<RUN_ROOT>/calibration`) and confirmatory E1–E8 (`<RUN_ROOT>/confirmatory_E1_E8`) and evaluate into a fresh output directory via:
 ```bash
 python3 -B -m research.racog.prospective_analysis \\
   --pilot-dir <RUN_ROOT>/pilot \\
   --calibration-dir <RUN_ROOT>/calibration \\
   --confirmatory-dir <RUN_ROOT>/confirmatory_E1_E8 \\
+  --frozen-contract <RUN_ROOT>/pilot_report/racog_frozen_acceptance_contract.json \\
   --output-dir <RUN_ROOT>/prospective_results
 ```
 5. When generating safe checksums inside any run directory, exclude the manifest itself:
@@ -465,12 +467,54 @@ python3 -B -m research.racog.prospective_analysis \\
     (output_dir / "RACOG_REPRODUCIBILITY_RUNBOOK.md").write_text(txt, encoding="utf-8")
 
 
+def _read_csv_if_exists(path: Path) -> List[Dict[str, str]]:
+    if not path.is_file():
+        return []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _md_table(headers: List[str], rows: List[Dict[str, Any]], max_rows: int = 30) -> str:
+    if not rows:
+        return "_No rows recorded._"
+    out = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for r in rows[:max_rows]:
+        out.append("| " + " | ".join(str(r.get(h, "")).replace("|", "/") for h in headers) + " |")
+    if len(rows) > max_rows:
+        out.append(f"\n_({len(rows) - max_rows} additional rows truncated; see CSV deliverables.)_")
+    return "\n".join(out)
+
+
+def _load_prospective_bundle(prospective_dir: Path, pilot_dir: Optional[Path] = None) -> Dict[str, Any]:
+    pdir = prospective_dir.resolve()
+    acc_path = pdir / "racog_validation_acceptance.json"
+    if not acc_path.is_file():
+        raise FileNotFoundError(f"Missing prospective acceptance file: {acc_path}")
+    bundle: Dict[str, Any] = {
+        "acceptance": json.loads(acc_path.read_text(encoding="utf-8")),
+        "calibration_summary": _read_csv_if_exists(pdir / "racog_calibration_summary.csv"),
+        "deviation_recovery": _read_csv_if_exists(pdir / "racog_deviation_recovery.csv"),
+        "component_leakage": _read_csv_if_exists(pdir / "racog_component_leakage.csv"),
+        "mandatory_matrix": _read_csv_if_exists(pdir / "racog_mandatory_acceptance_matrix.csv"),
+        "e6_sensitivity": _read_csv_if_exists(pdir / "racog_e6_policy_sensitivity.csv"),
+        "pilot_uncertainty": None,
+    }
+    if pilot_dir is not None:
+        upath = pilot_dir.resolve() / "pilot_uncertainty_report.json"
+        if upath.is_file():
+            bundle["pilot_uncertainty"] = json.loads(upath.read_text(encoding="utf-8"))
+    return bundle
+
+
 def _write_academic_report_and_pdf(
     output_dir: Path,
     res: Dict[str, Any],
     prov: Dict[str, Any],
     figs: List[Dict[str, Any]],
-    prospective_acceptance: Optional[Dict[str, Any]] = None,
+    prospective_bundle: Optional[Dict[str, Any]] = None,
 ) -> None:
     elig = res["elig_summary"]
     ft_ind = elig.get("ft_independent_eligibility_indicators", {})
@@ -582,7 +626,9 @@ Across 560 valid original trials (`280` historical + `280` partner) plus `2` exc
 - See `racog_scientific_findings.md`, `racog_campaign_statistics.csv` (`ALL_ELIGIBLE_TOTAL`), `racog_population_statistics.csv` (all 4 populations with independent per-family BH FDR), and `racog_trial_eligibility_inventory.csv` (`562` attempts) for complete cell-level breakdowns.
 
 ## 17. Ground-Truth Validation & Pre-Existing Baseline Lab Suite Reconciliation
-__PROSPECTIVE_SUMMARY__ Separately, 10 pre-existing `lab/tests/` failures (9 failures + 1 error) were reproduced identically on baseline `3bfb215c6f368f3c9fe965d6ba24270b98e6b661` and candidate `research/racog-timing-metric` due to torn-down `ps028-*` netns/environment prerequisites (`BASELINE_FAILURE_RECONCILIATION.md`). No existing lab tests were weakened or altered.
+__PROSPECTIVE_SUMMARY__
+__PROSPECTIVE_TABLES__
+Separately, 10 pre-existing `lab/tests/` failures (9 failures + 1 error) were reproduced identically on baseline `3bfb215c6f368f3c9fe965d6ba24270b98e6b661` and candidate `research/racog-timing-metric` due to torn-down `ps028-*` netns/environment prerequisites (`BASELINE_FAILURE_RECONCILIATION.md`). No existing lab tests were weakened or altered.
 
 ## 18. Known-Deviation Recovery Results
 Dual configured-vs-realized ground-truth recovery (`validation_analysis.py:evaluate_dual_ground_truth_recovery`), fail-closed leakage acceptance (`evaluate_component_leakage`), and end-to-end prospective evaluation (`prospective_analysis.py`) are implemented and verified with software regression tests. Empirical live recovery awaits authorized Gate D & Gate E acquisition unless prospective evidence is supplied via `--prospective-dir`.
@@ -615,7 +661,7 @@ All deterministic tests, retrospective reconstruction scripts, provenance metada
 
 ### Generated Figures
 __FIG_LIST__
-*(Prospective calibration/RVC figure families 3, 4, 5, 6, 12, and 18 are withheld and not fabricated because Gates D & E are blocked.)*
+__PROSPECTIVE_FIG_NOTE__
 
 ## 26. Future Research
 1. Authorize and execute `RACOG_VALIDATION_PROTOCOL.md` (Gates D & E) including Chrome `--enable-features=HappyEyeballsV3`.
@@ -639,12 +685,52 @@ RACOG v0.3 establishes a mathematically rigorous, packet-derived, DNS-readiness-
 11. Sattler, P., Kirstein, M., Wüstrich, L., Zirngibl, J., & Carle, G. (2025). Lazy Eye Inspection: Capturing the State of Happy Eyeballs Implementations. *ACM IMC 2025* (DOI: 10.1145/3730567.3732925).
 12. Piraux, M., & Bonaventure, O. (2024). Adaptive Address Family Selection for Latency-Sensitive Applications on Dual-stack Hosts. *ACM SIGCOMM CCR*, 54(4) (DOI: 10.1145/3717512.3717514).
 """
-    if prospective_acceptance:
+    prosp_tables = ""
+    prosp_fig_note = "*(Prospective calibration/RVC figure families 3, 4, 5, and 18 are withheld and not fabricated unless authentic EMPIRICAL_LIVE_LABORATORY prospective deliverables are supplied via `--prospective-dir`.)*"
+    if prospective_bundle:
+        prospective_acceptance = prospective_bundle["acceptance"]
+        ev_cls = prospective_acceptance.get("evidence_class", "UNKNOWN")
+        banner = ""
+        if ev_cls != "EMPIRICAL_LIVE_LABORATORY":
+            banner = (
+                f"\n\n> **WARNING — NON-EMPIRICAL EVIDENCE CLASS (`{ev_cls}`)**: "
+                "The loaded prospective bundle represents synthetic/incomplete verification and MUST NOT be interpreted as empirical live laboratory validation.\n"
+            )
         prosp_txt = (
             f"Prospective verdict recorded from `--prospective-dir`: **{prospective_acceptance.get('verdict')}** "
-            f"(evidence_class=`{prospective_acceptance.get('evidence_class')}`, frozen `M_eq={prospective_acceptance.get('frozen_m_eq_ms')} ms`, "
-            f"`u_c={prospective_acceptance.get('u_c_ms')} ms`)."
+            f"(evidence_class=`{ev_cls}`, frozen `M_eq={prospective_acceptance.get('frozen_m_eq_ms')} ms`, "
+            f"`u_c={prospective_acceptance.get('u_c_ms')} ms`).{banner}"
         )
+        t_parts: List[str] = []
+        if prospective_bundle.get("mandatory_matrix"):
+            t_parts.append(
+                "\n### Mandatory Acceptance Matrix\n"
+                + _md_table(["criterion_id", "status", "passed", "details"], prospective_bundle["mandatory_matrix"])
+            )
+        if prospective_bundle.get("calibration_summary"):
+            t_parts.append(
+                "\n### Gate D Calibration Summary\n"
+                + _md_table(["condition_id", "family", "n_planned", "n_valid", "n_expected_failure", "median_ms", "iqr_ms", "failure_duration_median_ms", "status"], prospective_bundle["calibration_summary"])
+            )
+        if prospective_bundle.get("deviation_recovery"):
+            t_parts.append(
+                "\n### Dual Ground-Truth Recovery (E2-E4)\n"
+                + _md_table(["experiment_id", "truth_layer", "component", "slope", "intercept_ms", "residual_mae_ms", "overall_recovery_pass"], prospective_bundle["deviation_recovery"])
+            )
+        if prospective_bundle.get("component_leakage"):
+            t_parts.append(
+                "\n### Component Leakage Verification\n"
+                + _md_table(["experiment_id", "other_component", "mean_leakage_ms", "max_abs_excess_leakage_ms", "leakage_slope", "within_margin"], prospective_bundle["component_leakage"])
+            )
+        if prospective_bundle.get("pilot_uncertainty"):
+            pu = prospective_bundle["pilot_uncertainty"]
+            t_parts.append(
+                f"\n### Pilot Uncertainty Budget (`{pu.get('status')}`)\n"
+                f"- Combined `u_c = {pu.get('u_c_ms')} ms`, Frozen `M_eq = {pu.get('m_eq_ms')} ms`."
+            )
+        prosp_tables = "\n".join(t_parts)
+        if ev_cls == "EMPIRICAL_LIVE_LABORATORY" and any(Path(f["svg"]).name.startswith(("fig03_", "fig04_", "fig05_", "fig18_")) for f in figs):
+            prosp_fig_note = "*(Empirical prospective Gate D & Gate E validation figures generated directly from `--prospective-dir`.)*"
     else:
         prosp_txt = (
             "**Gate D & Gate E prospective acquisition has not yet executed in this offline retrospective run.** "
@@ -657,6 +743,8 @@ RACOG v0.3 establishes a mathematically rigorous, packet-derived, DNS-readiness-
         "__GIT_BRANCH__": str(prov["git_branch"]),
         "__ORACLE_MODE__": str(ft_ind.get("oracle_service_gating_mode", "OMITTED_UNCONSTRAINED_ORACLE")),
         "__PROSPECTIVE_SUMMARY__": prosp_txt,
+        "__PROSPECTIVE_TABLES__": prosp_tables,
+        "__PROSPECTIVE_FIG_NOTE__": prosp_fig_note,
         "__H_GP__": str(h_ov.get("mean_gp_ms", "N/A")),
         "__H_DI__": str(h_ov.get("mean_delta_i_ms", "N/A")),
         "__H_DF__": str(h_ov.get("mean_delta_f_ms", "N/A")),
@@ -746,19 +834,20 @@ def main() -> int:
     parser.add_argument("--partner-attempts-csv", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--prospective-dir", type=Path, default=None, help="Optional completed prospective output directory from prospective_analysis.py (read-only input).")
+    parser.add_argument("--pilot-dir", type=Path, default=None, help="Optional completed pilot output directory from pilot_analysis.py (read-only input).")
     args = parser.parse_args()
 
-    out_dir = args.output_dir.resolve()
-    if args.prospective_dir is not None and args.prospective_dir.resolve() == out_dir:
-        raise ValueError("--prospective-dir MUST be separate from --output-dir to prevent output collisions.")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+    out_dir = validate_safe_output_dir(
+        args.output_dir,
+        [args.historical_raw_dir, args.partner_raw_dir, args.prospective_dir, args.pilot_dir],
+    )
+    prospective_bundle: Optional[Dict[str, Any]] = None
     prospective_acceptance: Optional[Dict[str, Any]] = None
     if args.prospective_dir is not None:
-        acc_path = args.prospective_dir.resolve() / "racog_validation_acceptance.json"
-        if not acc_path.is_file():
-            raise FileNotFoundError(f"Missing prospective acceptance file: {acc_path}")
-        prospective_acceptance = json.loads(acc_path.read_text(encoding="utf-8"))
+        prospective_bundle = _load_prospective_bundle(args.prospective_dir, pilot_dir=args.pilot_dir)
+        prospective_acceptance = prospective_bundle["acceptance"]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     res = run_retrospective_pipeline(
         historical_raw_dir=args.historical_raw_dir,
@@ -776,6 +865,8 @@ def main() -> int:
         sens_rows=res["sens_rows"],
         figures_dir=out_dir / "figures",
     )
+    if args.prospective_dir is not None:
+        figs.extend(generate_prospective_figures(args.prospective_dir.resolve(), out_dir / "figures"))
 
     # Emit non-colliding status sidecar only (never overwrite prospective calibration/validation CSVs)
     (out_dir / "retrospective_validation_status.json").write_text(
@@ -805,7 +896,7 @@ def main() -> int:
     _write_validation_protocol(out_dir)
     _write_findings_and_incremental_and_limitations(out_dir, res, prov)
     _write_runbook(out_dir)
-    _write_academic_report_and_pdf(out_dir, res, prov, figs, prospective_acceptance=prospective_acceptance)
+    _write_academic_report_and_pdf(out_dir, res, prov, figs, prospective_bundle=prospective_bundle)
 
     # Checksum inventories
     _write_sha256_manifest(out_dir / "partner_derived", out_dir / "partner_derived.sha256", exclude_names={"partner_derived.sha256"})

@@ -1,0 +1,699 @@
+"""Comprehensive closure regression tests for pilot-only freezing, anti-duplication, E3/E5/E7/E8, collision safety, and live_acquisition."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+from unittest.mock import patch
+
+from research.racog.experimental_dns_responder import ExperimentalE5DnsResponder
+from research.racog.live_acquisition import (
+    AcquisitionCleanupError,
+    CommandResult,
+    LiveAcquisitionRunner,
+    build_execution_schedule,
+)
+from research.racog.pilot_analysis import run_pilot_analysis
+from research.racog.prospective_analysis import REPO_ROOT, run_prospective_validation_pipeline
+from research.racog.prospective_common import DEFAULT_INVENTORY_PATH, compute_sha256
+from research.racog.schema import DnsTransaction
+from research.racog.tests.test_prospective_validation import (
+    _build_synthetic_prospective_pools,
+    _make_synthetic_extractors,
+)
+
+
+class _FastOkHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+
+class _DummyProc:
+    def __init__(self, pid: int, jsonl_path: Optional[Path] = None) -> None:
+        self.pid = pid
+        self._rc: Optional[int] = None
+        if jsonl_path is not None:
+            jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+            jsonl_path.write_text(json.dumps({"qtype": "HTTPS", "disposition": "RESPONDED"}) + "\n", encoding="utf-8")
+
+    def poll(self) -> Optional[int]:
+        return self._rc
+
+    def send_signal(self, _sig: int) -> None:
+        self._rc = 0
+
+    def terminate(self) -> None:
+        self._rc = 0
+
+    def kill(self) -> None:
+        self._rc = -9
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        self._rc = 0 if self._rc is None else self._rc
+        return self._rc
+
+
+class TestProspectiveClosure(unittest.TestCase):
+    def _freeze_pilot(self, root: Path, fix: Dict[str, Any]) -> Path:
+        d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+        out_p = root / "pilot_freeze"
+        res = run_pilot_analysis(
+            pilot_dir=fix["pilot_dir"],
+            output_dir=out_p,
+            synthetic_fixture_mode=True,
+            min_cell_trials_override=2,
+            dns_extractor_fn=d_fn,
+            tcp_extractor_fn=t_fn,
+        )
+        self.assertTrue(res["frozen"], res)
+        return out_p / "racog_frozen_acceptance_contract.json"
+
+    def _run_with_modified_manifest(self, root: Path, label: str, mutator_fn) -> Dict[str, Any]:
+        fix = _build_synthetic_prospective_pools(root / label)
+        contract_p = self._freeze_pilot(root / f"{label}_pf", fix)
+        mutator_fn(fix)
+        d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+        return run_prospective_validation_pipeline(
+            pilot_dir=fix["pilot_dir"],
+            calibration_dir=fix["cal_dir"],
+            confirmatory_dir=fix["conf_dir"],
+            output_dir=root / f"{label}_out",
+            frozen_contract_path=contract_p,
+            synthetic_fixture_mode=True,
+            min_cell_trials_override=2,
+            dns_extractor_fn=d_fn,
+            tcp_extractor_fn=t_fn,
+        )
+
+    def test_rejects_within_and_cross_pool_duplicates_and_missing_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Duplicate trial_id within confirmatory pool
+            def dup_id(fix: Dict[str, Any]) -> None:
+                mp = fix["conf_dir"] / "manifest.json"
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                data["entries"][1]["trial_id"] = data["entries"][0]["trial_id"]
+                mp.write_text(json.dumps(data), encoding="utf-8")
+
+            r1 = self._run_with_modified_manifest(root, "dup_id", dup_id)
+            self.assertEqual(r1["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            self.assertTrue(any("duplicate ID within pool" in e for e in r1["auth_errors"]), r1["auth_errors"])
+
+            # 2. Duplicate pcap_sha256 within confirmatory pool (exact maintainer scenario)
+            def dup_pcap_within(fix: Dict[str, Any]) -> None:
+                mp = fix["conf_dir"] / "manifest.json"
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                p0 = fix["conf_dir"] / data["entries"][0]["pcap_path"]
+                p1 = fix["conf_dir"] / data["entries"][1]["pcap_path"]
+                p1.write_bytes(p0.read_bytes())
+                data["entries"][1]["pcap_sha256"] = data["entries"][0]["pcap_sha256"]
+                mp.write_text(json.dumps(data), encoding="utf-8")
+
+            r2 = self._run_with_modified_manifest(root, "dup_pcap_within", dup_pcap_within)
+            self.assertEqual(r2["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            self.assertTrue(any("duplicate capture SHA-256" in e for e in r2["auth_errors"]), r2["auth_errors"])
+
+            # 3. Cross-pool duplicate trial_id AND capture SHA-256
+            def dup_cross(fix: Dict[str, Any]) -> None:
+                cm = json.loads((fix["cal_dir"] / "manifest.json").read_text(encoding="utf-8"))
+                km = json.loads((fix["conf_dir"] / "manifest.json").read_text(encoding="utf-8"))
+                km["entries"][0]["trial_id"] = cm["entries"][0]["probe_id"]
+                p_cal = fix["cal_dir"] / cm["entries"][0]["pcap_path"]
+                p_conf = fix["conf_dir"] / km["entries"][1]["pcap_path"]
+                p_conf.write_bytes(p_cal.read_bytes())
+                km["entries"][1]["pcap_sha256"] = cm["entries"][0]["pcap_sha256"]
+                (fix["conf_dir"] / "manifest.json").write_text(json.dumps(km), encoding="utf-8")
+
+            r3 = self._run_with_modified_manifest(root, "dup_cross", dup_cross)
+            self.assertEqual(r3["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            self.assertTrue(any("duplicate ID across pools" in e for e in r3["auth_errors"]), r3["auth_errors"])
+            self.assertTrue(any("duplicate capture SHA-256" in e for e in r3["auth_errors"]), r3["auth_errors"])
+
+            # 4. Missing rvc_sha256, responder_log_sha256, packets_dropped_by_kernel, capture_status
+            def missing_hashes(fix: Dict[str, Any]) -> None:
+                mp = fix["conf_dir"] / "manifest.json"
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                data["entries"][0].pop("rvc_sha256", None)
+                data["entries"][1]["capture_status"] = "UNKNOWN"
+                data["entries"][2]["packets_dropped_by_kernel"] = -1
+                e5_ent = next(e for e in data["entries"] if e["experiment_id"] == "E5")
+                e5_ent.pop("responder_log_sha256", None)
+                mp.write_text(json.dumps(data), encoding="utf-8")
+
+            r4 = self._run_with_modified_manifest(root, "missing_hashes", missing_hashes)
+            self.assertEqual(r4["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            joined = "\n".join(r4["auth_errors"])
+            self.assertIn("rvc_sha256", joined)
+            self.assertIn("capture_status", joined)
+            self.assertIn("packets_dropped_by_kernel", joined)
+            self.assertIn("responder_log_sha256", joined)
+
+    def test_rejects_path_traversal_absolute_paths_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def bad_paths(fix: Dict[str, Any]) -> None:
+                mp = fix["conf_dir"] / "manifest.json"
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                outside = root / "outside.pcap"
+                outside.write_bytes(b"OUTSIDE")
+                data["entries"][0]["pcap_path"] = str(outside)
+                data["entries"][1]["rvc_json_path"] = "../outside_rvc.json"
+                sym = fix["conf_dir"] / "sym.pcap"
+                sym.symlink_to(outside)
+                data["entries"][2]["pcap_path"] = "sym.pcap"
+                mp.write_text(json.dumps(data), encoding="utf-8")
+
+            res = self._run_with_modified_manifest(root, "bad_paths", bad_paths)
+            self.assertEqual(res["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            joined = "\n".join(res["auth_errors"])
+            self.assertIn("absolute paths are prohibited", joined)
+            self.assertIn("parent directory traversal", joined)
+            self.assertIn("unauthorized symlink", joined)
+
+    def test_rejects_missing_e7_parity_and_false_svcb_control(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "parity")
+            contract_p = self._freeze_pilot(root / "pf", fix)
+
+            # Corrupt E7 shifted_qtypes parity & turn SVCB control log into HTTPS instead of SVCB
+            mp = fix["conf_dir"] / "manifest.json"
+            data = json.loads(mp.read_text(encoding="utf-8"))
+            for ent in data["entries"]:
+                if ent["experiment_id"] == "E7":
+                    ent["shifted_qtypes"] = ["A", "AAAA"]  # omits HTTPS parity
+                if ent.get("is_svcb_control"):
+                    # Replace responder log with wrong QTYPE ("HTTPS" instead of "SVCB")
+                    rl = fix["conf_dir"] / ent["responder_log_path"]
+                    b = json.dumps({"trial_id": ent["trial_id"], "qtype": "HTTPS", "disposition": "RESPONDED"}).encode("utf-8")
+                    rl.write_bytes(b)
+                    ent["responder_log_sha256"] = compute_sha256(rl)
+                    # Also strip SVCB from wire spec
+                    fix["spec_map"][(fix["conf_dir"] / ent["pcap_path"]).resolve()]["is_svcb_control"] = False
+            mp.write_text(json.dumps(data), encoding="utf-8")
+
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            res = run_prospective_validation_pipeline(
+                pilot_dir=fix["pilot_dir"],
+                calibration_dir=fix["cal_dir"],
+                confirmatory_dir=fix["conf_dir"],
+                output_dir=root / "out_parity",
+                frozen_contract_path=contract_p,
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn,
+                tcp_extractor_fn=t_fn,
+            )
+            self.assertEqual(res["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            mat = {c["criterion_id"]: c for c in res["mandatory_acceptance_matrix"]}
+            self.assertFalse(mat["E7_COMMON_MODE_DNS_INVARIANCE"]["passed"])
+            self.assertFalse(mat["E5_SERVICE_RECORD_AND_SVCB_CONTROL"]["passed"])
+
+    def test_rejects_s1_ipv6_missing_syn_and_disallows_empirical_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "s1_syn")
+            contract_p = self._freeze_pilot(root / "pf", fix)
+
+            # Remove first_syn_ipv6_s on S1:IPv6 calibration probes -> must FAIL syn_observed_complete
+            for ent in json.loads((fix["cal_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]:
+                if ent["scenario_id"] == "S1" and ent["family"] == "IPv6":
+                    fix["spec_map"][(fix["cal_dir"] / ent["pcap_path"]).resolve()]["s0_family"] = "IPv4"
+
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            res = run_prospective_validation_pipeline(
+                pilot_dir=fix["pilot_dir"],
+                calibration_dir=fix["cal_dir"],
+                confirmatory_dir=fix["conf_dir"],
+                output_dir=root / "out_s1",
+                frozen_contract_path=contract_p,
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn,
+                tcp_extractor_fn=t_fn,
+            )
+            self.assertEqual(res["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            self.assertTrue(any("syn_observed_complete" in x for x in res["calibration_issues"]), res["calibration_issues"])
+
+            # Refusal of overrides outside synthetic_fixture_mode=True
+            with self.assertRaises(ValueError):
+                run_prospective_validation_pipeline(
+                    pilot_dir=fix["pilot_dir"],
+                    calibration_dir=fix["cal_dir"],
+                    confirmatory_dir=fix["conf_dir"],
+                    output_dir=root / "out_illegal_override",
+                    frozen_contract_path=contract_p,
+                    synthetic_fixture_mode=False,
+                    min_cell_trials_override=2,
+                )
+
+    def test_pilot_only_analysis_within_condition_iqr_s6_exclusion_uc_ceiling_and_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "pilot_only")
+            # Set large between-condition RTT differences (S0=20ms, S3=150ms, S4=600ms) with tiny within-condition IQR!
+            for ent in json.loads((fix["pilot_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]:
+                if ent.get("pilot_kind") == "probe" and ent["family"] == "IPv6":
+                    p = (fix["pilot_dir"] / ent["pcap_path"]).resolve()
+                    if ent["scenario_id"] == "S3":
+                        fix["spec_map"][p]["cw_s"] = 10.151
+                    elif ent["scenario_id"] == "S4":
+                        fix["spec_map"][p]["cw_s"] = 10.601
+            # Add explicit top-level array to verify pilot_analysis IGNORES manifest numeric arrays
+            pm_p = fix["pilot_dir"] / "manifest.json"
+            pm = json.loads(pm_p.read_text(encoding="utf-8"))
+            pm["timer_wakeup_errors_ms"] = [0.0, 999.0]  # deliberately huge to verify ignored!
+            pm_p.write_text(json.dumps(pm), encoding="utf-8")
+
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            # Delete calibration & confirmatory dirs completely to prove pilot_analysis runs standalone!
+            shutil.rmtree(fix["cal_dir"])
+            shutil.rmtree(fix["conf_dir"])
+
+            out_dir = root / "pilot_only_out"
+            rep = run_pilot_analysis(
+                pilot_dir=fix["pilot_dir"],
+                output_dir=out_dir,
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn,
+                tcp_extractor_fn=t_fn,
+            )
+            self.assertEqual(rep["status"], "FROZEN_READY_FOR_ACQUISITION")
+            self.assertTrue(rep["frozen"])
+            pilot_report = json.loads((out_dir / "pilot_uncertainty_report.json").read_text(encoding="utf-8"))
+            # Within-condition handshake IQR stays <= 1.0 ms (not 150-600 ms pooled!) and S6 +500ms excluded from resolver IQR!
+            self.assertLess(pilot_report["conservative_max_handshake_iqr_ms"], 1.0)
+            self.assertLess(pilot_report["resolver_processing_iqr_ms"], 1.0)
+            self.assertLess(pilot_report["socket_dispatch_sd_ms"], 1.0)
+            self.assertLessEqual(pilot_report["combined_standard_uncertainty_ms"], 4.0)
+
+            contract = json.loads((out_dir / "racog_frozen_acceptance_contract.json").read_text(encoding="utf-8"))
+            for key in (
+                "frozen",
+                "frozen_inventory_hash",
+                "pilot_manifest_sha256",
+                "pilot_evidence_sha256s",
+                "candidate_source_commit",
+                "source_hashes",
+                "execution_identity",
+                "acceptance_margins",
+                "reference_policy_identities",
+                "statistical_methods",
+                "required_experimental_cells",
+            ):
+                self.assertIn(key, contract, f"Missing frozen contract key: {key}")
+
+            # Tamper contract -> prospective_analysis MUST reject
+            bad_contract = root / "tampered_contract.json"
+            c_tampered = dict(contract)
+            c_tampered["frozen_inventory_hash"] = "0" * 64
+            bad_contract.write_text(json.dumps(c_tampered), encoding="utf-8")
+            fix2 = _build_synthetic_prospective_pools(root / "tamper_case")
+            d2, t2 = _make_synthetic_extractors(fix2["spec_map"])
+            res_tamper = run_prospective_validation_pipeline(
+                pilot_dir=fix2["pilot_dir"],
+                calibration_dir=fix2["cal_dir"],
+                confirmatory_dir=fix2["conf_dir"],
+                output_dir=root / "out_tamper",
+                frozen_contract_path=bad_contract,
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d2,
+                tcp_extractor_fn=t2,
+            )
+            self.assertEqual(res_tamper["verdict"], "SOFTWARE_VERIFICATION_FAILED")
+            self.assertFalse(res_tamper["frozen_contract_authenticated"])
+
+            # Inflated wakeup noise (u_c > 4.0 ms) -> MUST halt INSUFFICIENT_MEASUREMENT_ENVIRONMENT
+            fix3 = _build_synthetic_prospective_pools(root / "noisy_pilot")
+            for idx, ent in enumerate(json.loads((fix3["pilot_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]):
+                if ent.get("pilot_kind") == "rvc" and ent["variant_id"] == "RVC-BASE":
+                    rp = fix3["pilot_dir"] / ent["rvc_json_path"]
+                    rd = json.loads(rp.read_text(encoding="utf-8"))
+                    rd["ground_truth"]["realized_telemetry_ms"]["rd_timer_wakeup_overhead_ms"] = (15.0 if idx % 2 == 0 else -15.0)
+                    b = json.dumps(rd).encode("utf-8")
+                    rp.write_bytes(b)
+                    # Update manifest rvc_sha256
+                    m3 = json.loads((fix3["pilot_dir"] / "manifest.json").read_text(encoding="utf-8"))
+                    for e3 in m3["entries"]:
+                        if e3.get("trial_id") == ent["trial_id"]:
+                            e3["rvc_sha256"] = compute_sha256(rp)
+                    (fix3["pilot_dir"] / "manifest.json").write_text(json.dumps(m3), encoding="utf-8")
+            d3, t3 = _make_synthetic_extractors(fix3["spec_map"])
+            noisy_rep = run_pilot_analysis(
+                pilot_dir=fix3["pilot_dir"],
+                output_dir=root / "noisy_pilot_out",
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d3,
+                tcp_extractor_fn=t3,
+            )
+            self.assertEqual(noisy_rep["status"], "INSUFFICIENT_MEASUREMENT_ENVIRONMENT")
+            self.assertFalse(noisy_rep["frozen"])
+
+    def test_output_dir_collision_and_sentinel_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "sentinel")
+            contract_p = self._freeze_pilot(root / "pf", fix)
+
+            existing_dir = root / "preexisting_out"
+            existing_dir.mkdir(parents=True, exist_ok=True)
+            sentinel = existing_dir / "racog_validation_trials.csv"
+            sentinel.write_text("DO_NOT_OVERWRITE\n", encoding="utf-8")
+
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            with self.assertRaises(FileExistsError):
+                run_pilot_analysis(pilot_dir=fix["pilot_dir"], output_dir=existing_dir, synthetic_fixture_mode=True, min_cell_trials_override=2, dns_extractor_fn=d_fn, tcp_extractor_fn=t_fn)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE\n")
+
+            with self.assertRaises(FileExistsError):
+                run_prospective_validation_pipeline(
+                    pilot_dir=fix["pilot_dir"], calibration_dir=fix["cal_dir"], confirmatory_dir=fix["conf_dir"],
+                    output_dir=existing_dir, frozen_contract_path=contract_p, synthetic_fixture_mode=True,
+                    min_cell_trials_override=2, dns_extractor_fn=d_fn, tcp_extractor_fn=t_fn,
+                )
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE\n")
+
+            # Overlap with input directory (descendant) must also fail before writing
+            with self.assertRaises(ValueError):
+                run_prospective_validation_pipeline(
+                    pilot_dir=fix["pilot_dir"], calibration_dir=fix["cal_dir"], confirmatory_dir=fix["conf_dir"],
+                    output_dir=fix["conf_dir"] / "nested_out", frozen_contract_path=contract_p,
+                    synthetic_fixture_mode=True, min_cell_trials_override=2,
+                )
+
+            # generate_report CLI MUST also refuse non-empty output_dir without altering sentinel
+            gr_res = subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "research.racog.generate_report",
+                    "--historical-raw-dir", str(fix["pilot_dir"]),
+                    "--historical-attempts-csv", str(sentinel),
+                    "--partner-raw-dir", str(fix["cal_dir"]),
+                    "--partner-attempts-csv", str(sentinel),
+                    "--output-dir", str(existing_dir),
+                ],
+                cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15, check=False,
+            )
+            self.assertNotEqual(gr_res.returncode, 0)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE\n")
+
+    def test_e3_cli_post_completion_delayed_aaaa_over_500ms(self) -> None:
+        srv = HTTPServer(("127.0.0.1", 0), _FastOkHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                cfg = root / "e3_dns.json"
+                log_f = root / "e3_dns.log"
+                cfg.write_text(json.dumps({
+                    "zone": "he.test.",
+                    "default_ttl": 60,
+                    "behavior": {"unknown_domain_rcode": "NXDOMAIN", "unsupported_type_rcode": "NOERROR"},
+                    "rules": {
+                        "A": {"address": "127.0.0.1", "delay_ms": 0, "rcode": "NOERROR", "action": "positive"},
+                        "AAAA": {"address": "::1", "delay_ms": 550, "rcode": "NOERROR", "action": "positive"},
+                        "HTTPS": {"delay_ms": 0, "rcode": "NOERROR", "action": "nodata"},
+                        "SVCB": {"delay_ms": 0, "rcode": "NOERROR", "action": "nodata"},
+                    },
+                }), encoding="utf-8")
+
+                async def _serve_and_run() -> None:
+                    dns_srv = ExperimentalE5DnsResponder("127.0.0.1", 0, cfg, log_f, allow_loopback_fixture=True, expected_netns=None)
+                    await dns_srv.start_background()
+                    try:
+                        client_py = REPO_ROOT / "research" / "racog" / "reference_client" / "client.py"
+                        for var_id, exp_di in (("RVC-RD0", -50.0), ("RVC-BASE", 0.0), ("RVC-RD100", 50.0), ("RVC-RD150", 100.0)):
+                            out_json = root / f"{var_id}.json"
+                            # Run real client CLI in a worker thread so responder event loop keeps running
+                            cmd = [
+                                sys.executable, "-B", str(client_py),
+                                "--variant", var_id,
+                                "--hostname", f"trial-e3-{var_id.lower()}.he.test",
+                                "--dns-server", "127.0.0.1",
+                                "--dns-port", str(dns_srv.bound_port),
+                                "--http-port", str(srv.server_port),
+                                "--timeout", "5.0",
+                                "--expected-ref-rd-wait-ms", "50.0",
+                                "--post-completion-dns-wait-ms", "750.0",
+                                "--output-json", str(out_json),
+                            ]
+                            proc_res = await asyncio.to_thread(
+                                subprocess.run, cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=10, check=False
+                            )
+                            out_txt = out_json.read_text(encoding="utf-8") if out_json.is_file() else "<no out_json>"
+                            self.assertEqual(proc_res.returncode, 0, f"{var_id} stdout={proc_res.stdout} stderr={proc_res.stderr} json={out_txt}")
+                            data = json.loads(out_json.read_text(encoding="utf-8"))
+                            self.assertEqual(data["status"], "OK")
+                            self.assertEqual(data["winning_family"], "IPv4")
+                            rt = data["ground_truth"]["realized_telemetry_ms"]
+                            self.assertIsNotNone(rt["dns_aaaa_resp_ms"], f"{var_id} missed delayed AAAA >500ms")
+                            self.assertGreater(rt["dns_aaaa_resp_ms"], 500.0)
+                            # Connection completion MUST remain fast (< 300ms), before post-completion DNS window finishes
+                            self.assertLess(rt["connection_completion_ms"], 300.0)
+                            self.assertGreater(rt["dns_observation_end_ms"], rt["http_done_ms"])
+                            self.assertGreaterEqual(rt["final_cleanup_ms"], rt["dns_observation_end_ms"])
+                            self.assertIsNotNone(rt["realized_injected_delta_i_ms"])
+                            self.assertLess(abs(rt["realized_injected_delta_i_ms"] - exp_di), 15.0)
+                    finally:
+                        await dns_srv.stop()
+
+                asyncio.run(_serve_and_run())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_live_acquisition_schedule_preservation_responder_and_cleanup_halt(self) -> None:
+        inv = json.loads(DEFAULT_INVENTORY_PATH.read_text(encoding="utf-8"))
+        # 1. Schedule totality & uniqueness checks
+        expected_counts = {"pilot": 270, "calibration": 1120, "confirmatory": 960, "exploratory": 360}
+        for mode, exp_n in expected_counts.items():
+            sched = build_execution_schedule(mode, inv, seed=20261205)
+            self.assertEqual(len(sched), exp_n, f"{mode}: {len(sched)} != {exp_n}")
+            tids = [x["trial_id"] for x in sched]
+            self.assertEqual(len(set(tids)), exp_n)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 2. Dry run preview succeeds safely without sudo
+            dry_runner = LiveAcquisitionRunner(
+                mode="pilot", output_dir=root / "dry_pilot", dry_run=True, uid=1000, gid=1000
+            )
+            dry_res = dry_runner.run(max_trials=5)
+            self.assertEqual(dry_res["status"], "DRY_RUN_READY")
+            self.assertTrue((root / "dry_pilot" / "schedule.json").is_file())
+            self.assertTrue((root / "dry_pilot" / "dry_run_preview.json").is_file())
+
+            # 3. Mocked end-to-end execution across E1/E5/E7 including a failed client trial (must preserve!)
+            helper_calls: List[str] = []
+            spawned_cmds: List[List[str]] = []
+            seq_idx = 0
+
+            def mock_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
+                nonlocal seq_idx
+                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
+                    act = cmd[5]
+                    helper_calls.append(act)
+                    if act == "start-capture":
+                        pcap_p = Path(cmd[cmd.index("--output-pcap") + 1])
+                        log_p = Path(cmd[cmd.index("--log-file") + 1])
+                        seq_idx += 1
+                        pcap_p.write_bytes(f"PCAP_SEQ_{seq_idx}_{pcap_p.name}".encode("utf-8"))
+                        log_p.write_text("10 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
+                        return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 40000 + seq_idx}), "")
+                    if act == "stop-capture":
+                        return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
+                    return CommandResult(0, json.dumps({"status": "OK"}), "")
+                # Client execution (inject one intentional non-zero exit code on trial #1)
+                if "--output-json" in cmd:
+                    rj = Path(cmd[cmd.index("--output-json") + 1])
+                    rc = 1 if len(spawned_cmds) == 0 and "--seed" in cmd and cmd[cmd.index("--seed") + 1].endswith("1") else 0
+                    rj.write_text(json.dumps({"status": "DNS_TIMEOUT" if rc else "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {}}}), encoding="utf-8")
+                    return CommandResult(rc, "", "simulated failure\n" if rc else "")
+                return CommandResult(0, "200 10.0.2.10 0.020\n", "")
+
+            def mock_spawner(cmd: Sequence[str]) -> _DummyProc:
+                spawned_cmds.append(list(cmd))
+                jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
+                return _DummyProc(50000 + len(spawned_cmds), jsonl_path=jl)
+
+            acq = LiveAcquisitionRunner(
+                mode="confirmatory",
+                output_dir=root / "mock_conf",
+                experiments=["E1", "E5", "E7"],
+                uid=1000,
+                gid=1000,
+                runner=mock_runner,
+                spawner=mock_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            acq_res = acq.run(max_trials=6)
+            self.assertEqual(acq_res["status"], "COMPLETED")
+            manifest = json.loads((root / "mock_conf" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(manifest["entries"]), 6)
+            self.assertIn("verify-baseline", helper_calls)
+            self.assertIn("restore-baseline", helper_calls)
+
+            # 3b. Verify E5/E7 confined responder lifecycle (stop-dns -> spawner -> start-dns -> status-dns)
+            e5_calls: List[str] = []
+            e5_spawns: List[List[str]] = []
+
+            def e5_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
+                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
+                    act = cmd[5]
+                    e5_calls.append(act)
+                    if act == "start-capture":
+                        pcap_p = Path(cmd[cmd.index("--output-pcap") + 1])
+                        log_p = Path(cmd[cmd.index("--log-file") + 1])
+                        pcap_p.write_bytes(f"PCAP_E5_{len(e5_calls)}_{pcap_p.name}".encode("utf-8"))
+                        log_p.write_text("5 packets captured\n0 packets dropped by kernel\n", encoding="utf-8")
+                        return CommandResult(0, json.dumps({"status": "OK", "tcpdump_pid": 41000 + len(e5_calls)}), "")
+                    if act == "stop-capture":
+                        return CommandResult(0, json.dumps({"status": "OK", "pcap_valid": True}), "")
+                    return CommandResult(0, json.dumps({"status": "OK"}), "")
+                if "--output-json" in cmd:
+                    rj = Path(cmd[cmd.index("--output-json") + 1])
+                    rj.write_text(json.dumps({"status": "OK", "ground_truth": {"configured_timers": {}, "realized_telemetry_ms": {}}}), encoding="utf-8")
+                return CommandResult(0, json.dumps({"status": "OK"}), "")
+
+            def e5_spawner(cmd: Sequence[str]) -> _DummyProc:
+                e5_spawns.append(list(cmd))
+                jl = Path(cmd[cmd.index("--event-log-jsonl") + 1])
+                return _DummyProc(51000 + len(e5_spawns), jsonl_path=jl)
+
+            acq_e5 = LiveAcquisitionRunner(
+                mode="confirmatory",
+                output_dir=root / "mock_e5_e7",
+                experiments=["E5", "E7"],
+                uid=1000,
+                gid=1000,
+                runner=e5_runner,
+                spawner=e5_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            acq_e5_res = acq_e5.run(max_trials=4)
+            self.assertEqual(acq_e5_res["status"], "COMPLETED")
+            self.assertIn("stop-dns", e5_calls)
+            self.assertIn("start-dns", e5_calls)
+            self.assertIn("status-dns", e5_calls)
+            self.assertEqual(len(e5_spawns), 4)
+            m_e5 = json.loads((root / "mock_e5_e7" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(all("responder_log_sha256" in e for e in m_e5["entries"]))
+
+            # 4. Immediate halt on cleanup/baseline failure while preserving halted manifest
+            def failing_cleanup_runner(cmd: Sequence[str], _timeout: Optional[float] = None) -> CommandResult:
+                if "privileged_helper.py" in str(cmd[4] if len(cmd) > 4 else ""):
+                    act = cmd[5]
+                    if act == "restore-baseline" and len([x for x in helper_calls if x == "FAIL_ONCE"]) == 0:
+                        helper_calls.append("FAIL_ONCE")
+                        return CommandResult(1, "", "nftables cleanup error")
+                return CommandResult(0, json.dumps({"status": "OK"}), "")
+
+            acq_fail = LiveAcquisitionRunner(
+                mode="pilot",
+                output_dir=root / "halt_pilot",
+                uid=1000,
+                gid=1000,
+                runner=failing_cleanup_runner,
+                spawner=mock_spawner,
+                sleep_fn=lambda _s: None,
+            )
+            with self.assertRaises(AcquisitionCleanupError):
+                acq_fail.run(max_trials=2)
+            halted_manifest = json.loads((root / "halt_pilot" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(halted_manifest["status"], "HALTED")
+            self.assertIn("nftables cleanup error", halted_manifest["halt_reason"])
+
+    def test_prospective_reporting_banner_and_figures_gating(self) -> None:
+        from research.racog.generate_report import _load_prospective_bundle, _md_table
+        from research.racog.visualize_racog import generate_prospective_figures
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p_synth = root / "synth"
+            p_synth.mkdir()
+            (p_synth / "racog_validation_acceptance.json").write_text(
+                json.dumps({"verdict": "SOFTWARE_VERIFICATION_PASSED", "evidence_class": "SOFTWARE_VERIFICATION_SYNTHETIC"}),
+                encoding="utf-8",
+            )
+            (p_synth / "racog_mandatory_acceptance_matrix.csv").write_text(
+                "criterion_id,passed,status,details\nE1_REFERENCE_MATCHING,True,PASS,ok\n", encoding="utf-8"
+            )
+            figs_synth = generate_prospective_figures(p_synth, root / "figs_synth")
+            self.assertEqual(figs_synth, [])
+            bundle = _load_prospective_bundle(p_synth)
+            tbl = _md_table(["criterion_id", "status"], bundle["mandatory_matrix"])
+            self.assertIn("E1_REFERENCE_MATCHING", tbl)
+
+            # Empirical class renders fig03, fig04, fig05, fig18 cleanly
+            p_emp = root / "emp"
+            p_emp.mkdir()
+            (p_emp / "racog_validation_acceptance.json").write_text(
+                json.dumps({"verdict": "RACOG_V0_3_VALIDATED_WITHIN_DECLARED_SCOPE", "evidence_class": "EMPIRICAL_LIVE_LABORATORY"}),
+                encoding="utf-8",
+            )
+            (p_emp / "racog_calibration_summary.csv").write_text(
+                "condition_id,family,median_ms,iqr_ms,failure_duration_median_ms,failure_duration_iqr_ms\nS0,IPv4,20.1,0.5,,\nS2,IPv6,,,1.2,0.1\n",
+                encoding="utf-8",
+            )
+            (p_emp / "racog_deviation_recovery.csv").write_text(
+                "experiment_id,truth_layer,slope,residual_mae_ms,overall_recovery_pass\nE2,configured,0.99,0.5,True\n",
+                encoding="utf-8",
+            )
+            (p_emp / "racog_component_leakage.csv").write_text(
+                "experiment_id,other_component,max_abs_excess_leakage_ms,within_margin\nE2,delta_i,0.4,True\n",
+                encoding="utf-8",
+            )
+            (p_emp / "racog_mandatory_acceptance_matrix.csv").write_text(
+                "criterion_id,passed,status,details\nE1_REFERENCE_MATCHING,True,PASS,ok\n",
+                encoding="utf-8",
+            )
+            def _fake_chrome(cmd, **_kwargs):
+                for arg in cmd:
+                    if str(arg).startswith("--screenshot="):
+                        Path(str(arg).split("=", 1)[1]).write_bytes(b"\x89PNG\r\n\x1a\n")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            if shutil.which("google-chrome"):
+                figs_emp = generate_prospective_figures(p_emp, root / "figs_emp")
+            else:
+                with patch("research.racog.visualize_racog.subprocess.run", side_effect=_fake_chrome):
+                    figs_emp = generate_prospective_figures(p_emp, root / "figs_emp")
+            self.assertEqual(len(figs_emp), 4)
+            for f in figs_emp:
+                ET.fromstring(Path(f["svg"]).read_text(encoding="utf-8"))
+            names = {Path(f["svg"]).name for f in figs_emp}
+            self.assertEqual(
+                names,
+                {
+                    "fig03_forced_family_calibration.svg",
+                    "fig04_deviation_recovery.svg",
+                    "fig05_component_leakage.svg",
+                    "fig18_acceptance_matrix.svg",
+                },
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

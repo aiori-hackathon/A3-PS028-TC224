@@ -16,7 +16,10 @@ Implements **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)**, a pac
 - `calibration.py` — Forced-family TCP handshake calibration analyzer, fail-closed 7-component uncertainty budget (`u_c <= 4.0 ms` ceiling), and bootstrap/Monte Carlo calibration uncertainty propagation.
 - `compute_racog.py` — End-to-end single-trial RACOG computation, four-component decomposition (`ΔI, ΔF, ΔS, ΔT`), five independent eligibility indicators, HTTPS initiation/RTT metrics, and companion timing metrics.
 - `retrospective_analysis.py` — Offline reconstruction across all 560 original trials (+ 2 excluded historical attempts), multi-population exports, and complete eligibility inventory.
-- `prospective_analysis.py` — Executable fail-closed Gate D & Gate E1–E8 prospective validation pipeline into isolated non-colliding output directories.
+- `prospective_common.py` — Shared fail-closed path confinement, output-directory collision checks, manifest schema/provenance/hash authentication, and planned-inventory expansion.
+- `pilot_analysis.py` — Standalone Gate D pilot characterization (`pilot-only` execution) measuring within-condition handshake IQR, baseline DNS RTT IQR (excluding S6 delay), `RVC-BASE`/`RVC-DISPATCH50` wakeup & dispatch SDs, and freezing `racog_frozen_acceptance_contract.json`.
+- `live_acquisition.py` — Operator-supervised reproducible live acquisition runner (`--mode {pilot,calibration,confirmatory,exploratory}`) with seeded schedules, helper capture wrapping, `setpriv` unprivileged drops, confined E5/E7 responder lifecycle, and baseline-halt safety.
+- `prospective_analysis.py` — Executable fail-closed Gate D & Gate E1–E8 prospective validation pipeline requiring an authenticated frozen pilot contract and isolated non-colliding output directories.
 - `validation_analysis.py` — Known-deviation recovery metrics (Bias, MAE, RMSE, OLS slope/intercept, sign accuracy, fail-closed cross-component leakage, equivalence testing, and dual configured-vs-realized ground-truth recovery).
 - `RACOG_LIVE_EXPERIMENT_INVENTORY.json` & `RACOG_JARVIS_OPERATOR_RUNBOOK.md` — Authoritative synchronized Gate D/E experiment matrix (`2,710` planned executions) and operator live execution procedure.
 - `sensitivity_analysis.py` — Reference parameter and profile sensitivity analysis.

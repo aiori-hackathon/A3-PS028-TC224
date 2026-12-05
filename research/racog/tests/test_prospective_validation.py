@@ -26,12 +26,14 @@ from research.racog.experimental_dns_responder import (
     validate_bind_endpoint,
     validate_experimental_dns_config,
 )
+from research.racog.pilot_analysis import run_pilot_analysis
 from research.racog.prospective_analysis import run_prospective_validation_pipeline
 from research.racog.reference_client.client import run_rvc_trial
 from research.racog.reference_client.variants import RVC_VARIANTS
 from research.racog.schema import (
     DnsAnswerState,
     DnsReadinessSummary,
+    DnsTransaction,
     TcpEvidenceSummary,
     TcpStreamRecord,
 )
@@ -72,6 +74,43 @@ def _make_synthetic_extractors(scenario_map: Dict[Path, Dict[str, Any]]):
         bh_s = spec.get("bh_s", ah_s)
         svc_state = DnsAnswerState(spec.get("service_state", "NEGATIVE"))
         pos = [t for t in (a4_s, a6_s) if t is not None]
+        def _mk_tx(dns_id: int, qt: str, qt_s: float, rs_s: Any, ans_cnt: int) -> DnsTransaction:
+            return DnsTransaction(
+                trial_id=trial_id,
+                pcap_sha256=pcap_sha256,
+                qname=target_hostname,
+                qtype=qt,
+                dns_id=dns_id,
+                transport="UDP",
+                client_endpoint=("10.0.1.2", 40000 + dns_id),
+                resolver_endpoint=("10.0.1.1", 53),
+                query_frame=dns_id,
+                query_time_s=qt_s,
+                response_frame=(dns_id + 10) if rs_s is not None else None,
+                response_time_s=rs_s,
+                rcode="NOERROR" if rs_s is not None else "TIMEOUT",
+                answer_count=ans_cnt if rs_s is not None else 0,
+                answers=("10.0.2.10",) if (qt == "A" and rs_s is not None) else (("2001:db8:2::10",) if (qt == "AAAA" and rs_s is not None) else ()),
+                cnames=(),
+                svcb_records=(),
+                truncated=False,
+                duplicate_response=False,
+                reused_tid_ambiguity=False,
+                match_status="MATCHED" if rs_s is not None else "UNANSWERED_QUERY",
+            )
+
+        txs = [
+            _mk_tx(101, "A", q_s, a4_s, 1 if a4_s else 0),
+            _mk_tx(102, "AAAA", q_s, a6_s, 1 if a6_s else 0),
+        ]
+        if spec.get("is_svcb_control"):
+            txs.append(_mk_tx(103, "SVCB", qh_s, ah_s, 0))
+        elif spec.get("include_https_tx", True):
+            txs.append(_mk_tx(103, "HTTPS", qh_s, ah_s, 0))
+
+        a_rtt = (a4_s - q_s) * 1000.0 if a4_s is not None else None
+        aaaa_rtt = (a6_s - q_s) * 1000.0 if a6_s is not None else None
+        https_rtt = (ah_s - qh_s) * 1000.0 if (ah_s is not None and qh_s is not None) else None
         return DnsReadinessSummary(
             target_hostname=target_hostname,
             q_earliest_s=q_s,
@@ -88,9 +127,10 @@ def _make_synthetic_extractors(scenario_map: Dict[Path, Dict[str, Any]]):
             a6_state=DnsAnswerState.POSITIVE if a6_s is not None else DnsAnswerState.NEGATIVE,
             service_state=svc_state,
             has_unsupported_service_params=False,
-            matched_a_rtt_ms=1.0,
-            matched_aaaa_rtt_ms=1.0,
-            matched_https_rtt_ms=1.0 if ah_s is not None and qh_s is not None else None,
+            matched_a_rtt_ms=a_rtt,
+            matched_aaaa_rtt_ms=aaaa_rtt,
+            matched_https_rtt_ms=https_rtt,
+            transactions=txs,
         )
 
     def tcp_fn(pcap_path: Path, target_hostname: str, **_kwargs) -> TcpEvidenceSummary:
@@ -181,31 +221,83 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
         spec_map[p] = spec
         return name, _sha_bytes(payload)
 
-    # 1. Pilot entries (probes + RST failure probes + RVC overhead)
+    def _meta(pool_id: str) -> Dict[str, Any]:
+        return {
+            "schema_version": "0.3.2",
+            "pool_id": pool_id,
+            "execution_id": f"SYNTH-{pool_id.upper()}",
+            "git_commit": "SYNTHETIC",
+            "protocol_id": "RACOG-V0.3",
+            "is_synthetic_software_verification": True,
+        }
+
+    def _entry_base(idx: int) -> Dict[str, Any]:
+        return {
+            "repetition_index": idx,
+            "capture_status": "COMPLETE",
+            "packets_dropped_by_kernel": 0,
+            "executed_by": "synthetic_test",
+            "capture_interface": "ps028-cl-rt",
+        }
+
+    # 1. Pilot entries across all planned pilot cells (n=2/cell for synthetic override)
     pilot_entries = []
-    for i in range(4):
-        rel, sha = add_pcap(pilot_dir, f"p_v4_{i}.pcap", {"w_family": "IPv4", "sw_s": 10.001, "cw_s": 10.021 + i * 0.0001})
-        pilot_entries.append({"probe_id": f"pv4-{i}", "pilot_kind": "probe", "scenario_id": "S0", "family": "IPv4", "pcap_path": rel, "pcap_sha256": sha})
-        rel_f, sha_f = add_pcap(pilot_dir, f"p_rst_{i}.pcap", {"w_family": "IPv6", "s0_s": 10.001, "completed": False, "rst_v6_s": 10.002 + i * 0.0001})
-        pilot_entries.append({"probe_id": f"prst-{i}", "pilot_kind": "probe", "scenario_id": "S2", "family": "IPv6", "pcap_path": rel_f, "pcap_sha256": sha_f})
+    for sc in ("S0", "S1", "S2", "S3", "S4", "S6"):
+        for fam in ("IPv4", "IPv6"):
+            for k in range(2):
+                if sc == "S2" and fam == "IPv6":
+                    sp = {"w_family": "IPv6", "s0_s": 10.001, "completed": False, "rst_v6_s": 10.002 + k * 0.0001}
+                elif sc == "S1" and fam == "IPv6":
+                    sp = {"w_family": "IPv6", "s0_s": 10.001, "completed": False}
+                else:
+                    sp = {"w_family": fam, "sw_s": 10.001, "cw_s": 10.021 + k * 0.0001}
+                pid = f"pilot-prb-{sc}-{fam}-{k}"
+                rel, sha = add_pcap(pilot_dir, f"{pid}.pcap", sp)
+                pilot_entries.append({
+                    **_entry_base(k),
+                    "probe_id": pid,
+                    "pilot_kind": "probe",
+                    "scenario_id": sc,
+                    "family": fam,
+                    "pcap_path": rel,
+                    "pcap_sha256": sha,
+                })
+        for vid, extra_d in (("RVC-BASE", 0.0), ("RVC-DISPATCH50", 0.1)):
+            for k in range(2):
+                tid = f"pilot-{vid}-{sc}-{k}"
+                rel_pr, sha_pr = add_pcap(pilot_dir, f"{tid}.pcap", {
+                    "w_family": "IPv6", "sw_s": 10.001, "cw_s": 10.021,
+                    "a6_s": 10.501 if sc == "S6" else 10.001 + 0.0001 * k,
+                    "a4_s": 10.001 + 0.0001 * k,
+                })
+                rvc_p = pilot_dir / f"{tid}_rvc.json"
+                rvc_b = json.dumps({
+                    "clock_mapping": {"clock_drift_bound_ms": 0.25},
+                    "ground_truth": {
+                        "realized_telemetry_ms": {
+                            "rd_timer_wakeup_overhead_ms": 0.2 + 0.05 * k,
+                            "cad_timer_wakeup_overhead_ms": 0.25 + 0.04 * k,
+                            "dispatch_timer_wakeup_overhead_ms": 0.1 + extra_d + 0.03 * k if vid == "RVC-DISPATCH50" else None,
+                        }
+                    },
+                }).encode("utf-8")
+                rvc_p.write_bytes(rvc_b)
+                pilot_entries.append({
+                    **_entry_base(k),
+                    "trial_id": tid,
+                    "pilot_kind": "rvc",
+                    "variant_id": vid,
+                    "scenario_id": sc,
+                    "pcap_path": rel_pr,
+                    "pcap_sha256": sha_pr,
+                    "rvc_json_path": rvc_p.name,
+                    "rvc_sha256": _sha_bytes(rvc_b),
+                })
+
     (pilot_dir / "manifest.json").write_text(json.dumps({
-        "entries": pilot_entries,
+        **_meta("pilot"),
         "packet_ts_precision_ms": 0.001,
-        "timer_wakeup_errors_ms": [0.2, 0.3, 0.25, 0.35],
-        "socket_dispatch_errors_ms": [0.1, 0.15, 0.12, 0.18],
-        "dns_rtt_samples_ms": [0.5, 0.6, 0.7, 0.8],
-    }), encoding="utf-8")
-    # Inject valid pilot clock uncertainty via one small RVC json
-    pilot_rvc = pilot_dir / "p_rvc.json"
-    pilot_rvc.write_text(json.dumps({"clock_mapping": {"clock_drift_bound_ms": 0.25}, "ground_truth": {"realized_telemetry_ms": {}}}), encoding="utf-8")
-    rel_pr, sha_pr = add_pcap(pilot_dir, "p_rvc.pcap", {"w_family": "IPv6", "sw_s": 10.001, "cw_s": 10.021})
-    pilot_entries.append({"trial_id": "pilot-rvc-0", "pilot_kind": "rvc", "scenario_id": "S0", "pcap_path": rel_pr, "pcap_sha256": sha_pr, "rvc_json_path": "p_rvc.json"})
-    (pilot_dir / "manifest.json").write_text(json.dumps({
         "entries": pilot_entries,
-        "packet_ts_precision_ms": 0.001,
-        "timer_wakeup_errors_ms": [0.2, 0.3, 0.25, 0.35],
-        "socket_dispatch_errors_ms": [0.1, 0.15, 0.12, 0.18],
-        "dns_rtt_samples_ms": [0.5, 0.6, 0.7, 0.8],
     }), encoding="utf-8")
 
     # 2. Calibration entries (n=2 per required stratum)
@@ -229,28 +321,38 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
             continue
         for k in range(2):
             rel, sha = add_pcap(cal_dir, f"cal_{sc}_{fam}_{k}.pcap", st_spec)
-            cal_entries.append({"probe_id": f"cal-{sc}-{fam}-{k}", "scenario_id": sc, "family": fam, "pcap_path": rel, "pcap_sha256": sha})
-    (cal_dir / "manifest.json").write_text(json.dumps({"calibration_id": "cal-synth", "entries": cal_entries}), encoding="utf-8")
+            cal_entries.append({
+                **_entry_base(k),
+                "probe_id": f"cal-{sc}-{fam}-{k}",
+                "scenario_id": sc,
+                "family": fam,
+                "pcap_path": rel,
+                "pcap_sha256": sha,
+            })
+    (cal_dir / "manifest.json").write_text(json.dumps({**_meta("calibration"), "calibration_id": "cal-synth", "entries": cal_entries}), encoding="utf-8")
 
     # 3. Confirmatory E1-E8 entries (n=2 per cell)
     conf_entries = []
 
-    def add_conf(tid: str, exp_id: str, var_id: str, sc: str, pcap_spec: Dict[str, Any], cfg_t: Dict[str, Any], real_t: Dict[str, Any], extra: Dict[str, Any] = None) -> None:
+    def add_conf(tid: str, exp_id: str, var_id: str, sc: str, pcap_spec: Dict[str, Any], cfg_t: Dict[str, Any], real_t: Dict[str, Any], extra: Dict[str, Any] = None, rvc_status: str = "OK") -> None:
         rel, sha = add_pcap(conf_dir, f"{tid}.pcap", pcap_spec)
         rvc_rel = f"{tid}_rvc.json"
         rvc_bytes = json.dumps({
-            "status": "OK",
+            "status": rvc_status,
             "ground_truth": {
                 "configured_timers": cfg_t,
                 "realized_telemetry_ms": real_t,
             },
         }).encode("utf-8")
         (conf_dir / rvc_rel).write_bytes(rvc_bytes)
+        rep_idx = extra.pop("_rep", len(conf_entries)) if extra and "_rep" in extra else len(conf_entries)
         ent = {
+            **_entry_base(rep_idx),
             "trial_id": tid,
             "experiment_id": exp_id,
             "variant_id": var_id,
             "scenario_id": sc,
+            "hostname": f"{tid}.he.test",
             "pcap_path": rel,
             "pcap_sha256": sha,
             "rvc_json_path": rvc_rel,
@@ -308,37 +410,54 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
                 {"realized_injected_delta_i_ms": disp},
             )
 
-    # E5 HTTPS delays + controlled DROP + SVCB control
-    drop_log = conf_dir / "e5_drop_responder.jsonl"
-    drop_log.write_text(json.dumps({"qtype": "HTTPS", "disposition": "CONTROLLED_DROP"}) + "\n", encoding="utf-8")
+    # E5 HTTPS delays + controlled DROP + SVCB control (with mandatory per-trial responder JSONL logs & hashes)
+    def _write_rlog(fname: str, evs: List[Dict[str, Any]]) -> Tuple[str, str]:
+        p = conf_dir / fname
+        b = "".join(json.dumps(e) + "\n" for e in evs).encode("utf-8")
+        p.write_bytes(b)
+        return fname, _sha_bytes(b)
+
     for dms in (0, 25, 50, 100):
         for k in range(2):
+            tid_b = f"e5-base-{dms}-{k}"
+            rl_b, rs_b = _write_rlog(f"{tid_b}.jsonl", [{"trial_id": tid_b, "qtype": "HTTPS", "qname": f"{tid_b}.he.test.", "disposition": "RESPONDED"}])
             s0_b = 10.001 + min(dms, 50) / 1000.0
-            add_conf(f"e5-base-{dms}-{k}", "E5", "RVC-BASE", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_b, "sw_s": s0_b, "cw_s": s0_b + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata"})
+            add_conf(tid_b, "E5", "RVC-BASE", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_b, "sw_s": s0_b, "cw_s": s0_b + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_b, "responder_log_sha256": rs_b, "_rep": k})
+            tid_w = f"e5-wait-{dms}-{k}"
+            rl_w, rs_w = _write_rlog(f"{tid_w}.jsonl", [{"trial_id": tid_w, "qtype": "HTTPS", "qname": f"{tid_w}.he.test.", "disposition": "RESPONDED"}])
             s0_w = 10.001 + dms / 1000.0
-            add_conf(f"e5-wait-{dms}-{k}", "E5", "RVC-WAITALL", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_w, "sw_s": s0_w, "cw_s": s0_w + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata"})
+            add_conf(tid_w, "E5", "RVC-WAITALL", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_w, "sw_s": s0_w, "cw_s": s0_w + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_w, "responder_log_sha256": rs_w, "_rep": k})
     for k in range(2):
-        add_conf(f"e5-drop-{k}", "E5", "RVC-BASE", "S0", {"ah_s": None, "bh_s": None, "service_state": "UNOBSERVED_RESPONSE", "s0_s": 10.051, "sw_s": 10.051, "cw_s": 10.071}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": "e5_drop_responder.jsonl"})
-        add_conf(f"e5-svcb-{k}", "E5", "RVC-BASE", "S0", {"s0_s": 10.001, "sw_s": 10.001, "cw_s": 10.021}, {}, {}, {"is_svcb_control": True})
+        tid_db = f"e5-drop-base-{k}"
+        rl_db, rs_db = _write_rlog(f"{tid_db}.jsonl", [{"trial_id": tid_db, "qtype": "HTTPS", "qname": f"{tid_db}.he.test.", "disposition": "CONTROLLED_DROP"}])
+        add_conf(tid_db, "E5", "RVC-BASE", "S0", {"ah_s": None, "bh_s": None, "service_state": "UNOBSERVED_RESPONSE", "s0_s": 10.051, "sw_s": 10.051, "cw_s": 10.071}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_db, "responder_log_sha256": rs_db, "_rep": k})
+        tid_dw = f"e5-drop-wait-{k}"
+        rl_dw, rs_dw = _write_rlog(f"{tid_dw}.jsonl", [{"trial_id": tid_dw, "qtype": "HTTPS", "qname": f"{tid_dw}.he.test.", "disposition": "CONTROLLED_DROP"}])
+        add_conf(tid_dw, "E5", "RVC-WAITALL", "S0", {"ah_s": None, "bh_s": None, "completed": False, "service_state": "UNOBSERVED_RESPONSE", "s0_s": None, "sw_s": None, "cw_s": None}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_dw, "responder_log_sha256": rs_dw, "_rep": k}, rvc_status="DNS_TIMEOUT")
+        tid_sv = f"e5-svcb-{k}"
+        rl_sv, rs_sv = _write_rlog(f"{tid_sv}.jsonl", [{"trial_id": tid_sv, "qtype": "SVCB", "qname": f"{tid_sv}.he.test.", "disposition": "RESPONDED"}])
+        add_conf(tid_sv, "E5", "RVC-BASE", "S0", {"is_svcb_control": True, "s0_s": 10.001, "sw_s": 10.001, "cw_s": 10.021}, {}, {}, {"dns_rule": "svcb_0ms_nodata", "is_svcb_control": True, "responder_log_path": rl_sv, "responder_log_sha256": rs_sv, "_rep": k})
 
     # E6 Explicit rejection FT / FR-D10 / FR-D100 (S2 calibrated tau_fail = 1.0 ms)
     for var, sw_off in (("RVC-BASE", 0.250), ("RVC-FR-D10", 0.010), ("RVC-FR-D100", 0.100)):
         for k in range(2):
-            add_conf(f"e6-{var}-{k}", "E6", var, "S2", {"s0_family": "IPv6", "w_family": "IPv4", "s0_s": 10.001, "sw_s": 10.001 + sw_off, "cw_s": 10.001 + sw_off + 0.020}, {}, {})
+            add_conf(f"e6-{var}-{k}", "E6", var, "S2", {"s0_family": "IPv6", "w_family": "IPv4", "s0_s": 10.001, "sw_s": 10.001 + sw_off, "cw_s": 10.001 + sw_off + 0.020}, {}, {}, {"_rep": k})
 
-    # E7 Common-mode DNS invariance (0, 100, 250, 500 ms across A, AAAA, HTTPS)
+    # E7 Common-mode DNS invariance (0, 100, 250, 500 ms across A, AAAA, HTTPS + responder JSONL match)
     for dms in (0, 100, 250, 500):
         t_dns = 10.001 + dms / 1000.0
         for k in range(2):
-            add_conf(f"e7-{dms}-{k}", "E7", "RVC-BASE", "S0", {"a4_s": t_dns, "a6_s": t_dns, "b6_s": t_dns, "ah_s": t_dns, "bh_s": t_dns, "s0_s": t_dns, "sw_s": t_dns, "cw_s": t_dns + 0.020}, {}, {}, {"common_mode_delay_ms": dms, "shifted_qtypes": ["A", "AAAA", "HTTPS"]})
+            tid_e7 = f"e7-{dms}-{k}"
+            rl_7, rs_7 = _write_rlog(f"{tid_e7}.jsonl", [{"trial_id": tid_e7, "qtype": "HTTPS", "qname": f"{tid_e7}.he.test.", "disposition": "RESPONDED"}])
+            add_conf(tid_e7, "E7", "RVC-BASE", "S0", {"a4_s": t_dns, "a6_s": t_dns, "b6_s": t_dns, "ah_s": t_dns, "bh_s": t_dns, "s0_s": t_dns, "sw_s": t_dns, "cw_s": t_dns + 0.020}, {}, {}, {"common_mode_delay_ms": dms, "shifted_qtypes": ["A", "AAAA", "HTTPS"], "responder_log_path": rl_7, "responder_log_sha256": rs_7, "_rep": k})
 
     # E8 Boundary near RD=50 (48ms -> IPv6 first; 50ms -> IPv6; 52ms -> IPv4 first)
     for dms, ffam in ((48, "IPv6"), (50, "IPv6"), (52, "IPv4")):
         s0_t = 10.001 + min(dms, 50) / 1000.0
         for k in range(2):
-            add_conf(f"e8-{dms}-{k}", "E8", "RVC-BASE", "S0", {"a6_s": 10.001 + dms / 1000.0, "b6_s": 10.001 + dms / 1000.0, "s0_family": ffam, "w_family": ffam, "s0_s": s0_t, "sw_s": s0_t, "cw_s": s0_t + 0.020}, {}, {}, {"aaaa_delay_ms": dms})
+            add_conf(f"e8-{dms}-{k}", "E8", "RVC-BASE", "S0", {"a6_s": 10.001 + dms / 1000.0, "b6_s": 10.001 + dms / 1000.0, "s0_family": ffam, "w_family": ffam, "s0_s": s0_t, "sw_s": s0_t, "cw_s": s0_t + 0.020}, {}, {}, {"aaaa_delay_ms": dms, "_rep": k})
 
-    (conf_dir / "manifest.json").write_text(json.dumps({"entries": conf_entries}), encoding="utf-8")
+    (conf_dir / "manifest.json").write_text(json.dumps({**_meta("confirmatory"), "entries": conf_entries}), encoding="utf-8")
     return {"pilot_dir": pilot_dir, "cal_dir": cal_dir, "conf_dir": conf_dir, "spec_map": spec_map}
 
 
@@ -597,57 +716,86 @@ class TestProspectiveValidation(unittest.TestCase):
                 calibration_dir=root / "missing_cal",
                 confirmatory_dir=root / "missing_conf",
                 output_dir=root / "out_blocked",
+                frozen_contract_path=root / "missing_contract.json",
                 synthetic_fixture_mode=True,
             )
-            self.assertEqual(acc_blocked["verdict"], "RACOG_V0_3_BLOCKED_BY_MISSING_PREREQUISITES")
+            self.assertEqual(acc_blocked["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
 
-            # 2. Clean synthetic E1-E8 passing state (software verification only!)
+            # 2. Clean synthetic E1-E8 passing state (pilot_analysis freeze -> software verification only!)
             fix_ok = _build_synthetic_prospective_pools(root / "ok_case")
             d_fn, t_fn = _make_synthetic_extractors(fix_ok["spec_map"])
+            pilot_res = run_pilot_analysis(
+                pilot_dir=fix_ok["pilot_dir"],
+                output_dir=root / "pilot_out_ok",
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn,
+                tcp_extractor_fn=t_fn,
+            )
+            self.assertTrue(pilot_res["frozen"], pilot_res)
             acc_ok = run_prospective_validation_pipeline(
                 pilot_dir=fix_ok["pilot_dir"],
                 calibration_dir=fix_ok["cal_dir"],
                 confirmatory_dir=fix_ok["conf_dir"],
                 output_dir=root / "out_ok",
+                frozen_contract_path=root / "pilot_out_ok" / "racog_frozen_acceptance_contract.json",
                 synthetic_fixture_mode=True,
                 min_cell_trials_override=2,
                 dns_extractor_fn=d_fn,
                 tcp_extractor_fn=t_fn,
             )
             self.assertEqual(acc_ok["evidence_class"], "SOFTWARE_VERIFICATION_SYNTHETIC")
-            self.assertEqual(acc_ok["verdict"], "RACOG_V0_3_VALIDATED_WITHIN_DECLARED_SCOPE", acc_ok)
+            self.assertEqual(acc_ok["verdict"], "SOFTWARE_VERIFICATION_PASSED", acc_ok)
 
             # 3. Leakage failure in E2 -> MUST FAIL aggregate acceptance
             fix_leak = _build_synthetic_prospective_pools(root / "leak_case", inject_e2_leakage=True)
             d_fn2, t_fn2 = _make_synthetic_extractors(fix_leak["spec_map"])
-            acc_leak = run_prospective_validation_pipeline(
+            run_pilot_analysis(
                 pilot_dir=fix_leak["pilot_dir"],
-                calibration_dir=fix_leak["cal_dir"],
-                confirmatory_dir=fix_leak["conf_dir"],
-                output_dir=root / "out_leak",
+                output_dir=root / "pilot_out_leak",
                 synthetic_fixture_mode=True,
                 min_cell_trials_override=2,
                 dns_extractor_fn=d_fn2,
                 tcp_extractor_fn=t_fn2,
             )
-            self.assertEqual(acc_leak["verdict"], "RACOG_V0_3_VALIDATION_FAILED")
+            acc_leak = run_prospective_validation_pipeline(
+                pilot_dir=fix_leak["pilot_dir"],
+                calibration_dir=fix_leak["cal_dir"],
+                confirmatory_dir=fix_leak["conf_dir"],
+                output_dir=root / "out_leak",
+                frozen_contract_path=root / "pilot_out_leak" / "racog_frozen_acceptance_contract.json",
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn2,
+                tcp_extractor_fn=t_fn2,
+            )
+            self.assertEqual(acc_leak["verdict"], "SOFTWARE_VERIFICATION_FAILED")
             e2_crit = next(c for c in acc_leak["mandatory_acceptance_matrix"] if c["criterion_id"] == "E2_RECOVERY_AND_LEAKAGE")
             self.assertFalse(e2_crit["passed"])
 
             # 4. Missing S4:IPv6 calibration -> MUST FAIL closed (never inferred non-viable)
             fix_inc = _build_synthetic_prospective_pools(root / "incomplete_cal", drop_s4_v6_cal=True)
             d_fn3, t_fn3 = _make_synthetic_extractors(fix_inc["spec_map"])
-            acc_inc = run_prospective_validation_pipeline(
+            run_pilot_analysis(
                 pilot_dir=fix_inc["pilot_dir"],
-                calibration_dir=fix_inc["cal_dir"],
-                confirmatory_dir=fix_inc["conf_dir"],
-                output_dir=root / "out_inc",
+                output_dir=root / "pilot_out_inc",
                 synthetic_fixture_mode=True,
                 min_cell_trials_override=2,
                 dns_extractor_fn=d_fn3,
                 tcp_extractor_fn=t_fn3,
             )
-            self.assertEqual(acc_inc["verdict"], "RACOG_V0_3_VALIDATION_FAILED")
+            acc_inc = run_prospective_validation_pipeline(
+                pilot_dir=fix_inc["pilot_dir"],
+                calibration_dir=fix_inc["cal_dir"],
+                confirmatory_dir=fix_inc["conf_dir"],
+                output_dir=root / "out_inc",
+                frozen_contract_path=root / "pilot_out_inc" / "racog_frozen_acceptance_contract.json",
+                synthetic_fixture_mode=True,
+                min_cell_trials_override=2,
+                dns_extractor_fn=d_fn3,
+                tcp_extractor_fn=t_fn3,
+            )
+            self.assertEqual(acc_inc["verdict"], "SOFTWARE_VERIFICATION_FAILED")
             self.assertFalse(acc_inc["calibration_executed"])
 
 

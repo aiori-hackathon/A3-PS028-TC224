@@ -29,6 +29,7 @@ from research.racog.reference_client.variants import RVC_VARIANTS, RvcVariantCon
 
 QTYPE_A = 1
 QTYPE_AAAA = 28
+QTYPE_SVCB = 64
 QTYPE_HTTPS = 65
 
 
@@ -197,9 +198,13 @@ async def run_rvc_trial(
     expected_http_status: int = 200,
     expected_ref_rd_wait_ms: Optional[float] = None,
     expected_ref_progression_ms: Optional[float] = None,
+    post_completion_dns_wait_ms: float = 0.0,
+    query_svcb: bool = False,
     clock_bracket_sampler=sample_clock_bracket,
 ) -> Dict[str, Any]:
     """Executes one genuine dual-stack TCP racing attempt with bracketed clock mapping."""
+    if post_completion_dns_wait_ms < 0.0:
+        raise ValueError("post_completion_dns_wait_ms must be >= 0.0")
     loop = asyncio.get_running_loop()
     start_bracket = clock_bracket_sampler("trial_start")
     t0_ns = int(round(0.5 * (start_bracket["mono_before_ns"] + start_bracket["mono_after_ns"])))
@@ -210,6 +215,7 @@ async def run_rvc_trial(
         "dns_a_resp_ms": None,
         "dns_aaaa_resp_ms": None,
         "dns_https_resp_ms": None,
+        "dns_svcb_resp_ms": None,
         "dns_a0_ms": None,
         "dns_settled_ms": None,
         "rd_timer_armed_ms": None,
@@ -230,7 +236,10 @@ async def run_rvc_trial(
         "first_socket_family": None,
         "winning_socket_start_ms": None,
         "winning_socket_connect_done_ms": None,
+        "connection_completion_ms": None,
         "http_done_ms": None,
+        "dns_observation_end_ms": None,
+        "final_cleanup_ms": None,
     }
 
     def log_ev(kind: str, **kwargs: Any) -> float:
@@ -244,11 +253,14 @@ async def run_rvc_trial(
         "A": None,
         "AAAA": None,
         "HTTPS": None,
+        "SVCB": None,
         "A_done": False,
         "AAAA_done": False,
         "HTTPS_done": False,
+        "SVCB_done": not query_svcb,
     }
     dns_settled_event = asyncio.Event()
+    all_dns_done_event = asyncio.Event()
     first_pos_event = asyncio.Event()
     tx_map: Dict[int, str] = {}
 
@@ -261,7 +273,7 @@ async def run_rvc_trial(
         if not label:
             return
         addrs = parsed["addresses"]
-        t_ev = log_ev("DNS_RESPONSE", qtype=label, rcode=parsed["rcode"], answers=addrs)
+        t_ev = log_ev("DNS_RESPONSE", qtype=label, tx_id=tx_id, rcode=parsed["rcode"], answers=addrs)
         if label == "A":
             dns_state["A_done"] = True
             realized["dns_a_resp_ms"] = round(t_ev, 4)
@@ -282,15 +294,22 @@ async def run_rvc_trial(
             dns_state["HTTPS_done"] = True
             dns_state["HTTPS"] = parsed["rcode"]
             realized["dns_https_resp_ms"] = round(t_ev, 4)
+        elif label == "SVCB":
+            dns_state["SVCB_done"] = True
+            dns_state["SVCB"] = parsed["rcode"]
+            realized["dns_svcb_resp_ms"] = round(t_ev, 4)
+
+        if dns_state["A_done"] and dns_state["AAAA_done"] and dns_state["HTTPS_done"] and dns_state["SVCB_done"]:
+            all_dns_done_event.set()
 
         if variant.wait_all_dns:
-            if dns_state["A_done"] and dns_state["AAAA_done"] and dns_state["HTTPS_done"]:
+            if dns_state["A_done"] and dns_state["AAAA_done"] and dns_state["HTTPS_done"] and dns_state["SVCB_done"]:
                 if realized["dns_settled_ms"] is None:
                     realized["dns_settled_ms"] = round(t_ev, 4)
                 dns_settled_event.set()
         else:
             has_pos = bool(dns_state["A"] or dns_state["AAAA"])
-            if has_pos and dns_state["AAAA_done"] and dns_state["HTTPS_done"]:
+            if has_pos and dns_state["AAAA_done"] and dns_state["HTTPS_done"] and dns_state["SVCB_done"]:
                 if realized["dns_settled_ms"] is None:
                     realized["dns_settled_ms"] = round(t_ev, 4)
                 dns_settled_event.set()
@@ -332,9 +351,12 @@ async def run_rvc_trial(
         }
 
     try:
-        # Issue HTTPS, AAAA, A queries concurrently
+        # Issue HTTPS, AAAA, A (and optional SVCB) queries concurrently
         used_ids = set()
-        for qlabel, qcode in (("HTTPS", QTYPE_HTTPS), ("AAAA", QTYPE_AAAA), ("A", QTYPE_A)):
+        query_specs = [("HTTPS", QTYPE_HTTPS), ("AAAA", QTYPE_AAAA), ("A", QTYPE_A)]
+        if query_svcb:
+            query_specs.append(("SVCB", QTYPE_SVCB))
+        for qlabel, qcode in query_specs:
             tid = rng.randint(1024, 65000)
             while tid in used_ids:
                 tid = rng.randint(1024, 65000)
@@ -556,9 +578,22 @@ async def run_rvc_trial(
         except Exception as exc:
             http_err = str(exc)
         t_http = log_ev("HTTP_RESPONSE_RECEIVED", status=http_status, family=winner["family"], error=http_err)
+        realized["connection_completion_ms"] = realized["winning_socket_connect_done_ms"]
         realized["http_done_ms"] = round(t_http, 4)
 
+        # Bounded post-completion DNS observation window (never alters connection_completion_ms or launch)
+        if post_completion_dns_wait_ms > 0.0 and not all_dns_done_event.is_set():
+            log_ev("POST_COMPLETION_DNS_WAIT_START", max_wait_ms=post_completion_dns_wait_ms)
+            try:
+                await asyncio.wait_for(all_dns_done_event.wait(), timeout=post_completion_dns_wait_ms / 1000.0)
+            except asyncio.TimeoutError:
+                pass
+        t_dns_obs_end = log_ev("DNS_OBSERVATION_END", all_dns_done=all_dns_done_event.is_set())
+        realized["dns_observation_end_ms"] = round(t_dns_obs_end, 4)
+
         cleanup_info = _cleanup_resources()
+        t_cleanup_done = log_ev("FINAL_CLEANUP_DONE", cleanup_ok=cleanup_info["cleanup_ok"])
+        realized["final_cleanup_ms"] = round(t_cleanup_done, 4)
         end_bracket = clock_bracket_sampler("trial_end")
         clock_map = _evaluate_clock_mapping(start_bracket, end_bracket)
 
@@ -713,6 +748,11 @@ def main() -> int:
     parser.add_argument("--http-path", default="/")
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--seed", type=int, default=20261204)
+    parser.add_argument("--expected-http-status", type=int, default=200)
+    parser.add_argument("--expected-ref-rd-wait-ms", type=float, default=None)
+    parser.add_argument("--expected-ref-progression-ms", type=float, default=None)
+    parser.add_argument("--post-completion-dns-wait-ms", type=float, default=0.0)
+    parser.add_argument("--query-svcb", action="store_true")
     parser.add_argument("--output-json", type=Path, default=None)
     args = parser.parse_args()
 
@@ -726,6 +766,11 @@ def main() -> int:
             http_path=args.http_path,
             timeout_s=args.timeout,
             seed=args.seed,
+            expected_http_status=args.expected_http_status,
+            expected_ref_rd_wait_ms=args.expected_ref_rd_wait_ms,
+            expected_ref_progression_ms=args.expected_ref_progression_ms,
+            post_completion_dns_wait_ms=args.post_completion_dns_wait_ms,
+            query_svcb=args.query_svcb,
         )
     )
     out_str = json.dumps(res, indent=2)
