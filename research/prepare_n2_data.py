@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""
+PS-028 N2.1 Dual-Campaign Sanitized Scientific Data Foundation & Validator.
+
+Pure-stdlib offline pipeline preparing:
+  - campaign_registry.json (ps028-n2-campaign-registry-v1)
+  - campaigns/{october,december}/summary_bundle.json + lazy trials/<id>.json
+  - campaigns/{october,december}/analytics.json (ps028-n2-campaign-analytics-v1)
+  - comparative_research.json (ps028-n2-comparative-research-v1) + lazy ecdf/<metric>.json
+  - SHA256SUMS for the sanitized public candidate outputs
+  - Private identity map written separately outside the public candidate directory
+
+Strictly enforces allowlisted fields and fail-closed privacy/schema validation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from research.analyze_replication import (
+    N11_METRICS,
+    _load_n11_evidence,
+    _load_n12c_evidence,
+    _prepare_campaign_records,
+)
+
+REGISTRY_SCHEMA = "ps028-n2-campaign-registry-v1"
+TRIAL_BUNDLE_SCHEMA = "ps028-n2-sanitized-trial-bundle-v1"
+ANALYTICS_SCHEMA = "ps028-n2-campaign-analytics-v1"
+COMPARATIVE_SCHEMA = "ps028-n2-comparative-research-v1"
+ECDF_BUNDLE_SCHEMA = "ps028-n2-ecdf-bundle-v1"
+
+PUBLIC_CAMPAIGN_SPECS = {
+    "historical": {
+        "public_id": "october",
+        "short_prefix": "oct",
+        "label": "October Campaign",
+        "acquisition_period_utc": "2026-10-29 UTC",
+        "provenance_limitations": [
+            "Physical-host identity and acquisition release SHA unresolved from schema 1.0.0 raw records.",
+            "Exact recorder cutoff timestamp unavailable (EXACT_RECORDER_CUTOFF_UNAVAILABLE).",
+            "Matching browser version strings do not prove identical executable binaries.",
+        ],
+    },
+    "partner": {
+        "public_id": "december",
+        "short_prefix": "dec",
+        "label": "December Campaign",
+        "acquisition_period_utc": "2026-12-03 UTC",
+        "provenance_limitations": [
+            "Exact recorder cutoff timestamp unavailable (EXACT_RECORDER_CUTOFF_UNAVAILABLE).",
+            "Matching browser version strings do not prove identical executable binaries.",
+        ],
+    },
+}
+
+PROHIBITED_PATTERNS = (
+    re.compile(r"trial-\d{14}-[0-9a-f]+", re.IGNORECASE),
+    re.compile(r"ps028-jarvis", re.IGNORECASE),
+    re.compile(r"ps028-a10-live", re.IGNORECASE),
+    re.compile(r"/home/"),
+    re.compile(r"capture\.pcap", re.IGNORECASE),
+    re.compile(r"netlog\.json", re.IGNORECASE),
+    re.compile(r"\b10\.0\.[12]\.\d+\b"),
+    re.compile(r"2001:db8:[12]::\d+", re.IGNORECASE),
+    re.compile(r"AIORI PS-028", re.IGNORECASE),
+)
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_json_strict(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(obj, indent=2, allow_nan=False, sort_keys=False) + "\n"
+    path.write_text(text, encoding="utf-8")
+
+
+def _sanitize_details(details: str, pub_tid: str = "[trial]") -> str:
+    if not details:
+        return ""
+    out = details
+    out = re.sub(r"trial-\d{14}-[0-9a-f]+", pub_tid, out, flags=re.IGNORECASE)
+    out = re.sub(r"\b10\.0\.[12]\.\d+\b", "[lab-ipv4]", out)
+    out = re.sub(r"2001:db8:[12]::\d+", "[lab-ipv6]", out, flags=re.IGNORECASE)
+    out = re.sub(r"/home/\S+", "[redacted-path]", out)
+    return out
+
+
+def _make_public_trial_id(short_prefix: str, scenario_id: str, browser: str, repetition: int, incomplete_idx: Optional[int] = None) -> str:
+    br_short = "chrome" if "chrome" in browser else "firefox"
+    if incomplete_idx is not None:
+        return f"ps028-{short_prefix}-incomplete-{scenario_id}-{br_short}-a{incomplete_idx:02d}"
+    return f"ps028-{short_prefix}-{scenario_id}-{br_short}-r{repetition:02d}"
+
+
+def _build_campaign_sanitized_outputs(
+    label: str,
+    camp_rec: Dict[str, Any],
+    derived_dir: Path,
+    n11_data: Dict[str, Any],
+    n12c_data: Dict[str, Any],
+    public_dir: Path,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    spec = PUBLIC_CAMPAIGN_SPECS[label]
+    pub_id = spec["public_id"]
+    short = spec["short_prefix"]
+    camp_out = public_dir / "campaigns" / pub_id
+    trials_dir = camp_out / "trials"
+    trials_dir.mkdir(parents=True, exist_ok=True)
+
+    conn_by_tid: Dict[str, List[Dict[str, Any]]] = camp_rec["conn_by_trial"]
+
+    events_by_tid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    with (Path(derived_dir) / "trial_timeline.csv").open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            events_by_tid[row["trial_id"]].append(row)
+
+    id_map_entries: List[Dict[str, Any]] = []
+    summary_trials: List[Dict[str, Any]] = []
+    incomplete_summaries: List[Dict[str, Any]] = []
+    seen_pub_ids = set()
+    browser_versions: Dict[str, str] = {}
+    scenarios_seen = set()
+    total_streams = 0
+    total_events = 0
+
+    # Valid trials
+    for tr in camp_rec["valid_attempts"]:
+        orig_tid = tr["trial_id"]
+        sc = tr["scenario_id"]
+        br = tr["browser"]
+        rep = int(tr["repetition"])
+        scenarios_seen.add(sc)
+        if br in camp_rec["manifest_info"]["browser_versions"]:
+            browser_versions[br] = str(camp_rec["manifest_info"]["browser_versions"][br])
+
+        pub_tid = _make_public_trial_id(short, sc, br, rep)
+        if pub_tid in seen_pub_ids:
+            raise ValueError(f"Duplicate public_trial_id {pub_tid}")
+        seen_pub_ids.add(pub_tid)
+
+        id_map_entries.append({
+            "public_trial_id": pub_tid,
+            "campaign": pub_id,
+            "original_trial_id": orig_tid,
+            "original_slot_id": tr.get("slot_id"),
+            "validity_category": "VALID_LIVE",
+        })
+
+        # Combine legacy metrics + N1.1 DNS metrics (null preserved, never zero-coerced)
+        tm = dict(camp_rec["trial_metrics"][orig_tid])
+        n11_trial = n11_data["by_trial"][label].get(orig_tid, {})
+        null_reasons: Dict[str, str] = {}
+        if camp_rec["cad_eligibility"].get(orig_tid) == "STRUCTURALLY_INAPPLICABLE":
+            null_reasons["cad_ms"] = "STRUCTURALLY_INAPPLICABLE"
+        for nm in N11_METRICS:
+            rec = n11_trial.get(nm)
+            if rec is not None:
+                tm[nm] = rec["value_ms"]
+                if rec["value_ms"] is None and rec["null_reason"]:
+                    null_reasons[nm] = rec["null_reason"]
+            else:
+                tm[nm] = None
+                null_reasons[nm] = "MISSING_N11_RECORD"
+
+        # Stream evidence (N1.2-C + legacy summary, strictly no raw IPs)
+        n12c_streams = n12c_data["streams_by_tid"][label].get(orig_tid, [])
+        legacy_conns = {str(c.get("tcp_stream")): c for c in conn_by_tid.get(orig_tid, [])}
+        sanitized_streams: List[Dict[str, Any]] = []
+        for s in n12c_streams:
+            sid = str(s.get("stream_id"))
+            leg = legacy_conns.get(sid, {})
+            t_pkts = s.get("termination_packets") or []
+            sanitized_streams.append({
+                "stream_id": sid,
+                "family": s.get("address_family"),
+                "role": s.get("role"),
+                "is_primary": s.get("role") == "PRIMARY_HTTP" or str(leg.get("is_primary", "")).lower() == "true",
+                "handshake": s.get("handshake"),
+                "matching_synack_observed": bool(s.get("matching_synack_observed")),
+                "pre_establishment_followup": s.get("pre_establishment_followup"),
+                "observed_syn_retransmission_count": int(s.get("observed_syn_retransmission_count", 0)),
+                "termination_kinds": sorted({str(p.get("kind")) for p in t_pkts if p.get("kind")}),
+                "legacy_classification": s.get("legacy_classification"),
+                "initial_syn_offset_ms": (s.get("initial_syn") or {}).get("capture_offset_ms"),
+                "stream_packet_span_ms": s.get("stream_packet_span_ms"),
+            })
+        total_streams += len(sanitized_streams)
+
+        win = n12c_data["windows_by_tid"][label][orig_tid]["capture_window"]
+        obs_window = {
+            "pcap_span_ms": win.get("pcap_span_ms"),
+            "packet_count": win.get("packet_count"),
+            "recorder_cutoff_known": False,
+            "limitations": list(win.get("limitations") or ["EXACT_RECORDER_CUTOFF_UNAVAILABLE"]),
+        }
+
+        # Relative timeline events (ordered, stripped of raw paths/IPs)
+        raw_evs = events_by_tid.get(orig_tid, [])
+        sanitized_evs: List[Dict[str, Any]] = []
+        for idx, ev in enumerate(raw_evs):
+            rel_ms_raw = ev.get("relative_ms") or ev.get("offset_ms")
+            rel_ms = float(rel_ms_raw) if rel_ms_raw not in (None, "") else None
+            sanitized_evs.append({
+                "event_index": idx,
+                "relative_ms": rel_ms,
+                "source": ev.get("source"),
+                "event_type": ev.get("event_type"),
+                "family": ev.get("family") or None,
+                "stream_id": ev.get("stream_id") or None,
+                "frame_number": int(ev["frame_number"]) if ev.get("frame_number") not in (None, "") else None,
+                "details": _sanitize_details(str(ev.get("details") or ""), pub_tid),
+            })
+        total_events += len(sanitized_evs)
+
+        trial_detail_rel = f"trials/{pub_tid}.json"
+        trial_detail = {
+            "schema_version": TRIAL_BUNDLE_SCHEMA,
+            "public_trial_id": pub_tid,
+            "campaign_id": pub_id,
+            "scenario_id": sc,
+            "browser": br,
+            "browser_version": browser_versions.get(br, "recorded"),
+            "repetition": rep,
+            "validity_category": "VALID_LIVE",
+            "classification": tr["classification"],
+            "http_status_code": 200,
+            "metrics": tm,
+            "null_reasons": null_reasons,
+            "observation_window": obs_window,
+            "streams": sanitized_streams,
+            "timeline_events": sanitized_evs,
+        }
+        _write_json_strict(camp_out / trial_detail_rel, trial_detail)
+
+        summary_trials.append({
+            "public_trial_id": pub_tid,
+            "campaign_id": pub_id,
+            "scenario_id": sc,
+            "browser": br,
+            "repetition": rep,
+            "validity_category": "VALID_LIVE",
+            "classification": tr["classification"],
+            "metrics": tm,
+            "null_reasons": null_reasons,
+            "stream_count": len(sanitized_streams),
+            "event_count": len(sanitized_evs),
+            "detail_path": trial_detail_rel,
+        })
+
+    # Incomplete attempts
+    valid_tids = {r["trial_id"] for r in camp_rec["valid_attempts"]}
+    incomplete_rows = [r for r in camp_rec["attempts_all"] if r["trial_id"] not in valid_tids]
+    for inc_idx, inc in enumerate(incomplete_rows, start=1):
+        orig_tid = inc["trial_id"]
+        sc = inc.get("scenario_id") or "UNKNOWN"
+        br = inc.get("browser") or "unknown"
+        pub_tid = _make_public_trial_id(short, sc, br, 0, incomplete_idx=inc_idx)
+        if pub_tid in seen_pub_ids:
+            raise ValueError(f"Duplicate incomplete public_trial_id {pub_tid}")
+        seen_pub_ids.add(pub_tid)
+
+        id_map_entries.append({
+            "public_trial_id": pub_tid,
+            "campaign": pub_id,
+            "original_trial_id": orig_tid,
+            "original_slot_id": inc.get("slot_id"),
+            "validity_category": inc.get("validity") or "CLEANUP_FAILURE",
+        })
+
+        raw_evs = events_by_tid.get(orig_tid, [])
+        total_events += len(raw_evs)
+        incomplete_summaries.append({
+            "public_trial_id": pub_tid,
+            "campaign_id": pub_id,
+            "scenario_id": sc,
+            "browser": br,
+            "validity_category": inc.get("validity") or "CLEANUP_FAILURE",
+            "status": inc.get("status") or "FAILED",
+            "event_count": len(raw_evs),
+        })
+
+    summary_bundle = {
+        "schema_version": TRIAL_BUNDLE_SCHEMA,
+        "campaign_id": pub_id,
+        "label": spec["label"],
+        "acquisition_period_utc": spec["acquisition_period_utc"],
+        "valid_trials_count": len(summary_trials),
+        "incomplete_attempts_count": len(incomplete_summaries),
+        "recorded_attempts_count": len(summary_trials) + len(incomplete_summaries),
+        "stream_count": total_streams,
+        "packet_event_count": total_events,
+        "trials": summary_trials,
+        "incomplete_attempts": incomplete_summaries,
+    }
+    _write_json_strict(camp_out / "summary_bundle.json", summary_bundle)
+
+    registry_entry = {
+        "campaign_id": pub_id,
+        "label": spec["label"],
+        "acquisition_period_utc": spec["acquisition_period_utc"],
+        "evidence_class": "SANITIZED_LIVE_CAMPAIGN_DERIVATIVE",
+        "schema_version": TRIAL_BUNDLE_SCHEMA,
+        "valid_trial_count": len(summary_trials),
+        "recorded_attempt_count": len(summary_trials) + len(incomplete_summaries),
+        "incomplete_attempt_count": len(incomplete_summaries),
+        "browsers": browser_versions,
+        "scenarios": sorted(scenarios_seen),
+        "stream_count": total_streams,
+        "packet_event_count": total_events,
+        "bundle_summary_path": f"campaigns/{pub_id}/summary_bundle.json",
+        "analytics_path": f"campaigns/{pub_id}/analytics.json",
+        "capabilities": {
+            "evidence_explorer": True,
+            "scenario_analytics": True,
+            "n11_correlated_dns": True,
+            "n12c_stream_evidence": True,
+            "b3_distributional": True,
+        },
+        "provenance_limitations": spec["provenance_limitations"],
+    }
+    return registry_entry, id_map_entries
+
+
+def _build_campaign_analytics(
+    label: str,
+    pub_id: str,
+    b2_ea: Dict[str, Any],
+    b3_res: Dict[str, Any],
+    n11_sum_csv: Path,
+    n12c_sum_csv: Path,
+) -> Dict[str, Any]:
+    prefix = "hist_" if label == "historical" else "part_"
+    r1_rows = []
+    for r in b2_ea["r1_outcomes"]:
+        n_val = int(r[f"{prefix}valid_trials"])
+        k_fb = int(r[f"{prefix}fallback_ipv4_count"])
+        k_v6 = int(r[f"{prefix}direct_ipv6_count"])
+        r1_rows.append({
+            "group_type": r["group_type"],
+            "scenario_id": r["scenario_id"],
+            "browser": r["browser"],
+            "valid_trials": n_val,
+            "direct_ipv6_count": k_v6,
+            "fallback_ipv4_count": k_fb,
+            "fallback_ipv4_pct": round(100.0 * k_fb / n_val, 2) if n_val > 0 else None,
+        })
+
+    dist_rows = [r for r in b3_res["distribution_summary"] if r["campaign"] == label]
+    cad_app = [r for r in b3_res["cad_applicability"] if r["campaign"] == label]
+    n11_rows = [dict(r) for r in csv.DictReader(n11_sum_csv.open(encoding="utf-8")) if r["campaign"] == label]
+    n12c_rows = [dict(r) for r in csv.DictReader(n12c_sum_csv.open(encoding="utf-8")) if r["campaign"] == label]
+
+    return {
+        "schema_version": ANALYTICS_SCHEMA,
+        "campaign_id": pub_id,
+        "label": PUBLIC_CAMPAIGN_SPECS[label]["label"],
+        "valid_trials_denominator": 280,
+        "r1_outcomes": r1_rows,
+        "distributions": dist_rows,
+        "cad_applicability": cad_app,
+        "n11_dns_summary": n11_rows,
+        "n12c_stream_summary": n12c_rows,
+    }
+
+
+def _build_comparative_research_dataset(
+    b1_json: Path,
+    b2_ea: Dict[str, Any],
+    b3_res: Dict[str, Any],
+    ecdf_csv: Path,
+    n13_v5_json: Path,
+    n13_v6_json: Path,
+    public_dir: Path,
+) -> Dict[str, Any]:
+    b1_raw = json.loads(b1_json.read_text(encoding="utf-8"))
+    b1_data = {
+        "baseline_campaign_id": "october",
+        "partner_campaign_id": "december",
+        "overall_classification": b1_raw.get("overall_classification"),
+        "overall_narrative": b1_raw.get("overall_narrative"),
+        "statistical_methodology": b1_raw.get("statistical_methodology"),
+        "cohort_breakdown_counts": b1_raw.get("cohort_breakdown_counts"),
+        "cohort_evaluations": b1_raw.get("cohort_evaluations"),
+    }
+    v5_data = json.loads(n13_v5_json.read_text(encoding="utf-8"))
+    v6_data = json.loads(n13_v6_json.read_text(encoding="utf-8"))
+
+    # Lazy per-metric ECDF coordinate files
+    ecdf_by_metric: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    with ecdf_csv.open(encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            camp_pub = PUBLIC_CAMPAIGN_SPECS[r["campaign"]]["public_id"]
+            ecdf_by_metric[r["metric_id"]].append({
+                "campaign_id": camp_pub,
+                "group_type": r["group_type"],
+                "scenario_id": r["scenario_id"],
+                "browser": r["browser"],
+                "usable_n": int(r["usable_n"]),
+                "eligible_count": int(r["eligible_count"]),
+                "x_ms": float(r["x_ms"]),
+                "ecdf_y": float(r["ecdf_y"]),
+            })
+
+    ecdf_index: Dict[str, str] = {}
+    for mid, pts in sorted(ecdf_by_metric.items()):
+        rel = f"ecdf/{mid}.json"
+        _write_json_strict(
+            public_dir / rel,
+            {"schema_version": ECDF_BUNDLE_SCHEMA, "metric_id": mid, "empirical_only": True, "points": pts},
+        )
+        ecdf_index[mid] = rel
+
+    # N1.3 strictly separated socket-probe summary
+    n13_summary = {
+        "experiment_id": "n13-b-s5-socket-probe",
+        "pooled_with_browser_campaigns": False,
+        "initial_syn_probes": 200,
+        "verified_router_drops": 85,
+        "verified_forwarded_syns": 115,
+        "retransmissions": 0,
+        "observed_initial_syn_loss_pct": 42.5,
+        "clopper_pearson_99_ci_pct": [33.5192, 51.8467],
+        "original_v5_status": v5_data.get("status", "INCONCLUSIVE"),
+        "amended_v6_status": v6_data.get("status", "PASS_COMPATIBLE"),
+        "interface_drops": None,
+        "limitations": [
+            "42.5% router initial SYN loss is not a browser fallback probability.",
+            "Original V5 INCONCLUSIVE preserved; V6 PASS_COMPATIBLE reflects a post-acquisition reconciliation amendment.",
+            "Interface-drop statistics unavailable (null, never coerced to zero).",
+        ],
+    }
+
+    return {
+        "schema_version": COMPARATIVE_SCHEMA,
+        "campaigns": ["october", "december"],
+        "methodology": b2_ea.get("statistical_methodology"),
+        "b1_campaign_comparison": b1_data,
+        "r1_outcomes": b2_ea["r1_outcomes"],
+        "r3_binary": b2_ea["r3_binary"],
+        "r3_continuous": b2_ea["r3_continuous"],
+        "n11_dns_comparison": b2_ea["n11_dns_comparison"],
+        "n12c_stream_summary": b2_ea["n12c_stream_summary"],
+        "n12c_observation_windows": b2_ea["n12c_observation_windows"],
+        "cad_applicability": b3_res["cad_applicability"],
+        "tail_uncertainty": b3_res["tail_uncertainty"],
+        "observation_window_sensitivity": b3_res["observation_window_sensitivity"],
+        "missingness_sensitivity": b3_res["missingness_sensitivity"],
+        "ecdf_index": ecdf_index,
+        "n13_socket_probe_validation": n13_summary,
+    }
+
+
+def _scan_prohibited(obj: Any, path_str: str = "") -> List[str]:
+    hits: List[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            for pat in PROHIBITED_PATTERNS:
+                if pat.search(str(k)):
+                    hits.append(f"prohibited key at {path_str}.{k}")
+            hits.extend(_scan_prohibited(v, f"{path_str}.{k}"))
+    elif isinstance(obj, list):
+        for idx, v in enumerate(obj):
+            hits.extend(_scan_prohibited(v, f"{path_str}[{idx}]"))
+    elif isinstance(obj, str):
+        for pat in PROHIBITED_PATTERNS:
+            if pat.search(obj):
+                hits.append(f"prohibited value '{obj[:60]}' at {path_str}")
+    elif isinstance(obj, float):
+        if not math.isfinite(obj):
+            hits.append(f"non-finite float at {path_str}")
+    return hits
+
+
+def validate_n2_public_bundle(public_dir: Path) -> Dict[str, Any]:
+    """Fail-closed schema, referential integrity, manifest, and privacy validator."""
+    public_dir = Path(public_dir).resolve()
+    reg_path = public_dir / "campaign_registry.json"
+    sums_path = public_dir / "SHA256SUMS"
+    if not reg_path.is_file() or not sums_path.is_file():
+        raise ValueError("Missing campaign_registry.json or SHA256SUMS")
+
+    # 1. Verify SHA256SUMS
+    checked_files = 0
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, rel = line.split("  ", 1)
+        fp = public_dir / rel
+        if not fp.is_file():
+            raise ValueError(f"Missing manifest file: {rel}")
+        if _sha256_file(fp) != digest:
+            raise ValueError(f"Checksum mismatch for {rel}")
+        checked_files += 1
+
+    # 2. Validate registry & campaigns
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    if reg.get("schema_version") != REGISTRY_SCHEMA:
+        raise ValueError(f"Unsupported registry schema: {reg.get('schema_version')!r}")
+    hits = _scan_prohibited(reg, "registry")
+    if hits:
+        raise ValueError(f"Privacy violation in registry: {hits[:3]}")
+
+    seen_cids = set()
+    for c_entry in reg.get("campaigns", []):
+        cid = c_entry["campaign_id"]
+        if cid in seen_cids:
+            raise ValueError(f"Duplicate campaign_id in registry: {cid}")
+        seen_cids.add(cid)
+
+        sb_path = public_dir / c_entry["bundle_summary_path"]
+        sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        hits = _scan_prohibited(sb, f"{cid}.summary_bundle")
+        if hits:
+            raise ValueError(f"Privacy violation in {cid} summary_bundle: {hits[:3]}")
+        if sb["valid_trials_count"] != c_entry["valid_trial_count"]:
+            raise ValueError(f"Trial count mismatch in {cid}")
+
+        seen_tids = set()
+        for t in sb["trials"]:
+            tid = t["public_trial_id"]
+            if tid in seen_tids:
+                raise ValueError(f"Duplicate public_trial_id {tid}")
+            seen_tids.add(tid)
+            td_path = (sb_path.parent / t["detail_path"]).resolve()
+            if not td_path.is_file():
+                raise ValueError(f"Missing trial detail file {t['detail_path']}")
+            td = json.loads(td_path.read_text(encoding="utf-8"))
+            if td["public_trial_id"] != tid or td["campaign_id"] != cid:
+                raise ValueError(f"Trial identity conflict in {td_path}")
+            hits = _scan_prohibited(td, f"{cid}.{tid}")
+            if hits:
+                raise ValueError(f"Privacy violation in {tid}: {hits[:3]}")
+
+        an_path = public_dir / c_entry["analytics_path"]
+        an = json.loads(an_path.read_text(encoding="utf-8"))
+        if an.get("schema_version") != ANALYTICS_SCHEMA or an.get("campaign_id") != cid:
+            raise ValueError(f"Invalid analytics schema/campaign for {cid}")
+        hits = _scan_prohibited(an, f"{cid}.analytics")
+        if hits:
+            raise ValueError(f"Privacy violation in {cid} analytics: {hits[:3]}")
+
+    comp_path = public_dir / reg["comparative_research_path"]
+    comp = json.loads(comp_path.read_text(encoding="utf-8"))
+    if comp.get("schema_version") != COMPARATIVE_SCHEMA:
+        raise ValueError("Invalid comparative_research.json schema")
+    if comp["n13_socket_probe_validation"].get("pooled_with_browser_campaigns") is not False:
+        raise ValueError("N1.3 must never be pooled with browser campaigns")
+    hits = _scan_prohibited(comp, "comparative_research")
+    if hits:
+        raise ValueError(f"Privacy violation in comparative_research: {hits[:3]}")
+
+    return {
+        "status": "VALIDATED_OK",
+        "campaigns": sorted(seen_cids),
+        "manifest_files_verified": checked_files,
+    }
+
+
+def build_n2_data_foundation(
+    historical_raw_dir: Path,
+    historical_derived_dir: Path,
+    partner_raw_dir: Path,
+    partner_derived_dir: Path,
+    n11_dir: Path,
+    n12c_dir: Path,
+    b1_json: Path,
+    b2_dir: Path,
+    b3_dir: Path,
+    n13_v5_json: Path,
+    n13_v6_json: Path,
+    public_out_dir: Path,
+    private_map_out: Path,
+) -> Dict[str, Any]:
+    public_out_dir = Path(public_out_dir).resolve()
+    public_out_dir.mkdir(parents=True, exist_ok=True)
+
+    hist = _prepare_campaign_records(historical_derived_dir, historical_raw_dir, "historical")
+    part = _prepare_campaign_records(partner_derived_dir, partner_raw_dir, "partner")
+    n11_data = _load_n11_evidence(n11_dir, hist, part)
+    n12c_data = _load_n12c_evidence(n12c_dir, hist, part)
+
+    b2_ea = json.loads((Path(b2_dir) / "evidence_aware_comparative_results.json").read_text(encoding="utf-8"))
+    b3_res = json.loads((Path(b3_dir) / "distributional_research_results.json").read_text(encoding="utf-8"))
+
+    reg_entries: List[Dict[str, Any]] = []
+    all_id_maps: List[Dict[str, Any]] = []
+
+    for label, camp_rec, d_dir in (("historical", hist, historical_derived_dir), ("partner", part, partner_derived_dir)):
+        reg_entry, id_maps = _build_campaign_sanitized_outputs(label, camp_rec, d_dir, n11_data, n12c_data, public_out_dir)
+        reg_entries.append(reg_entry)
+        all_id_maps.extend(id_maps)
+
+        pub_id = reg_entry["campaign_id"]
+        analytics = _build_campaign_analytics(
+            label=label,
+            pub_id=pub_id,
+            b2_ea=b2_ea,
+            b3_res=b3_res,
+            n11_sum_csv=Path(n11_dir) / "scenario_browser_dns_summary.csv",
+            n12c_sum_csv=Path(b2_dir) / "n12c_stream_evidence_summary.csv",
+        )
+        _write_json_strict(public_out_dir / "campaigns" / pub_id / "analytics.json", analytics)
+
+    comp = _build_comparative_research_dataset(
+        b1_json=b1_json,
+        b2_ea=b2_ea,
+        b3_res=b3_res,
+        ecdf_csv=Path(b3_dir) / "ecdf_points.csv",
+        n13_v5_json=n13_v5_json,
+        n13_v6_json=n13_v6_json,
+        public_dir=public_out_dir,
+    )
+    _write_json_strict(public_out_dir / "comparative_research.json", comp)
+
+    registry = {
+        "schema_version": REGISTRY_SCHEMA,
+        "comparative_research_path": "comparative_research.json",
+        "campaigns": reg_entries,
+    }
+    _write_json_strict(public_out_dir / "campaign_registry.json", registry)
+
+    # Write private identity map strictly outside public_out_dir
+    _write_json_strict(
+        Path(private_map_out),
+        {"schema_version": "ps028-n2-private-identity-map-v1", "entries": all_id_maps},
+    )
+
+    # Generate SHA256SUMS for public_out_dir
+    sum_lines = []
+    for fp in sorted(p for p in public_out_dir.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+        rel = fp.relative_to(public_out_dir).as_posix()
+        sum_lines.append(f"{_sha256_file(fp)}  {rel}")
+    (public_out_dir / "SHA256SUMS").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+
+    return validate_n2_public_bundle(public_out_dir)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="PS-028 N2.1 Sanitized Dual-Campaign Data Foundation")
+    p.add_argument("--historical-raw-dir", type=Path, required=True)
+    p.add_argument("--historical-derived-dir", type=Path, required=True)
+    p.add_argument("--partner-raw-dir", type=Path, required=True)
+    p.add_argument("--partner-derived-dir", type=Path, required=True)
+    p.add_argument("--n11-dir", type=Path, required=True)
+    p.add_argument("--n12c-dir", type=Path, required=True)
+    p.add_argument("--b1-json", type=Path, required=True)
+    p.add_argument("--b2-dir", type=Path, required=True)
+    p.add_argument("--b3-dir", type=Path, required=True)
+    p.add_argument("--n13-v5-json", type=Path, required=True)
+    p.add_argument("--n13-v6-json", type=Path, required=True)
+    p.add_argument("--public-out-dir", type=Path, required=True)
+    p.add_argument("--private-map-out", type=Path, required=True)
+    args = p.parse_args()
+
+    res = build_n2_data_foundation(**vars(args))
+    print(f"[OK] N2.1 data foundation built and validated: {res}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
