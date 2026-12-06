@@ -30,8 +30,15 @@ from research.racog.live_acquisition import (
     build_e5_e7_responder_config,
     build_execution_schedule,
 )
+from research.racog.dns_extractor import extract_dns_readiness
 from research.racog.pilot_analysis import run_pilot_analysis
-from research.racog.prospective_analysis import REPO_ROOT, run_prospective_validation_pipeline
+from research.racog.prospective_analysis import (
+    REPO_ROOT,
+    _load_responder_events,
+    _match_responder_event,
+    normalize_e5_service_condition,
+    run_prospective_validation_pipeline,
+)
 from research.racog.prospective_common import DEFAULT_INVENTORY_PATH, authenticate_frozen_contract, compute_sha256
 from research.racog.schema import DnsTransaction
 from research.racog.tests.test_prospective_validation import (
@@ -1175,6 +1182,147 @@ class TestProspectiveClosure(unittest.TestCase):
             m_to = json.loads((root / "out_smoke_fail" / "manifest.json").read_text(encoding="utf-8"))
             self.assertFalse(m_to["overall_smoke_accepted"])
             self.assertFalse(m_to["entries"][-1]["responder_evidence_completeness_ok"])
+
+    def test_f1_e5_dns_rule_normalization_strict_responder_matching_and_genuine_sample(self) -> None:
+        # 1. Normalized E5 condition derivation without https_delay_ms + strict conflict/inventory rejection
+        for rule, exp_d in (("https_0ms_nodata", 0), ("https_25ms_nodata", 25), ("https_50ms_nodata", 50), ("https_100ms_nodata", 100)):
+            n_ok = normalize_e5_service_condition(
+                {"dns_rule": rule, "is_svcb_control": False},
+                allowed_rules=["https_0ms_nodata", "https_25ms_nodata", "https_50ms_nodata", "https_100ms_nodata", "https_drop_controlled", "svcb_0ms_nodata"],
+            )
+            self.assertEqual(n_ok["https_delay_ms"], exp_d)
+            self.assertEqual(n_ok["category"], "ORDINARY")
+
+        for bad_entry in (
+            {"dns_rule": "https_99ms_nodata"},
+            {"dns_rule": None},
+            {"dns_rule": "https_50ms_nodata", "https_delay_ms": 100},
+            {"dns_rule": "https_50ms_nodata", "is_svcb_control": True},
+            {"dns_rule": "svcb_0ms_nodata", "is_svcb_control": False},
+            {"dns_rule": "https_drop_controlled", "https_delay_ms": 0},
+        ):
+            with self.assertRaises(ValueError):
+                normalize_e5_service_condition(bad_entry)
+
+        # Out-of-inventory rule rejection
+        with self.assertRaises(ValueError):
+            normalize_e5_service_condition({"dns_rule": "https_100ms_nodata"}, allowed_rules=["https_0ms_nodata"])
+
+        # 2. Strict _match_responder_event() rejections vs authentic matches
+        tx_ok = DnsTransaction(
+            trial_id="CONF-E5-TEST-1",
+            pcap_sha256="a" * 64,
+            qname="trial-conf-e5-test-1.he.test",
+            qtype="HTTPS",
+            dns_id=4242,
+            transport="UDP",
+            client_endpoint=("10.0.1.2", 51000),
+            resolver_endpoint=("10.0.1.1", 53),
+            query_frame=1,
+            query_time_s=10.000,
+            response_frame=5,
+            response_time_s=10.051,
+            rcode="NOERROR",
+            answer_count=0,
+            answers=(),
+            cnames=(),
+            svcb_records=(),
+            truncated=False,
+            duplicate_response=False,
+            reused_tid_ambiguity=False,
+            match_status="MATCHED",
+        )
+        tx_unanswered = DnsTransaction(
+            trial_id="CONF-E5-DROP-1",
+            pcap_sha256="b" * 64,
+            qname="trial-conf-e5-drop-1.he.test",
+            qtype="HTTPS",
+            dns_id=5252,
+            transport="UDP",
+            client_endpoint=("10.0.1.2", 51001),
+            resolver_endpoint=("10.0.1.1", 53),
+            query_frame=1,
+            query_time_s=10.000,
+            response_frame=None,
+            response_time_s=None,
+            rcode="TIMEOUT",
+            answer_count=0,
+            answers=(),
+            cnames=(),
+            svcb_records=(),
+            truncated=False,
+            duplicate_response=False,
+            reused_tid_ambiguity=False,
+            match_status="UNANSWERED_QUERY",
+        )
+        kw_ok = dict(qtype="HTTPS", hostname="trial-conf-e5-test-1.he.test", trial_id="CONF-E5-TEST-1", wire_transactions=[tx_ok], expected_disposition="RESPONDED")
+        self.assertTrue(_match_responder_event([{"proto": "UDP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}], **kw_ok))
+        # Wrong hostname even with matching tx_id
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "tx_id": 4242, "qname": "wrong-host.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        # Colliding tx_id absent / different tx_id even with matching hostname
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "tx_id": 9999, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        # Wrong qtype, readiness event, wrong disposition, wrong transport, wrong explicit trial_id
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "SVCB", "disposition": "RESPONDED"}], **kw_ok))
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "tx_id": 4242, "qname": "trial-readiness-7.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        self.assertFalse(_match_responder_event([{"proto": "UDP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "disposition": "CONTROLLED_DROP"}], **kw_ok))
+        self.assertFalse(_match_responder_event([{"proto": "TCP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        self.assertFalse(_match_responder_event([{"trial_id": "OTHER", "proto": "UDP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}], **kw_ok))
+        # Missing wire response rejected for RESPONDED
+        self.assertFalse(_match_responder_event(
+            [{"proto": "UDP", "tx_id": 5252, "qname": "trial-conf-e5-drop-1.he.test.", "qtype": "HTTPS", "disposition": "RESPONDED"}],
+            qtype="HTTPS", hostname="trial-conf-e5-drop-1.he.test", trial_id="CONF-E5-DROP-1", wire_transactions=[tx_unanswered], expected_disposition="RESPONDED",
+        ))
+        # Genuine DROP accepted only when query UNANSWERED + CONTROLLED_DROP; rejected if wire answered
+        self.assertTrue(_match_responder_event(
+            [{"proto": "UDP", "tx_id": 5252, "qname": "trial-conf-e5-drop-1.he.test.", "qtype": "HTTPS", "action": "drop", "disposition": "CONTROLLED_DROP"}],
+            qtype="HTTPS", hostname="trial-conf-e5-drop-1.he.test", trial_id="CONF-E5-DROP-1", wire_transactions=[tx_unanswered], expected_disposition="CONTROLLED_DROP",
+        ))
+        self.assertFalse(_match_responder_event(
+            [{"proto": "UDP", "tx_id": 4242, "qname": "trial-conf-e5-test-1.he.test.", "qtype": "HTTPS", "action": "drop", "disposition": "CONTROLLED_DROP"}],
+            qtype="HTTPS", hostname="trial-conf-e5-test-1.he.test", trial_id="CONF-E5-TEST-1", wire_transactions=[tx_ok], expected_disposition="CONTROLLED_DROP",
+        ))
+
+        # 3. Synthetic pipeline pass when https_delay_ms is omitted (using authenticated dns_rule)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "f1_syn")
+            contract_p = self._freeze_pilot(root / "pf", fix)
+            mp = fix["conf_dir"] / "manifest.json"
+            mdata = json.loads(mp.read_text(encoding="utf-8"))
+            for ent in mdata["entries"]:
+                if ent["experiment_id"] == "E5":
+                    ent.pop("https_delay_ms", None)
+            mp.write_text(json.dumps(mdata), encoding="utf-8")
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            res = run_prospective_validation_pipeline(
+                pilot_dir=fix["pilot_dir"], calibration_dir=fix["cal_dir"], confirmatory_dir=fix["conf_dir"],
+                output_dir=root / "out_f1", frozen_contract_path=contract_p,
+                synthetic_fixture_mode=True, min_cell_trials_override=2, dns_extractor_fn=d_fn, tcp_extractor_fn=t_fn,
+            )
+            mat = {c["criterion_id"]: c for c in res["mandatory_acceptance_matrix"]}
+            self.assertTrue(mat["E5_SERVICE_RECORD_AND_SVCB_CONTROL"]["passed"], mat["E5_SERVICE_RECORD_AND_SVCB_CONTROL"])
+
+        # 4. Read-only regression against genuine captured JARVIS E5/E7 evidence (when mounted)
+        conf_dir = Path(os.environ.get("PS028_CONF_DIR", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB/confirmatory_E1_E8")))
+        if conf_dir.is_dir() and os.access(conf_dir, os.R_OK) and shutil.which("tshark"):
+            centries = json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))["entries"]
+            for rule in ("https_0ms_nodata", "https_50ms_nodata", "https_100ms_nodata", "https_drop_controlled", "svcb_0ms_nodata"):
+                ent = next(e for e in centries if e["experiment_id"] == "E5" and e.get("dns_rule") == rule)
+                norm = normalize_e5_service_condition(ent)
+                dsum = extract_dns_readiness(conf_dir / ent["pcap_path"], ent["trial_id"], ent["pcap_sha256"], ent["hostname"])
+                evs = _load_responder_events(conf_dir / ent["responder_log_path"])
+                if rule == "https_drop_controlled":
+                    self.assertTrue(_match_responder_event(evs, qtype="HTTPS", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="CONTROLLED_DROP"))
+                elif rule == "svcb_0ms_nodata":
+                    self.assertTrue(_match_responder_event(evs, qtype="SVCB", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="RESPONDED"))
+                else:
+                    self.assertIsNotNone(norm["https_delay_ms"])
+                    self.assertTrue(_match_responder_event(evs, qtype="HTTPS", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="RESPONDED"))
+            e7_ent = next(e for e in centries if e["experiment_id"] == "E7")
+            d7 = extract_dns_readiness(conf_dir / e7_ent["pcap_path"], e7_ent["trial_id"], e7_ent["pcap_sha256"], e7_ent["hostname"])
+            evs7 = _load_responder_events(conf_dir / e7_ent["responder_log_path"])
+            self.assertTrue(_match_responder_event(evs7, qtype="HTTPS", hostname=e7_ent["hostname"], trial_id=e7_ent["trial_id"], wire_transactions=d7.transactions, expected_disposition="RESPONDED"))
 
 
 if __name__ == "__main__":

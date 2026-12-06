@@ -54,7 +54,7 @@ from research.racog.reference_policy import (
     POLICY_FT_A_AAAA_ONLY,
     POLICY_FT_SERVICE_AWARE,
 )
-from research.racog.schema import EligibilityStatus, HandshakeReference, RacogMetricsResult
+from research.racog.schema import DnsTransaction, EligibilityStatus, HandshakeReference, RacogMetricsResult
 from research.racog.statistics import summarize_stratum_racog
 from research.racog.tcp_extractor import extract_tcp_evidence
 from research.racog.validation_analysis import (
@@ -149,26 +149,139 @@ def _load_responder_events(log_path: Path) -> List[Dict[str, Any]]:
     return out
 
 
+E5_ORDINARY_DNS_RULES: Dict[str, int] = {
+    "https_0ms_nodata": 0,
+    "https_25ms_nodata": 25,
+    "https_50ms_nodata": 50,
+    "https_100ms_nodata": 100,
+}
+E5_SPECIAL_DNS_RULES = ("https_drop_controlled", "svcb_0ms_nodata")
+
+
+def normalize_e5_service_condition(
+    entry: Dict[str, Any],
+    *,
+    allowed_rules: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Derives normalized E5 condition metadata strictly from authenticated inventory
+    dns_rule / is_svcb_control fields without mutating manifests or inferring from wire RTTs.
+    """
+    dns_rule = entry.get("dns_rule")
+    if not isinstance(dns_rule, str) or not dns_rule.strip():
+        raise ValueError(f"Missing or non-string E5 dns_rule ({dns_rule!r})")
+    dns_rule = dns_rule.strip()
+
+    raw_svcb = entry.get("is_svcb_control", False)
+    if not isinstance(raw_svcb, bool):
+        raise ValueError(f"Malformed non-boolean E5 is_svcb_control ({raw_svcb!r})")
+
+    if dns_rule not in E5_ORDINARY_DNS_RULES and dns_rule not in E5_SPECIAL_DNS_RULES:
+        raise ValueError(f"Unknown E5 dns_rule {dns_rule!r}")
+    if allowed_rules is not None and dns_rule not in allowed_rules:
+        raise ValueError(f"Out-of-inventory E5 dns_rule {dns_rule!r}")
+
+    raw_delay = entry.get("https_delay_ms")
+    if dns_rule == "svcb_0ms_nodata":
+        if not raw_svcb:
+            raise ValueError("Conflicting E5 metadata: svcb_0ms_nodata requires is_svcb_control=True")
+        if raw_delay is not None and (isinstance(raw_delay, bool) or not isinstance(raw_delay, (int, float)) or float(raw_delay) != 0.0):
+            raise ValueError(f"Conflicting https_delay_ms={raw_delay!r} on svcb_0ms_nodata")
+        return {"category": "SVCB_CONTROL", "dns_rule": dns_rule, "https_delay_ms": 0, "is_svcb_control": True}
+
+    if raw_svcb:
+        raise ValueError(f"Conflicting E5 metadata: is_svcb_control=True incompatible with dns_rule={dns_rule!r}")
+
+    if dns_rule == "https_drop_controlled":
+        if raw_delay is not None:
+            raise ValueError(f"Conflicting https_delay_ms={raw_delay!r} on https_drop_controlled")
+        return {"category": "DROP_CONTROL", "dns_rule": dns_rule, "https_delay_ms": None, "is_svcb_control": False}
+
+    expected_delay = E5_ORDINARY_DNS_RULES[dns_rule]
+    if raw_delay is not None:
+        if isinstance(raw_delay, bool) or not isinstance(raw_delay, (int, float)) or not math.isfinite(float(raw_delay)):
+            raise ValueError(f"Malformed https_delay_ms={raw_delay!r} on {dns_rule}")
+        if float(raw_delay) != float(expected_delay):
+            raise ValueError(f"Conflicting https_delay_ms={raw_delay!r} vs dns_rule={dns_rule!r} (expected {expected_delay})")
+
+    return {"category": "ORDINARY", "dns_rule": dns_rule, "https_delay_ms": expected_delay, "is_svcb_control": False}
+
+
 def _match_responder_event(
     events: Sequence[Dict[str, Any]],
     *,
     qtype: str,
     hostname: str,
     trial_id: str,
-    wire_tx_ids: Sequence[int],
-    expected_disposition: Optional[str] = None,
+    wire_transactions: Sequence[DnsTransaction],
+    expected_disposition: str = "RESPONDED",
 ) -> bool:
-    hn_dot = hostname.lower().rstrip(".") + "."
+    """
+    Strictly correlates a measured trial's DNS wire transaction with an authoritative
+    experimental responder JSONL event across hostname, qtype, tx_id, transport,
+    disposition, optional trial_id, and response/drop semantics (never readiness queries).
+    """
+    hn_clean = str(hostname or "").strip().lower().rstrip(".")
+    if not hn_clean:
+        return False
+    hn_dot = hn_clean + "."
+    if hn_dot.startswith("trial-readiness-"):
+        return False
+
+    wire_by_id: Dict[int, List[DnsTransaction]] = {}
+    for tx in wire_transactions:
+        tx_q = str(tx.qname or "").strip().lower().rstrip(".") + "."
+        if tx_q != hn_dot or tx_q.startswith("trial-readiness-"):
+            continue
+        if tx.qtype != qtype or tx.dns_id is None:
+            continue
+        if expected_disposition == "CONTROLLED_DROP":
+            if tx.query_time_s is not None and tx.response_time_s is None and tx.match_status == "UNANSWERED_QUERY":
+                wire_by_id.setdefault(int(tx.dns_id), []).append(tx)
+        else:
+            if (
+                tx.match_status == "MATCHED"
+                and tx.response_time_s is not None
+                and not tx.duplicate_response
+                and not tx.reused_tid_ambiguity
+                and str(tx.rcode).upper() == "NOERROR"
+            ):
+                wire_by_id.setdefault(int(tx.dns_id), []).append(tx)
+
+    if not wire_by_id:
+        return False
+
     for ev in events:
-        if ev.get("qtype") != qtype:
+        if ev.get("qtype") != qtype or ev.get("disposition") != expected_disposition:
             continue
-        if expected_disposition and ev.get("disposition") != expected_disposition:
+        ev_q = str(ev.get("qname") or "").strip().lower().rstrip(".") + "."
+        if ev_q != hn_dot or ev_q.startswith("trial-readiness-"):
             continue
-        ev_q = str(ev.get("qname", "")).lower().rstrip(".") + "." if ev.get("qname") else ""
         ev_tid = ev.get("trial_id")
+        if ev_tid is not None and ev_tid != trial_id:
+            continue
         ev_txid = ev.get("tx_id")
-        id_match = (ev_tid == trial_id) or (ev_txid is not None and int(ev_txid) in wire_tx_ids) or (ev_q == hn_dot)
-        if id_match:
+        if isinstance(ev_txid, bool) or not isinstance(ev_txid, int):
+            continue
+        matched_txs = wire_by_id.get(int(ev_txid))
+        if not matched_txs:
+            continue
+
+        ev_proto = ev.get("proto")
+        ev_act = str(ev.get("action")).strip().lower() if ev.get("action") is not None else None
+        ev_rc = str(ev.get("rcode")).strip().upper() if ev.get("rcode") is not None else None
+        if expected_disposition == "CONTROLLED_DROP":
+            if ev_act is not None and ev_act != "drop":
+                continue
+        else:
+            if ev_act == "drop":
+                continue
+
+        for tx in matched_txs:
+            if ev_proto is not None and tx.transport and str(ev_proto).strip().upper() != str(tx.transport).strip().upper():
+                continue
+            if expected_disposition != "CONTROLLED_DROP" and ev_rc is not None and ev_rc != str(tx.rcode).strip().upper():
+                continue
             return True
     return False
 
@@ -463,7 +576,7 @@ def run_prospective_validation_pipeline(
                 "c_pi_ci_low_ms": None, "c_pi_ci_high_ms": None,
                 "configured_x": None, "realized_x": None, "recovered_x_hat": None, "target_component": "",
                 "responder_https_matched": False, "responder_svcb_matched": False, "responder_drop_verified": False,
-                "wire_has_https": False, "wire_has_svcb_matched": False,
+                "wire_has_https": False, "wire_has_https_query": False, "wire_has_svcb_matched": False,
                 "matched_a_rtt_ms": None, "matched_aaaa_rtt_ms": None, "matched_https_rtt_ms": None,
             }
             val_rows.append(row)
@@ -512,16 +625,48 @@ def run_prospective_validation_pipeline(
             n_draws=min(200, bootstrap_iters), seed=seed,
         )
 
-        # Match responder events against wire transactions
-        wire_https_tx = [tx for tx in dsum.transactions if tx.qtype == "HTTPS"]
-        wire_svcb_tx = [tx for tx in dsum.transactions if tx.qtype == "SVCB"]
-        wire_has_https = len(wire_https_tx) > 0
-        wire_has_svcb_matched = any(tx.match_status == "MATCHED" and tx.rcode == "NOERROR" and tx.answer_count == 0 for tx in wire_svcb_tx)
-        wire_tx_ids = [int(tx.dns_id) for tx in dsum.transactions if tx.dns_id is not None]
+        # Match responder events strictly against measured trial wire transactions (never readiness queries)
+        hn_dot = hostname.lower().rstrip(".") + "."
+        wire_https_matched_tx = [
+            tx for tx in dsum.transactions
+            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
+            and tx.qtype == "HTTPS"
+            and tx.match_status == "MATCHED"
+            and tx.response_time_s is not None
+            and str(tx.rcode).upper() == "NOERROR"
+            and not tx.duplicate_response
+            and not tx.reused_tid_ambiguity
+        ]
+        wire_https_query_tx = [
+            tx for tx in dsum.transactions
+            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
+            and tx.qtype == "HTTPS"
+            and tx.query_time_s is not None
+        ]
+        wire_svcb_tx = [
+            tx for tx in dsum.transactions
+            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
+            and tx.qtype == "SVCB"
+        ]
+        wire_has_https = len(wire_https_matched_tx) > 0
+        wire_has_https_query = len(wire_https_query_tx) > 0
+        wire_has_svcb_matched = any(
+            tx.match_status == "MATCHED" and tx.response_time_s is not None and str(tx.rcode).upper() == "NOERROR" and tx.answer_count == 0
+            for tx in wire_svcb_tx
+        )
 
-        resp_https_matched = _match_responder_event(resp_events, qtype="HTTPS", hostname=hostname, trial_id=tid, wire_tx_ids=wire_tx_ids)
-        resp_svcb_matched = _match_responder_event(resp_events, qtype="SVCB", hostname=hostname, trial_id=tid, wire_tx_ids=wire_tx_ids, expected_disposition="RESPONDED")
-        resp_drop_verified = _match_responder_event(resp_events, qtype="HTTPS", hostname=hostname, trial_id=tid, wire_tx_ids=wire_tx_ids, expected_disposition="CONTROLLED_DROP")
+        resp_https_matched = _match_responder_event(
+            resp_events, qtype="HTTPS", hostname=hostname, trial_id=tid,
+            wire_transactions=dsum.transactions, expected_disposition="RESPONDED",
+        )
+        resp_svcb_matched = _match_responder_event(
+            resp_events, qtype="SVCB", hostname=hostname, trial_id=tid,
+            wire_transactions=dsum.transactions, expected_disposition="RESPONDED",
+        )
+        resp_drop_verified = _match_responder_event(
+            resp_events, qtype="HTTPS", hostname=hostname, trial_id=tid,
+            wire_transactions=dsum.transactions, expected_disposition="CONTROLLED_DROP",
+        )
 
         cfg_x, real_x, rec_x, tgt_comp = _compute_expected_recovery_deviation(ent, mres)
         cw_q = (tsum.cw_s - dsum.q_earliest_s) * 1000.0 if (tsum.cw_s is not None and dsum.q_earliest_s is not None) else None
@@ -548,6 +693,7 @@ def run_prospective_validation_pipeline(
             "responder_svcb_matched": resp_svcb_matched,
             "responder_drop_verified": resp_drop_verified,
             "wire_has_https": wire_has_https,
+            "wire_has_https_query": wire_has_https_query,
             "wire_has_svcb_matched": wire_has_svcb_matched,
             "matched_a_rtt_ms": dsum.matched_a_rtt_ms,
             "matched_aaaa_rtt_ms": dsum.matched_aaaa_rtt_ms,
@@ -702,38 +848,84 @@ def run_prospective_validation_pipeline(
     if "E5" in req_exps:
         e5_items = by_exp.get("E5", [])
         e5_fails: List[str] = []
+        e5_inv_cell = next(
+            (c for ph in inventory.get("phases", []) for c in ph.get("cells", []) if c.get("cell_id") == "E5"),
+            {},
+        )
+        e5_allowed_rules: Optional[List[str]] = None
+        if e5_inv_cell:
+            e5_allowed_rules = list(e5_inv_cell.get("dns_service_rules", []))
+            svcb_chk = e5_inv_cell.get("svcb_control_check") or {}
+            if svcb_chk.get("rule"):
+                e5_allowed_rules.append(str(svcb_chk["rule"]))
+        exp_e5_cell_n = (
+            min_cell_trials_override
+            if (synthetic_fixture_mode and min_cell_trials_override is not None)
+            else int(e5_inv_cell.get("trials_per_cell", 20))
+        )
+
         base_by_d: Dict[int, List[Dict[str, Any]]] = {}
         wait_by_d: Dict[int, List[Dict[str, Any]]] = {}
+        drop_base: List[Dict[str, Any]] = []
+        drop_wait: List[Dict[str, Any]] = []
+        svcb_ctrl: List[Dict[str, Any]] = []
         for it in e5_items:
-            if it.get("is_svcb_control") or it.get("dns_rule") == "https_drop_controlled":
+            try:
+                norm = normalize_e5_service_condition(it, allowed_rules=e5_allowed_rules)
+            except ValueError as exc:
+                e5_fails.append(f"{it.get('trial_id', 'unknown')}:invalid_e5_metadata({exc})")
                 continue
-            dms = it.get("https_delay_ms")
-            if dms is not None:
-                if it["variant_id"] == "RVC-BASE":
-                    base_by_d.setdefault(int(dms), []).append(it)
-                elif it["variant_id"] == "RVC-WAITALL":
-                    wait_by_d.setdefault(int(dms), []).append(it)
+            if norm["category"] == "SVCB_CONTROL":
+                svcb_ctrl.append(it)
+            elif norm["category"] == "DROP_CONTROL":
+                if it.get("variant_id") == "RVC-BASE":
+                    drop_base.append(it)
+                elif it.get("variant_id") == "RVC-WAITALL":
+                    drop_wait.append(it)
+                else:
+                    e5_fails.append(f"{it.get('trial_id')}:unexpected_drop_variant({it.get('variant_id')})")
+            else:
+                dms = int(norm["https_delay_ms"])
+                if it.get("variant_id") == "RVC-BASE":
+                    base_by_d.setdefault(dms, []).append(it)
+                elif it.get("variant_id") == "RVC-WAITALL":
+                    wait_by_d.setdefault(dms, []).append(it)
+                else:
+                    e5_fails.append(f"{it.get('trial_id')}:unexpected_ordinary_variant({it.get('variant_id')})")
+
         for dms in (0, 25, 50, 100):
             br = base_by_d.get(dms, [])
             wr = wait_by_d.get(dms, [])
-            if not br or any(x["_row"]["status"] != "OK" or not x["_row"]["wire_has_https"] or not x["_row"]["responder_https_matched"] for x in br):
-                e5_fails.append(f"RVC-BASE@{dms}ms:missing_ok_or_https_wire_or_responder_match")
-            if not wr or any(x["_row"]["status"] != "OK" or not x["_row"]["wire_has_https"] or not x["_row"]["responder_https_matched"] for x in wr):
-                e5_fails.append(f"RVC-WAITALL@{dms}ms:missing_ok_or_https_wire_or_responder_match")
+            if len(br) != exp_e5_cell_n or any(
+                x["_row"]["status"] != "OK" or not x["_row"]["wire_has_https"] or not x["_row"]["responder_https_matched"]
+                for x in br
+            ):
+                e5_fails.append(f"RVC-BASE@{dms}ms:missing_count_or_ok_or_https_wire_or_responder_match")
+            if len(wr) != exp_e5_cell_n or any(
+                x["_row"]["status"] != "OK" or not x["_row"]["wire_has_https"] or not x["_row"]["responder_https_matched"]
+                for x in wr
+            ):
+                e5_fails.append(f"RVC-WAITALL@{dms}ms:missing_count_or_ok_or_https_wire_or_responder_match")
         if 100 in wait_by_d and 100 in base_by_d and not e5_fails:
             m_wait_100 = statistics.fmean(float(x["_row"]["gp_ms"]) for x in wait_by_d[100])
             m_base_100 = statistics.fmean(float(x["_row"]["gp_ms"]) for x in base_by_d[100])
             if m_wait_100 <= m_base_100 + 20.0:
                 e5_fails.append(f"WAITALL(100ms) mean GP {m_wait_100:.2f} did not exceed BASE {m_base_100:.2f} + 20ms")
 
-        drop_base = [x for x in e5_items if x.get("dns_rule") == "https_drop_controlled" and x["variant_id"] == "RVC-BASE"]
-        drop_wait = [x for x in e5_items if x.get("dns_rule") == "https_drop_controlled" and x["variant_id"] == "RVC-WAITALL"]
         for label, dset, exp_rvc in (("drop_base", drop_base, "OK"), ("drop_wait", drop_wait, "DNS_TIMEOUT")):
-            if not dset or any(not x["_row"]["responder_drop_verified"] or not x["_row"]["wire_has_https"] or x["_row"]["rvc_status"] != exp_rvc for x in dset):
+            if len(dset) != exp_e5_cell_n or any(
+                not x["_row"]["responder_drop_verified"]
+                or not x["_row"]["wire_has_https_query"]
+                or x["_row"]["wire_has_https"]
+                or x["_row"]["rvc_status"] != exp_rvc
+                for x in dset
+            ):
                 e5_fails.append(f"{label}:unverified_drop_or_unexpected_rvc_status(expected={exp_rvc})")
 
-        svcb_ctrl = [x for x in e5_items if x.get("is_svcb_control")]
-        if not svcb_ctrl or any(not x["_row"]["wire_has_svcb_matched"] or not x["_row"]["responder_svcb_matched"] or x["_row"]["status"] != "OK" for x in svcb_ctrl):
+        if len(svcb_ctrl) != exp_e5_cell_n or any(
+            not x["_row"]["wire_has_svcb_matched"] or not x["_row"]["responder_svcb_matched"] or x["_row"]["status"] != "OK"
+            for x in svcb_ctrl
+        ):
             e5_fails.append("svcb_control:missing_matched_SVCB_type64_packet_or_responder_event")
 
         e5_pass = not e5_fails

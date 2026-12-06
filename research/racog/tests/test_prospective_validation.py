@@ -424,22 +424,22 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
     for dms in (0, 25, 50, 100):
         for k in range(2):
             tid_b = f"e5-base-{dms}-{k}"
-            rl_b, rs_b = _write_rlog(f"{tid_b}.jsonl", [{"trial_id": tid_b, "qtype": "HTTPS", "qname": f"{tid_b}.he.test.", "disposition": "RESPONDED"}])
+            rl_b, rs_b = _write_rlog(f"{tid_b}.jsonl", [{"trial_id": tid_b, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_b}.he.test.", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}])
             s0_b = 10.001 + min(dms, 50) / 1000.0
-            add_conf(tid_b, "E5", "RVC-BASE", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_b, "sw_s": s0_b, "cw_s": s0_b + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_b, "responder_log_sha256": rs_b, "_rep": k})
+            add_conf(tid_b, "E5", "RVC-BASE", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_b, "sw_s": s0_b, "cw_s": s0_b + 0.020}, {}, {}, {"dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_b, "responder_log_sha256": rs_b, "_rep": k})
             tid_w = f"e5-wait-{dms}-{k}"
-            rl_w, rs_w = _write_rlog(f"{tid_w}.jsonl", [{"trial_id": tid_w, "qtype": "HTTPS", "qname": f"{tid_w}.he.test.", "disposition": "RESPONDED"}])
+            rl_w, rs_w = _write_rlog(f"{tid_w}.jsonl", [{"trial_id": tid_w, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_w}.he.test.", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}])
             s0_w = 10.001 + dms / 1000.0
-            add_conf(tid_w, "E5", "RVC-WAITALL", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_w, "sw_s": s0_w, "cw_s": s0_w + 0.020}, {}, {}, {"https_delay_ms": dms, "dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_w, "responder_log_sha256": rs_w, "_rep": k})
+            add_conf(tid_w, "E5", "RVC-WAITALL", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_w, "sw_s": s0_w, "cw_s": s0_w + 0.020}, {}, {}, {"dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_w, "responder_log_sha256": rs_w, "_rep": k})
     for k in range(2):
         tid_db = f"e5-drop-base-{k}"
-        rl_db, rs_db = _write_rlog(f"{tid_db}.jsonl", [{"trial_id": tid_db, "qtype": "HTTPS", "qname": f"{tid_db}.he.test.", "disposition": "CONTROLLED_DROP"}])
+        rl_db, rs_db = _write_rlog(f"{tid_db}.jsonl", [{"trial_id": tid_db, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_db}.he.test.", "rcode": "NOERROR", "action": "drop", "disposition": "CONTROLLED_DROP"}])
         add_conf(tid_db, "E5", "RVC-BASE", "S0", {"ah_s": None, "bh_s": None, "service_state": "UNOBSERVED_RESPONSE", "s0_s": 10.051, "sw_s": 10.051, "cw_s": 10.071}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_db, "responder_log_sha256": rs_db, "_rep": k})
         tid_dw = f"e5-drop-wait-{k}"
-        rl_dw, rs_dw = _write_rlog(f"{tid_dw}.jsonl", [{"trial_id": tid_dw, "qtype": "HTTPS", "qname": f"{tid_dw}.he.test.", "disposition": "CONTROLLED_DROP"}])
+        rl_dw, rs_dw = _write_rlog(f"{tid_dw}.jsonl", [{"trial_id": tid_dw, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_dw}.he.test.", "rcode": "NOERROR", "action": "drop", "disposition": "CONTROLLED_DROP"}])
         add_conf(tid_dw, "E5", "RVC-WAITALL", "S0", {"ah_s": None, "bh_s": None, "completed": False, "service_state": "UNOBSERVED_RESPONSE", "s0_s": None, "sw_s": None, "cw_s": None}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_dw, "responder_log_sha256": rs_dw, "_rep": k}, rvc_status="DNS_TIMEOUT")
         tid_sv = f"e5-svcb-{k}"
-        rl_sv, rs_sv = _write_rlog(f"{tid_sv}.jsonl", [{"trial_id": tid_sv, "qtype": "SVCB", "qname": f"{tid_sv}.he.test.", "disposition": "RESPONDED"}])
+        rl_sv, rs_sv = _write_rlog(f"{tid_sv}.jsonl", [{"trial_id": tid_sv, "proto": "UDP", "tx_id": 103, "qtype": "SVCB", "qname": f"{tid_sv}.he.test.", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}])
         add_conf(tid_sv, "E5", "RVC-BASE", "S0", {"is_svcb_control": True, "s0_s": 10.001, "sw_s": 10.001, "cw_s": 10.021}, {}, {}, {"dns_rule": "svcb_0ms_nodata", "is_svcb_control": True, "responder_log_path": rl_sv, "responder_log_sha256": rs_sv, "_rep": k})
 
     # E6 Explicit rejection FT / FR-D10 / FR-D100 (S2 calibrated tau_fail = 1.0 ms)
@@ -452,7 +452,7 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
         t_dns = 10.001 + dms / 1000.0
         for k in range(2):
             tid_e7 = f"e7-{dms}-{k}"
-            rl_7, rs_7 = _write_rlog(f"{tid_e7}.jsonl", [{"trial_id": tid_e7, "qtype": "HTTPS", "qname": f"{tid_e7}.he.test.", "disposition": "RESPONDED"}])
+            rl_7, rs_7 = _write_rlog(f"{tid_e7}.jsonl", [{"trial_id": tid_e7, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_e7}.he.test.", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}])
             add_conf(tid_e7, "E7", "RVC-BASE", "S0", {"a4_s": t_dns, "a6_s": t_dns, "b6_s": t_dns, "ah_s": t_dns, "bh_s": t_dns, "s0_s": t_dns, "sw_s": t_dns, "cw_s": t_dns + 0.020}, {}, {}, {"common_mode_delay_ms": dms, "shifted_qtypes": ["A", "AAAA", "HTTPS"], "responder_log_path": rl_7, "responder_log_sha256": rs_7, "_rep": k})
 
     # E8 Boundary near RD=50 (48ms -> IPv6 first; 50ms -> IPv6; 52ms -> IPv4 first)
