@@ -1407,6 +1407,127 @@ class TestProspectiveClosure(unittest.TestCase):
                 self.assertGreaterEqual(st["ci_mean_gp_low_ms"], -5.49)
                 self.assertLessEqual(st["ci_mean_gp_high_ms"], 5.49)
 
+    def test_f3_experiment_specific_s6_acceptance_and_failure_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            runner = LiveAcquisitionRunner(
+                mode="pilot",
+                output_dir=root / "runner_out",
+                uid=1000, gid=1000, username="tester", groupname="testergrp",
+                dry_run=True,
+            )
+
+            def _write_rvc(name: str, *, status: str = "OK", http_status: int = 200, aaaa_ms: Optional[float] = None, obs_end_ms: float = 95.0, cleanup_ok: bool = True) -> tuple[Path, str]:
+                rp = root / f"{name}.json"
+                payload = {
+                    "status": status,
+                    "http_status": http_status,
+                    "cleanup": {"cleanup_ok": cleanup_ok},
+                    "clock_mapping": {"clock_discontinuity_detected": False},
+                    "ground_truth": {
+                        "realized_telemetry_ms": {
+                            "dispatch_ready_ms": 52.0,
+                            "socket_dispatch_overhead_ms": 0.25,
+                            "dns_aaaa_resp_ms": aaaa_ms,
+                            "connection_completion_ms": 74.0,
+                            "dns_observation_end_ms": obs_end_ms,
+                        }
+                    },
+                }
+                rp.write_text(json.dumps(payload), encoding="utf-8")
+                return rp, compute_sha256(rp)
+
+            def _eval(item: Dict[str, Any], rvc_p: Path, rvc_sha: str, *, cap_status: str = "COMPLETE", drops: int = 0, client_rc: int = 0) -> Dict[str, Any]:
+                return runner._evaluate_trial_acceptance(
+                    item,
+                    execution_completed=(cap_status == "COMPLETE"),
+                    capture_status=cap_status,
+                    kernel_drops=drops,
+                    pcap_sha256="a" * 64,
+                    cap_meta={"packet_count": 12},
+                    client_rc=client_rc,
+                    curl_http_code=None,
+                    rvc_abs=rvc_p,
+                    rvc_sha256=rvc_sha,
+                    needs_responder=False,
+                    responder_startup_ok=True,
+                    rlog_abs=None,
+                    rlog_sha256=None,
+                )
+
+            # 1. E1 S6 successful connection with intentionally pending AAAA -> PASS
+            r1, s1 = _write_rvc("e1_s6", aaaa_ms=None, obs_end_ms=95.0)
+            res_e1 = _eval({"trial_id": "CONF-E1-RVC-BASE-S6-R000", "pool_id": "confirmatory", "experiment_id": "E1", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 0.0}, r1, s1)
+            self.assertTrue(res_e1["trial_acceptance_passed"])
+
+            # 2. Pilot S6 with intentionally pending AAAA -> PASS
+            res_pil = _eval({"trial_id": "PILOT-RVC-RVC-BASE-S6-R000", "pool_id": "pilot", "pilot_kind": "rvc", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 0.0}, r1, s1)
+            self.assertTrue(res_pil["trial_acceptance_passed"])
+
+            # 3. E3 missing required delayed AAAA evidence -> FAIL
+            res_e3_miss = _eval({"trial_id": "CONF-E3-RVC-BASE-S6-R000", "pool_id": "confirmatory", "experiment_id": "E3", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 650.0}, r1, s1)
+            self.assertFalse(res_e3_miss["expected_client_outcome"])
+            self.assertFalse(res_e3_miss["trial_acceptance_passed"])
+
+            # 4. E3 successful delayed AAAA observation -> PASS
+            r4, s4 = _write_rvc("e3_s6_ok", aaaa_ms=504.0, obs_end_ms=650.0)
+            res_e3_ok = _eval({"trial_id": "CONF-E3-RVC-BASE-S6-R000", "pool_id": "confirmatory", "experiment_id": "E3", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 650.0}, r4, s4)
+            self.assertTrue(res_e3_ok["trial_acceptance_passed"])
+
+            # 5. S6 smoke missing delayed AAAA evidence -> FAIL
+            res_smk_miss = _eval({"trial_id": "SMOKE-S6-RVC-BASE-000", "pool_id": "smoke", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 650.0}, r1, s1)
+            self.assertFalse(res_smk_miss["trial_acceptance_passed"])
+
+            # 6. Genuine DNS timeout when OK expected -> FAIL
+            r6, s6 = _write_rvc("dns_to", status="DNS_TIMEOUT", http_status=None, aaaa_ms=None)
+            res_to = _eval({"trial_id": "CONF-E1-RVC-BASE-S6-R001", "pool_id": "confirmatory", "experiment_id": "E1", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 0.0}, r6, s6, client_rc=1)
+            self.assertFalse(res_to["trial_acceptance_passed"])
+
+            # 7. Incomplete capture -> FAIL
+            res_inc = _eval({"trial_id": "CONF-E1-RVC-BASE-S6-R002", "pool_id": "confirmatory", "experiment_id": "E1", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 0.0}, r1, s1, cap_status="INCOMPLETE", drops=1)
+            self.assertFalse(res_inc["capture_integrity_ok"])
+            self.assertFalse(res_inc["trial_acceptance_passed"])
+
+            # 8. Invalid cleanup -> FAIL
+            r8, s8 = _write_rvc("bad_clean", aaaa_ms=None, cleanup_ok=False)
+            res_cln = _eval({"trial_id": "CONF-E1-RVC-BASE-S6-R003", "pool_id": "confirmatory", "experiment_id": "E1", "scenario_id": "S6", "client_kind": "rvc", "variant_id": "RVC-BASE", "post_completion_dns_wait_ms": 0.0}, r8, s8)
+            self.assertFalse(res_cln["expected_client_outcome"])
+            self.assertFalse(res_cln["trial_acceptance_passed"])
+
+        # Diagnostic read-only check on actual preserved 5 Pilot S6 + 30 Confirmatory E1:S6 observations (never modifying manifests!)
+        pilot_dir = Path(os.environ.get("PS028_PILOT_DIR", str(Path.home() / "ps028-racog-pilot-20261205T212755Z-BXOVOG/pilot")))
+        conf_dir = Path(os.environ.get("PS028_CONF_DIR", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB/confirmatory_E1_E8")))
+        if pilot_dir.is_dir() and conf_dir.is_dir() and os.access(pilot_dir, os.R_OK) and os.access(conf_dir, os.R_OK):
+            with tempfile.TemporaryDirectory() as td2:
+                diag_runner = LiveAcquisitionRunner(mode="pilot", output_dir=Path(td2) / "d", uid=1000, gid=1000, username="tester", groupname="testergrp", dry_run=True)
+                pm = json.loads((pilot_dir / "manifest.json").read_text(encoding="utf-8"))
+                ps_sched = {x["trial_id"]: x for x in json.loads((pilot_dir / "schedule.json").read_text(encoding="utf-8"))["schedule"]}
+                p_s6 = [e for e in pm["entries"] if e.get("pilot_kind") == "rvc" and e.get("scenario_id") == "S6"]
+                self.assertEqual(len(p_s6), 5)
+                for e in p_s6:
+                    self.assertFalse(e["trial_acceptance_passed"])  # Original manifest flag untouched!
+                    item = {**e, "client_kind": "rvc", "post_completion_dns_wait_ms": ps_sched[e["trial_id"]].get("post_completion_dns_wait_ms", 0.0)}
+                    out = diag_runner._evaluate_trial_acceptance(
+                        item, execution_completed=True, capture_status=e["capture_status"], kernel_drops=e["packets_dropped_by_kernel"],
+                        pcap_sha256=e["pcap_sha256"], cap_meta=e["capture_metadata"], client_rc=e["client_exit_code"], curl_http_code=None,
+                        rvc_abs=pilot_dir / e["rvc_json_path"], rvc_sha256=e["rvc_sha256"], needs_responder=False, responder_startup_ok=True, rlog_abs=None, rlog_sha256=None,
+                    )
+                    self.assertTrue(out["trial_acceptance_passed"])
+
+                cm = json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))
+                cs_sched = {x["trial_id"]: x for x in json.loads((conf_dir / "schedule.json").read_text(encoding="utf-8"))["schedule"]}
+                e1_s6 = [e for e in cm["entries"] if e.get("experiment_id") == "E1" and e.get("scenario_id") == "S6"]
+                self.assertEqual(len(e1_s6), 30)
+                for e in e1_s6:
+                    self.assertFalse(e["trial_acceptance_passed"])  # Original manifest flag untouched!
+                    item = {**e, "client_kind": "rvc", "post_completion_dns_wait_ms": cs_sched[e["trial_id"]].get("post_completion_dns_wait_ms", 0.0)}
+                    out = diag_runner._evaluate_trial_acceptance(
+                        item, execution_completed=True, capture_status=e["capture_status"], kernel_drops=e["packets_dropped_by_kernel"],
+                        pcap_sha256=e["pcap_sha256"], cap_meta=e["capture_metadata"], client_rc=e["client_exit_code"], curl_http_code=None,
+                        rvc_abs=conf_dir / e["rvc_json_path"], rvc_sha256=e["rvc_sha256"], needs_responder=False, responder_startup_ok=True, rlog_abs=None, rlog_sha256=None,
+                    )
+                    self.assertTrue(out["trial_acceptance_passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

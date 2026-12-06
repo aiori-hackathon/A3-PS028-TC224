@@ -879,6 +879,23 @@ class LiveAcquisitionRunner:
             "service_readiness_status": svc_status,
         }
 
+    @staticmethod
+    def _requires_post_completion_delayed_aaaa(item: Dict[str, Any]) -> bool:
+        """
+        Returns True only when the trial's declared S6 experimental design requires
+        post-completion retention of the delayed AAAA response (E3 or S6 smoke/explicit wait).
+        """
+        if item.get("scenario_id") != "S6":
+            return False
+        exp_id = item.get("experiment_id")
+        pool_id = item.get("pool_id")
+        post_wait = float(item.get("post_completion_dns_wait_ms") or 0.0)
+        if exp_id == "E3" or pool_id == "smoke" or post_wait > 0.0:
+            return True
+        if exp_id == "E1" or pool_id == "pilot":
+            return False
+        return False
+
     def _evaluate_trial_acceptance(
         self,
         item: Dict[str, Any],
@@ -942,7 +959,7 @@ class LiveAcquisitionRunner:
                     telemetry_ok = bool(has_core_telemetry and disp_ok)
                     cleanup_ok = bool(rdata.get("cleanup", {}).get("cleanup_ok", True))
                     s6_ok = True
-                    if item.get("scenario_id") == "S6":
+                    if self._requires_post_completion_delayed_aaaa(item):
                         aaaa_m = rt.get("dns_aaaa_resp_ms")
                         conn_m = rt.get("connection_completion_ms")
                         obs_m = rt.get("dns_observation_end_ms")
