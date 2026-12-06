@@ -196,6 +196,54 @@ export interface ComparativeResearchDataset {
   };
 }
 
+export interface EmpiricalCdfPoint {
+  campaign_id: PublicCampaignId | string;
+  group_type: string;
+  scenario_id: string;
+  browser: string;
+  usable_n: number;
+  eligible_count: number;
+  x_ms: number;
+  ecdf_y: number;
+}
+
+export interface EmpiricalCdfDataset {
+  schema_version: 'ps028-n2-ecdf-bundle-v1';
+  metric_id: string;
+  empirical_only: boolean;
+  points: EmpiricalCdfPoint[];
+}
+
+export function assertComparativeResearchSchema(data: unknown): asserts data is ComparativeResearchDataset {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Comparative research payload must be a JSON object');
+  }
+  const rec = data as Record<string, unknown>;
+  if (rec.schema_version !== 'ps028-n2-comparative-research-v1') {
+    throw new Error(`Unsupported comparative research schema: ${String(rec.schema_version)}`);
+  }
+  if (!Array.isArray(rec.campaigns) || !rec.campaigns.includes('october') || !rec.campaigns.includes('december')) {
+    throw new Error('Comparative research payload must include both october and december campaigns');
+  }
+  const n13 = rec.n13_socket_probe_validation as Record<string, unknown> | undefined;
+  if (!n13 || n13.pooled_with_browser_campaigns !== false) {
+    throw new Error('N1.3 socket probe experiment must remain strictly non-pooled (pooled_with_browser_campaigns === false)');
+  }
+}
+
+export function assertEcdfSchema(data: unknown): asserts data is EmpiricalCdfDataset {
+  if (!data || typeof data !== 'object') {
+    throw new Error('ECDF payload must be a JSON object');
+  }
+  const rec = data as Record<string, unknown>;
+  if (rec.schema_version !== 'ps028-n2-ecdf-bundle-v1') {
+    throw new Error(`Unsupported ECDF schema: ${String(rec.schema_version)}`);
+  }
+  if (rec.empirical_only !== true || !Array.isArray(rec.points)) {
+    throw new Error('ECDF payload must mark empirical_only === true with a points array');
+  }
+}
+
 export function resolveCampaignEntry(registry: CampaignRegistry, campaignId: string): CampaignRegistryEntry {
   if (registry.schema_version !== 'ps028-n2-campaign-registry-v1') {
     throw new Error(`Unsupported campaign registry schema: ${String(registry.schema_version)}`);

@@ -1,0 +1,17 @@
+---
+import PageLayout from "@/layouts/main.astro";
+import Header from "@/components/header.astro";
+import { ComparativeResearchDashboard } from "@/components/research/comparative-research-dashboard.tsx";
+---
+
+<PageLayout title="Comparative Research Dashboard - Happy Eyeballs Webtester">
+  <Header titleLine1="Comparative Research" titleLine2="Dashboard">
+    <p class="text-black">
+      Scientific comparison of the October 2026 and December 2026 Happy Eyeballs measurement campaigns across all 14 scenario-browser cohorts, empirical distributions, observation-window sensitivity, S5 partial identification, and independent N1.3 impairment validation.
+    </p>
+  </Header>
+
+  <div class="mt-8">
+    <ComparativeResearchDashboard client:load />
+  </div>
+</PageLayout>
