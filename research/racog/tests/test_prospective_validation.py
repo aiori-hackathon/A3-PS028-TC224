@@ -433,10 +433,10 @@ def _build_synthetic_prospective_pools(base_dir: Path, *, inject_e2_leakage: boo
             add_conf(tid_w, "E5", "RVC-WAITALL", "S0", {"ah_s": 10.001 + dms / 1000.0, "bh_s": 10.001 + dms / 1000.0, "s0_s": s0_w, "sw_s": s0_w, "cw_s": s0_w + 0.020}, {}, {}, {"dns_rule": f"https_{dms}ms_nodata", "responder_log_path": rl_w, "responder_log_sha256": rs_w, "_rep": k})
     for k in range(2):
         tid_db = f"e5-drop-base-{k}"
-        rl_db, rs_db = _write_rlog(f"{tid_db}.jsonl", [{"trial_id": tid_db, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_db}.he.test.", "rcode": "NOERROR", "action": "drop", "disposition": "CONTROLLED_DROP"}])
+        rl_db, rs_db = _write_rlog(f"{tid_db}.jsonl", [{"trial_id": tid_db, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_db}.he.test.", "action": "drop", "disposition": "CONTROLLED_DROP"}])
         add_conf(tid_db, "E5", "RVC-BASE", "S0", {"ah_s": None, "bh_s": None, "service_state": "UNOBSERVED_RESPONSE", "s0_s": 10.051, "sw_s": 10.051, "cw_s": 10.071}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_db, "responder_log_sha256": rs_db, "_rep": k})
         tid_dw = f"e5-drop-wait-{k}"
-        rl_dw, rs_dw = _write_rlog(f"{tid_dw}.jsonl", [{"trial_id": tid_dw, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_dw}.he.test.", "rcode": "NOERROR", "action": "drop", "disposition": "CONTROLLED_DROP"}])
+        rl_dw, rs_dw = _write_rlog(f"{tid_dw}.jsonl", [{"trial_id": tid_dw, "proto": "UDP", "tx_id": 103, "qtype": "HTTPS", "qname": f"{tid_dw}.he.test.", "action": "drop", "disposition": "CONTROLLED_DROP"}])
         add_conf(tid_dw, "E5", "RVC-WAITALL", "S0", {"ah_s": None, "bh_s": None, "completed": False, "service_state": "UNOBSERVED_RESPONSE", "s0_s": None, "sw_s": None, "cw_s": None}, {}, {}, {"dns_rule": "https_drop_controlled", "responder_log_path": rl_dw, "responder_log_sha256": rs_dw, "_rep": k}, rvc_status="DNS_TIMEOUT")
         tid_sv = f"e5-svcb-{k}"
         rl_sv, rs_sv = _write_rlog(f"{tid_sv}.jsonl", [{"trial_id": tid_sv, "proto": "UDP", "tx_id": 103, "qtype": "SVCB", "qname": f"{tid_sv}.he.test.", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}])

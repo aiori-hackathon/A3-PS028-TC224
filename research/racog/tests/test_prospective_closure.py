@@ -33,8 +33,10 @@ from research.racog.live_acquisition import (
 from research.racog.compute_racog import evaluate_trial_racog
 from research.racog.dns_extractor import extract_dns_readiness
 from research.racog.pilot_analysis import run_pilot_analysis
+from research.racog.empirical_regression import run_explicit_empirical_regression
 from research.racog.prospective_analysis import (
     REPO_ROOT,
+    _classify_wire_qtype_state,
     _load_responder_events,
     _match_responder_event,
     normalize_e5_service_condition,
@@ -1191,7 +1193,7 @@ class TestProspectiveClosure(unittest.TestCase):
             self.assertFalse(m_to["overall_smoke_accepted"])
             self.assertFalse(m_to["entries"][-1]["responder_evidence_completeness_ok"])
 
-    def test_f1_e5_dns_rule_normalization_strict_responder_matching_and_genuine_sample(self) -> None:
+    def test_f1_e5_dns_rule_normalization_and_strict_responder_matching(self) -> None:
         # 1. Normalized E5 condition derivation without https_delay_ms + strict conflict/inventory rejection
         for rule, exp_d in (("https_0ms_nodata", 0), ("https_25ms_nodata", 25), ("https_50ms_nodata", 50), ("https_100ms_nodata", 100)):
             n_ok = normalize_e5_service_condition(
@@ -1311,29 +1313,8 @@ class TestProspectiveClosure(unittest.TestCase):
             mat = {c["criterion_id"]: c for c in res["mandatory_acceptance_matrix"]}
             self.assertTrue(mat["E5_SERVICE_RECORD_AND_SVCB_CONTROL"]["passed"], mat["E5_SERVICE_RECORD_AND_SVCB_CONTROL"])
 
-        # 4. Read-only regression against genuine captured JARVIS E5/E7 evidence (when mounted)
-        conf_dir = Path(os.environ.get("PS028_CONF_DIR", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB/confirmatory_E1_E8")))
-        if conf_dir.is_dir() and os.access(conf_dir, os.R_OK) and shutil.which("tshark"):
-            centries = json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))["entries"]
-            for rule in ("https_0ms_nodata", "https_50ms_nodata", "https_100ms_nodata", "https_drop_controlled", "svcb_0ms_nodata"):
-                ent = next(e for e in centries if e["experiment_id"] == "E5" and e.get("dns_rule") == rule)
-                norm = normalize_e5_service_condition(ent)
-                dsum = extract_dns_readiness(conf_dir / ent["pcap_path"], ent["trial_id"], ent["pcap_sha256"], ent["hostname"])
-                evs = _load_responder_events(conf_dir / ent["responder_log_path"])
-                if rule == "https_drop_controlled":
-                    self.assertTrue(_match_responder_event(evs, qtype="HTTPS", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="CONTROLLED_DROP"))
-                elif rule == "svcb_0ms_nodata":
-                    self.assertTrue(_match_responder_event(evs, qtype="SVCB", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="RESPONDED"))
-                else:
-                    self.assertIsNotNone(norm["https_delay_ms"])
-                    self.assertTrue(_match_responder_event(evs, qtype="HTTPS", hostname=ent["hostname"], trial_id=ent["trial_id"], wire_transactions=dsum.transactions, expected_disposition="RESPONDED"))
-            e7_ent = next(e for e in centries if e["experiment_id"] == "E7")
-            d7 = extract_dns_readiness(conf_dir / e7_ent["pcap_path"], e7_ent["trial_id"], e7_ent["pcap_sha256"], e7_ent["hostname"])
-            evs7 = _load_responder_events(conf_dir / e7_ent["responder_log_path"])
-            self.assertTrue(_match_responder_event(evs7, qtype="HTTPS", hostname=e7_ent["hostname"], trial_id=e7_ent["trial_id"], wire_transactions=d7.transactions, expected_disposition="RESPONDED"))
-
-    def test_f2_e6_boundary_fix_and_genuine_90_trial_regression(self) -> None:
-        # 1. Synthetic Case B where A4 > F6 > ER passes E6 under corrected FR simulator
+    def test_f2_e6_boundary_fix(self) -> None:
+        # Synthetic Case B where A4 > F6 > ER passes E6 under corrected FR simulator
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             fix = _build_synthetic_prospective_pools(root / "f2_syn")
@@ -1341,7 +1322,6 @@ class TestProspectiveClosure(unittest.TestCase):
             for ent in json.loads((fix["conf_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]:
                 if ent["experiment_id"] == "E6":
                     sp = fix["spec_map"][(fix["conf_dir"] / ent["pcap_path"]).resolve()]
-                    # A6=10.001, BH=10.001, A4=10.002 -> F6=10.001+0.001=10.002? Set A4=10.003 > F6=10.002!
                     sp["a6_s"] = 10.001
                     sp["b6_s"] = 10.001
                     sp["ah_s"] = 10.001
@@ -1359,53 +1339,6 @@ class TestProspectiveClosure(unittest.TestCase):
             )
             mat = {c["criterion_id"]: c for c in res["mandatory_acceptance_matrix"]}
             self.assertTrue(mat["E6_EXPLICIT_REJECTION_FT_FR"]["passed"], mat["E6_EXPLICIT_REJECTION_FT_FR"])
-
-        # 2. Genuine 90-trial / 270-sensitivity-row E6 regression on JARVIS (read-only)
-        conf_root = Path(os.environ.get("PS028_CONF_ROOT", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB")))
-        conf_dir = conf_root / "confirmatory_E1_E8"
-        cal_csv = conf_root / "prospective_results/racog_calibration_summary.csv"
-        if conf_dir.is_dir() and cal_csv.is_file() and os.access(conf_dir, os.R_OK) and shutil.which("tshark"):
-            import csv as _csv
-            with cal_csv.open(encoding="utf-8") as _fp:
-                cal_rows = list(_csv.DictReader(_fp))
-            s2_v4 = next(r for r in cal_rows if r["condition_id"] == "S2" and r["family"] == "IPv4")
-            s2_v6 = next(r for r in cal_rows if r["condition_id"] == "S2" and r["family"] == "IPv6")
-            href_s2 = HandshakeReference(
-                profile=EstimationProfile.CALIBRATED,
-                h_ipv4_ms=float(s2_v4["median_ms"]),
-                h_ipv6_ms=None,
-                viable_ipv4=True,
-                viable_ipv6=False,
-                fail_duration_ipv6_ms=float(s2_v6["failure_duration_median_ms"]),
-            )
-            centries = [e for e in json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))["entries"] if e["experiment_id"] == "E6"]
-            self.assertEqual(len(centries), 90)
-            by_var: Dict[str, List[Dict[str, Any]]] = {"RVC-BASE": [], "RVC-FR-D10": [], "RVC-FR-D100": []}
-            sens_count = 0
-            for ent in centries:
-                pcap_abs = conf_dir / ent["pcap_path"]
-                dsum = extract_dns_readiness(pcap_abs, ent["trial_id"], ent["pcap_sha256"], ent["hostname"])
-                tsum = extract_tcp_evidence(pcap_abs, ent["hostname"])
-                for pol in (POLICY_FT_SERVICE_AWARE, POLICY_FR_D10_SERVICE_AWARE, POLICY_FR_D100_SERVICE_AWARE):
-                    mres = evaluate_trial_racog(dsum, tsum, pol, href_s2, capture_incomplete=False, expects_explicit_failure_ipv6=True)
-                    sens_count += 1
-                    self.assertEqual(mres.racog_p_eligibility, EligibilityStatus.ELIGIBLE)
-                    self.assertTrue(mres.decomposition_arithmetic_eligible)
-                    self.assertAlmostEqual(mres.gp_ms, mres.delta_i_ms + mres.delta_f_ms + mres.delta_s_ms + mres.delta_t_ms, places=6)
-                    self.assertAlmostEqual(mres.go_ms, mres.k_pi_ms + mres.gp_ms, places=6)
-                    if (
-                        (ent["variant_id"] == "RVC-BASE" and pol is POLICY_FT_SERVICE_AWARE)
-                        or (ent["variant_id"] == "RVC-FR-D10" and pol is POLICY_FR_D10_SERVICE_AWARE)
-                        or (ent["variant_id"] == "RVC-FR-D100" and pol is POLICY_FR_D100_SERVICE_AWARE)
-                    ):
-                        by_var[ent["variant_id"]].append(mres.to_dict() | {"racog_p_eligibility": mres.racog_p_eligibility.value, "racog_o_eligibility": mres.racog_o_eligibility.value})
-
-            self.assertEqual(sens_count, 270)
-            for var, target_mean in (("RVC-BASE", 3.0544), ("RVC-FR-D10", 1.5066), ("RVC-FR-D100", 2.6647)):
-                st = summarize_stratum_racog(by_var[var], n_iters=500, seed=20261205)
-                self.assertAlmostEqual(st["mean_gp_ms"], target_mean, places=3)
-                self.assertGreaterEqual(st["ci_mean_gp_low_ms"], -5.49)
-                self.assertLessEqual(st["ci_mean_gp_high_ms"], 5.49)
 
     def test_f3_experiment_specific_s6_acceptance_and_failure_gates(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1494,39 +1427,150 @@ class TestProspectiveClosure(unittest.TestCase):
             self.assertFalse(res_cln["expected_client_outcome"])
             self.assertFalse(res_cln["trial_acceptance_passed"])
 
-        # Diagnostic read-only check on actual preserved 5 Pilot S6 + 30 Confirmatory E1:S6 observations (never modifying manifests!)
-        pilot_dir = Path(os.environ.get("PS028_PILOT_DIR", str(Path.home() / "ps028-racog-pilot-20261205T212755Z-BXOVOG/pilot")))
-        conf_dir = Path(os.environ.get("PS028_CONF_DIR", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB/confirmatory_E1_E8")))
-        if pilot_dir.is_dir() and conf_dir.is_dir() and os.access(pilot_dir, os.R_OK) and os.access(conf_dir, os.R_OK):
-            with tempfile.TemporaryDirectory() as td2:
-                diag_runner = LiveAcquisitionRunner(mode="pilot", output_dir=Path(td2) / "d", uid=1000, gid=1000, username="tester", groupname="testergrp", dry_run=True)
-                pm = json.loads((pilot_dir / "manifest.json").read_text(encoding="utf-8"))
-                ps_sched = {x["trial_id"]: x for x in json.loads((pilot_dir / "schedule.json").read_text(encoding="utf-8"))["schedule"]}
-                p_s6 = [e for e in pm["entries"] if e.get("pilot_kind") == "rvc" and e.get("scenario_id") == "S6"]
-                self.assertEqual(len(p_s6), 5)
-                for e in p_s6:
-                    self.assertFalse(e["trial_acceptance_passed"])  # Original manifest flag untouched!
-                    item = {**e, "client_kind": "rvc", "post_completion_dns_wait_ms": ps_sched[e["trial_id"]].get("post_completion_dns_wait_ms", 0.0)}
-                    out = diag_runner._evaluate_trial_acceptance(
-                        item, execution_completed=True, capture_status=e["capture_status"], kernel_drops=e["packets_dropped_by_kernel"],
-                        pcap_sha256=e["pcap_sha256"], cap_meta=e["capture_metadata"], client_rc=e["client_exit_code"], curl_http_code=None,
-                        rvc_abs=pilot_dir / e["rvc_json_path"], rvc_sha256=e["rvc_sha256"], needs_responder=False, responder_startup_ok=True, rlog_abs=None, rlog_sha256=None,
-                    )
-                    self.assertTrue(out["trial_acceptance_passed"])
+    def test_f4_1_responder_matching_semantics_and_4way_wire_distinction(self) -> None:
+        def _mk_tx(
+            *,
+            trial_id: str = "T1",
+            dns_id: int = 4242,
+            transport: str = "UDP",
+            rcode: str = "NOERROR",
+            match_status: str = "MATCHED",
+            response_time_s: Optional[float] = 10.05,
+            response_frame: Optional[int] = 5,
+            answer_count: int = 0,
+            answers: tuple[str, ...] = (),
+            svcb_records: tuple[Dict[str, Any], ...] = (),
+            cnames: tuple[str, ...] = (),
+            truncated: bool = False,
+            duplicate_response: bool = False,
+            reused_tid_ambiguity: bool = False,
+        ) -> DnsTransaction:
+            return DnsTransaction(
+                trial_id=trial_id, pcap_sha256="a" * 64, qname="t1.he.test", qtype="HTTPS",
+                dns_id=dns_id, transport=transport,
+                client_endpoint=("10.0.1.2", 51000), resolver_endpoint=("10.0.1.1", 53),
+                query_frame=1, query_time_s=10.0,
+                response_frame=response_frame, response_time_s=response_time_s,
+                rcode=rcode, answer_count=answer_count, answers=answers, cnames=cnames,
+                svcb_records=svcb_records, truncated=truncated,
+                duplicate_response=duplicate_response, reused_tid_ambiguity=reused_tid_ambiguity,
+                match_status=match_status,
+            )
 
-                cm = json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))
-                cs_sched = {x["trial_id"]: x for x in json.loads((conf_dir / "schedule.json").read_text(encoding="utf-8"))["schedule"]}
-                e1_s6 = [e for e in cm["entries"] if e.get("experiment_id") == "E1" and e.get("scenario_id") == "S6"]
-                self.assertEqual(len(e1_s6), 30)
-                for e in e1_s6:
-                    self.assertFalse(e["trial_acceptance_passed"])  # Original manifest flag untouched!
-                    item = {**e, "client_kind": "rvc", "post_completion_dns_wait_ms": cs_sched[e["trial_id"]].get("post_completion_dns_wait_ms", 0.0)}
-                    out = diag_runner._evaluate_trial_acceptance(
-                        item, execution_completed=True, capture_status=e["capture_status"], kernel_drops=e["packets_dropped_by_kernel"],
-                        pcap_sha256=e["pcap_sha256"], cap_meta=e["capture_metadata"], client_rc=e["client_exit_code"], curl_http_code=None,
-                        rvc_abs=conf_dir / e["rvc_json_path"], rvc_sha256=e["rvc_sha256"], needs_responder=False, responder_startup_ok=True, rlog_abs=None, rlog_sha256=None,
-                    )
-                    self.assertTrue(out["trial_acceptance_passed"])
+        nodata_ev = {"proto": "UDP", "tx_id": 4242, "qname": "t1.he.test.", "qtype": "HTTPS", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}
+
+        # 1. Nonempty wire answer combined with NODATA responder event -> REJECTED
+        tx_nonempty_cnt = _mk_tx(answer_count=1)
+        tx_nonempty_ans = _mk_tx(answer_count=0, answers=("10.0.2.10",))
+        tx_nonempty_svcb = _mk_tx(answer_count=0, svcb_records=({"priority": 1, "target": "."},))
+        for bad_tx in (tx_nonempty_cnt, tx_nonempty_ans, tx_nonempty_svcb):
+            self.assertFalse(_match_responder_event([nodata_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[bad_tx], expected_disposition="RESPONDED"))
+
+        # 2. Truncated wire response alone -> REJECTED; with verified complete TCP fallback -> ACCEPTED
+        tx_trunc = _mk_tx(dns_id=4242, transport="UDP", truncated=True)
+        self.assertFalse(_match_responder_event([nodata_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_trunc], expected_disposition="RESPONDED"))
+        tx_tcp_ok = _mk_tx(dns_id=4243, transport="TCP", truncated=False)
+        tcp_ev = {"proto": "TCP", "tx_id": 4243, "qname": "t1.he.test.", "qtype": "HTTPS", "rcode": "NOERROR", "action": "nodata", "disposition": "RESPONDED"}
+        self.assertFalse(_match_responder_event([nodata_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_trunc, tx_tcp_ok], expected_disposition="RESPONDED"))
+        self.assertTrue(_match_responder_event([nodata_ev, tcp_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_trunc, tx_tcp_ok], expected_disposition="RESPONDED"))
+
+        # 3. Wire transaction associated with different trial ID -> REJECTED
+        tx_other_tid = _mk_tx(trial_id="OTHER-TRIAL")
+        self.assertFalse(_match_responder_event([nodata_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_other_tid], expected_disposition="RESPONDED"))
+
+        # 4. Responder event without optional trial_id accepted when wire matches; invalid/wrong optional trial_id rejected
+        self.assertTrue(_match_responder_event([nodata_ev], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[_mk_tx()], expected_disposition="RESPONDED"))
+        self.assertFalse(_match_responder_event([{**nodata_ev, "trial_id": None}], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[_mk_tx()], expected_disposition="RESPONDED"))
+        self.assertFalse(_match_responder_event([{**nodata_ev, "action": "positive"}], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[_mk_tx()], expected_disposition="RESPONDED"))
+
+        # 5. Ambiguous tx_id reuse during CONTROLLED_DROP -> REJECTED
+        tx_drop = _mk_tx(dns_id=5252, rcode="UNANSWERED", match_status="UNANSWERED_QUERY", response_time_s=None, response_frame=None)
+        drop_ev_genuine = {"proto": "UDP", "tx_id": 5252, "qname": "t1.he.test.", "qtype": "HTTPS", "disposition": "CONTROLLED_DROP"}
+        self.assertTrue(_match_responder_event([drop_ev_genuine], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_drop], expected_disposition="CONTROLLED_DROP"))
+
+        tx_drop_reused = _mk_tx(dns_id=5252, rcode="UNANSWERED", match_status="UNANSWERED_QUERY", response_time_s=None, response_frame=None, reused_tid_ambiguity=True)
+        self.assertFalse(_match_responder_event([drop_ev_genuine], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_drop_reused], expected_disposition="CONTROLLED_DROP"))
+
+        # 6. CONTROLLED_DROP accompanied by a separate NXDOMAIN response -> REJECTED + 4-way distinction verified
+        tx_nxd = _mk_tx(dns_id=5253, rcode="NXDOMAIN", match_status="MATCHED", response_time_s=10.02, response_frame=6)
+        self.assertFalse(_match_responder_event([drop_ev_genuine], qtype="HTTPS", hostname="t1.he.test", trial_id="T1", wire_transactions=[tx_drop, tx_nxd], expected_disposition="CONTROLLED_DROP"))
+        ws_nxd = _classify_wire_qtype_state([tx_drop, tx_nxd], trial_id="T1", hostname="t1.he.test", qtype="HTTPS")
+        self.assertTrue(ws_nxd["has_query"])
+        self.assertTrue(ws_nxd["has_any_response"])
+        self.assertFalse(ws_nxd["has_qualifying_nodata_response"])
+        self.assertFalse(ws_nxd["genuinely_unanswered"])
+
+        # 7. Pipeline E5 rejects DROP cell accompanied by NXDOMAIN wire response on HTTPS
+        with tempfile.TemporaryDirectory() as td_nxd:
+            root_n = Path(td_nxd)
+            fix_n = _build_synthetic_prospective_pools(root_n / "f41_nxd")
+            cp_n = self._freeze_pilot(root_n / "pf_n", fix_n)
+            base_d_fn, t_fn = _make_synthetic_extractors(fix_n["spec_map"])
+            drop_target = next(e for e in json.loads((fix_n["conf_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"] if e["experiment_id"] == "E5" and e.get("dns_rule") == "https_drop_controlled" and e["variant_id"] == "RVC-BASE")["trial_id"]
+
+            def d_fn_nxd(pcap_path: Path, trial_id: str, pcap_sha256: str, target_hostname: str, **kw: Any) -> Any:
+                ds = base_d_fn(pcap_path, trial_id, pcap_sha256, target_hostname, **kw)
+                if trial_id == drop_target:
+                    ds.transactions.append(DnsTransaction(
+                        trial_id=trial_id, pcap_sha256=pcap_sha256, qname=target_hostname, qtype="HTTPS",
+                        dns_id=9191, transport="UDP", client_endpoint=("10.0.1.2", 52000), resolver_endpoint=("10.0.1.1", 53),
+                        query_frame=2, query_time_s=10.002, response_frame=3, response_time_s=10.004,
+                        rcode="NXDOMAIN", answer_count=0, answers=(), cnames=(), svcb_records=(),
+                        truncated=False, duplicate_response=False, reused_tid_ambiguity=False, match_status="MATCHED",
+                    ))
+                return ds
+
+            res_nxd = run_prospective_validation_pipeline(
+                pilot_dir=fix_n["pilot_dir"], calibration_dir=fix_n["cal_dir"], confirmatory_dir=fix_n["conf_dir"],
+                output_dir=root_n / "out_nxd", frozen_contract_path=cp_n,
+                synthetic_fixture_mode=True, min_cell_trials_override=2, dns_extractor_fn=d_fn_nxd, tcp_extractor_fn=t_fn,
+            )
+            mat_nxd = {c["criterion_id"]: c for c in res_nxd["mandatory_acceptance_matrix"]}
+            self.assertFalse(mat_nxd["E5_SERVICE_RECORD_AND_SVCB_CONTROL"]["passed"])
+
+    def test_f4_3_explicit_empirical_regression_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p_fake = root / "missing_pilot"
+            c_fake = root / "missing_cal"
+            e_fake = root / "missing_conf"
+            fc_fake = root / "missing_contract.json"
+            pr_fake = root / "missing_prosp"
+
+            # 1. Override / mock extractors forbidden fail-closed
+            with self.assertRaises(ValueError):
+                run_explicit_empirical_regression(
+                    pilot_dir=p_fake, calibration_dir=c_fake, confirmatory_dir=e_fake,
+                    frozen_contract_path=fc_fake, prospective_results_dir=pr_fake,
+                    output_dir=root / "out_mock", dns_extractor_fn=lambda *a, **k: None,
+                )
+
+            # 2. Missing prerequisites / missing TShark -> explicit BLOCKED (never silent skip)
+            res_missing = run_explicit_empirical_regression(
+                pilot_dir=p_fake, calibration_dir=c_fake, confirmatory_dir=e_fake,
+                frozen_contract_path=fc_fake, prospective_results_dir=pr_fake,
+                output_dir=root / "out_missing",
+            )
+            self.assertEqual(res_missing["status"], "EMPIRICAL_REGRESSION_BLOCKED")
+            self.assertTrue(any("Missing required pilot_dir" in r for r in res_missing["blocked_reasons"]))
+
+            with patch("research.racog.empirical_regression.shutil.which", return_value=None):
+                res_notshark = run_explicit_empirical_regression(
+                    pilot_dir=p_fake, calibration_dir=c_fake, confirmatory_dir=e_fake,
+                    frozen_contract_path=fc_fake, prospective_results_dir=pr_fake,
+                    output_dir=root / "out_notshark",
+                )
+                self.assertEqual(res_notshark["status"], "EMPIRICAL_REGRESSION_BLOCKED")
+                self.assertTrue(any("tshark" in r.lower() for r in res_notshark["blocked_reasons"]))
+
+            # 3. Output directory collision with protected directory -> ValueError fail-closed
+            pr_fake.mkdir(parents=True, exist_ok=True)
+            with self.assertRaises(ValueError):
+                run_explicit_empirical_regression(
+                    pilot_dir=p_fake, calibration_dir=c_fake, confirmatory_dir=e_fake,
+                    frozen_contract_path=fc_fake, prospective_results_dir=pr_fake,
+                    output_dir=pr_fake,
+                )
 
 
 if __name__ == "__main__":

@@ -207,6 +207,116 @@ def normalize_e5_service_condition(
     return {"category": "ORDINARY", "dns_rule": dns_rule, "https_delay_ms": expected_delay, "is_svcb_control": False}
 
 
+def _tx_has_any_response(tx: DnsTransaction) -> bool:
+    """Returns True if a wire DNS transaction observed any response packet regardless of RCODE."""
+    rc = str(tx.rcode or "").strip().upper()
+    ms = str(tx.match_status or "").strip().upper()
+    return (
+        tx.response_time_s is not None
+        or tx.response_frame is not None
+        or ms in ("MATCHED", "ORPHAN_RESPONSE", "DUPLICATE_RESPONSE", "AMBIGUOUS")
+        or rc not in ("", "UNANSWERED", "TIMEOUT", "DROPPED")
+    )
+
+
+def _tx_has_nonempty_answers(tx: DnsTransaction) -> bool:
+    """Returns True when a DNS wire transaction carries non-empty answer/CNAME/SVCB records."""
+    return (
+        int(tx.answer_count or 0) > 0
+        or len(tx.answers) > 0
+        or len(tx.svcb_records) > 0
+        or len(tx.cnames) > 0
+    )
+
+
+def _classify_wire_qtype_state(
+    wire_transactions: Sequence[DnsTransaction],
+    *,
+    trial_id: str,
+    hostname: str,
+    qtype: str,
+    require_nodata: bool = True,
+) -> Dict[str, Any]:
+    """
+    Distinguishes clearly for a single (trial_id, hostname, qtype):
+      1. has_query: measured wire query present
+      2. has_any_response: any corresponding wire response regardless of RCODE
+      3. has_qualifying_nodata_response: unambiguous non-truncated NOERROR/NODATA match
+         (TCP non-truncated fallback qualifies only on its complete TCP transaction)
+      4. genuinely_unanswered: query present with zero response/ambiguity/truncation anywhere
+    """
+    tid_clean = str(trial_id or "").strip()
+    hn_clean = str(hostname or "").strip().lower().rstrip(".")
+    qt_clean = str(qtype or "").strip().upper()
+    hn_dot = hn_clean + "."
+    if not tid_clean or not hn_clean or hn_clean.startswith("trial-readiness-"):
+        return {
+            "trial_txs": [],
+            "qualifying_txs": [],
+            "has_query": False,
+            "has_any_response": False,
+            "has_qualifying_nodata_response": False,
+            "genuinely_unanswered": False,
+        }
+
+    trial_txs = [
+        tx
+        for tx in wire_transactions
+        if str(tx.trial_id or "").strip() == tid_clean
+        and (str(tx.qname or "").strip().lower().rstrip(".") + ".") == hn_dot
+        and not str(tx.qname or "").strip().lower().startswith("trial-readiness-")
+        and str(tx.qtype or "").strip().upper() == qt_clean
+    ]
+    has_query = any(tx.query_time_s is not None for tx in trial_txs)
+    has_any_response = any(_tx_has_any_response(tx) for tx in trial_txs)
+
+    by_id_transport: Dict[Tuple[int, str], int] = {}
+    for tx in trial_txs:
+        if tx.dns_id is not None and str(tx.transport or "").strip():
+            key = (int(tx.dns_id), str(tx.transport).strip().upper())
+            by_id_transport[key] = by_id_transport.get(key, 0) + 1
+
+    qualifying_txs: List[DnsTransaction] = []
+    for tx in trial_txs:
+        tx_proto = str(tx.transport or "").strip().upper()
+        if tx.dns_id is None or tx_proto not in ("UDP", "TCP"):
+            continue
+        if by_id_transport.get((int(tx.dns_id), tx_proto), 0) != 1:
+            continue
+        if (
+            str(tx.match_status or "").strip().upper() == "MATCHED"
+            and tx.query_time_s is not None
+            and tx.response_time_s is not None
+            and not tx.duplicate_response
+            and not tx.reused_tid_ambiguity
+            and not tx.truncated
+            and str(tx.rcode or "").strip().upper() == "NOERROR"
+            and (not require_nodata or not _tx_has_nonempty_answers(tx))
+        ):
+            qualifying_txs.append(tx)
+
+    genuinely_unanswered = bool(trial_txs) and all(
+        tx.query_time_s is not None
+        and tx.dns_id is not None
+        and str(tx.transport or "").strip().upper() in ("UDP", "TCP")
+        and str(tx.match_status or "").strip().upper() == "UNANSWERED_QUERY"
+        and not _tx_has_any_response(tx)
+        and not tx.duplicate_response
+        and not tx.reused_tid_ambiguity
+        and not tx.truncated
+        and by_id_transport.get((int(tx.dns_id), str(tx.transport).strip().upper()), 0) == 1
+        for tx in trial_txs
+    )
+    return {
+        "trial_txs": trial_txs,
+        "qualifying_txs": qualifying_txs,
+        "has_query": has_query,
+        "has_any_response": has_any_response,
+        "has_qualifying_nodata_response": len(qualifying_txs) > 0,
+        "genuinely_unanswered": genuinely_unanswered,
+    }
+
+
 def _match_responder_event(
     events: Sequence[Dict[str, Any]],
     *,
@@ -215,73 +325,98 @@ def _match_responder_event(
     trial_id: str,
     wire_transactions: Sequence[DnsTransaction],
     expected_disposition: str = "RESPONDED",
+    require_nodata: bool = True,
 ) -> bool:
     """
     Strictly correlates a measured trial's DNS wire transaction with an authoritative
-    experimental responder JSONL event across hostname, qtype, tx_id, transport,
-    disposition, optional trial_id, and response/drop semantics (never readiness queries).
+    experimental responder JSONL event across trial_id, hostname, qtype, tx_id, transport,
+    unambiguous match, NOERROR/NODATA (or unambiguous unanswered CONTROLLED_DROP), and
+    absence of truncation (unless a separate complete TCP fallback succeeds on wire + log).
     """
+    tid_clean = str(trial_id or "").strip()
     hn_clean = str(hostname or "").strip().lower().rstrip(".")
-    if not hn_clean:
+    qt_clean = str(qtype or "").strip().upper()
+    disp_clean = str(expected_disposition or "").strip().upper()
+    if not tid_clean or not hn_clean or hn_clean.startswith("trial-readiness-"):
+        return False
+    if disp_clean not in ("RESPONDED", "CONTROLLED_DROP"):
         return False
     hn_dot = hn_clean + "."
-    if hn_dot.startswith("trial-readiness-"):
+
+    wstate = _classify_wire_qtype_state(
+        wire_transactions,
+        trial_id=tid_clean,
+        hostname=hn_clean,
+        qtype=qt_clean,
+        require_nodata=require_nodata,
+    )
+
+    def _ev_common_valid(ev: Dict[str, Any]) -> Optional[Tuple[int, str, str]]:
+        if str(ev.get("qtype") or "").strip().upper() != qt_clean:
+            return None
+        ev_q = str(ev.get("qname") or "").strip().lower().rstrip(".") + "."
+        if ev_q != hn_dot or ev_q.startswith("trial-readiness-"):
+            return None
+        if "trial_id" in ev:
+            ev_tid = ev.get("trial_id")
+            if not isinstance(ev_tid, str) or ev_tid.strip() != tid_clean:
+                return None
+        ev_txid = ev.get("tx_id")
+        if isinstance(ev_txid, bool) or not isinstance(ev_txid, int):
+            return None
+        ev_proto = str(ev.get("proto") or "").strip().upper()
+        if ev_proto not in ("UDP", "TCP"):
+            return None
+        ev_disp = str(ev.get("disposition") or "").strip().upper()
+        return int(ev_txid), ev_proto, ev_disp
+
+    if disp_clean == "CONTROLLED_DROP":
+        if not wstate["genuinely_unanswered"]:
+            return False
+        # Contradictory responder events (e.g., RESPONDED alongside CONTROLLED_DROP) reject DROP
+        for ev in events:
+            if str(ev.get("qtype") or "").strip().upper() != qt_clean:
+                continue
+            ev_q = str(ev.get("qname") or "").strip().lower().rstrip(".") + "."
+            if ev_q != hn_dot or ev_q.startswith("trial-readiness-"):
+                continue
+            if "trial_id" in ev and (not isinstance(ev.get("trial_id"), str) or ev["trial_id"].strip() != tid_clean):
+                continue
+            if str(ev.get("disposition") or "").strip().upper() != "CONTROLLED_DROP":
+                return False
+
+        wire_unanswered = {(int(tx.dns_id), str(tx.transport).strip().upper()): tx for tx in wstate["trial_txs"] if tx.dns_id is not None}
+        for ev in events:
+            parsed = _ev_common_valid(ev)
+            if parsed is None:
+                continue
+            ev_txid, ev_proto, ev_disp = parsed
+            if ev_disp != "CONTROLLED_DROP":
+                continue
+            if "action" in ev and ev["action"] is not None and str(ev["action"]).strip().lower() != "drop":
+                continue
+            if "rcode" in ev and ev["rcode"] is not None and str(ev["rcode"]).strip().upper() not in ("", "DROPPED"):
+                continue
+            if (ev_txid, ev_proto) in wire_unanswered:
+                return True
         return False
 
-    wire_by_id: Dict[int, List[DnsTransaction]] = {}
-    for tx in wire_transactions:
-        tx_q = str(tx.qname or "").strip().lower().rstrip(".") + "."
-        if tx_q != hn_dot or tx_q.startswith("trial-readiness-"):
-            continue
-        if tx.qtype != qtype or tx.dns_id is None:
-            continue
-        if expected_disposition == "CONTROLLED_DROP":
-            if tx.query_time_s is not None and tx.response_time_s is None and tx.match_status == "UNANSWERED_QUERY":
-                wire_by_id.setdefault(int(tx.dns_id), []).append(tx)
-        else:
-            if (
-                tx.match_status == "MATCHED"
-                and tx.response_time_s is not None
-                and not tx.duplicate_response
-                and not tx.reused_tid_ambiguity
-                and str(tx.rcode).upper() == "NOERROR"
-            ):
-                wire_by_id.setdefault(int(tx.dns_id), []).append(tx)
-
-    if not wire_by_id:
+    qualifying_map = {(int(tx.dns_id), str(tx.transport).strip().upper()): tx for tx in wstate["qualifying_txs"] if tx.dns_id is not None}
+    if not qualifying_map:
         return False
 
     for ev in events:
-        if ev.get("qtype") != qtype or ev.get("disposition") != expected_disposition:
+        parsed = _ev_common_valid(ev)
+        if parsed is None:
             continue
-        ev_q = str(ev.get("qname") or "").strip().lower().rstrip(".") + "."
-        if ev_q != hn_dot or ev_q.startswith("trial-readiness-"):
+        ev_txid, ev_proto, ev_disp = parsed
+        if ev_disp != "RESPONDED":
             continue
-        ev_tid = ev.get("trial_id")
-        if ev_tid is not None and ev_tid != trial_id:
+        if str(ev.get("rcode") or "").strip().upper() != "NOERROR":
             continue
-        ev_txid = ev.get("tx_id")
-        if isinstance(ev_txid, bool) or not isinstance(ev_txid, int):
+        if require_nodata and str(ev.get("action") or "").strip().lower() != "nodata":
             continue
-        matched_txs = wire_by_id.get(int(ev_txid))
-        if not matched_txs:
-            continue
-
-        ev_proto = ev.get("proto")
-        ev_act = str(ev.get("action")).strip().lower() if ev.get("action") is not None else None
-        ev_rc = str(ev.get("rcode")).strip().upper() if ev.get("rcode") is not None else None
-        if expected_disposition == "CONTROLLED_DROP":
-            if ev_act is not None and ev_act != "drop":
-                continue
-        else:
-            if ev_act == "drop":
-                continue
-
-        for tx in matched_txs:
-            if ev_proto is not None and tx.transport and str(ev_proto).strip().upper() != str(tx.transport).strip().upper():
-                continue
-            if expected_disposition != "CONTROLLED_DROP" and ev_rc is not None and ev_rc != str(tx.rcode).strip().upper():
-                continue
+        if (ev_txid, ev_proto) in qualifying_map:
             return True
     return False
 
@@ -576,7 +711,7 @@ def run_prospective_validation_pipeline(
                 "c_pi_ci_low_ms": None, "c_pi_ci_high_ms": None,
                 "configured_x": None, "realized_x": None, "recovered_x_hat": None, "target_component": "",
                 "responder_https_matched": False, "responder_svcb_matched": False, "responder_drop_verified": False,
-                "wire_has_https": False, "wire_has_https_query": False, "wire_has_svcb_matched": False,
+                "wire_has_https": False, "wire_has_https_query": False, "wire_has_https_any_response": False, "wire_has_svcb_matched": False,
                 "matched_a_rtt_ms": None, "matched_aaaa_rtt_ms": None, "matched_https_rtt_ms": None,
             }
             val_rows.append(row)
@@ -625,35 +760,17 @@ def run_prospective_validation_pipeline(
             n_draws=min(200, bootstrap_iters), seed=seed,
         )
 
-        # Match responder events strictly against measured trial wire transactions (never readiness queries)
-        hn_dot = hostname.lower().rstrip(".") + "."
-        wire_https_matched_tx = [
-            tx for tx in dsum.transactions
-            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
-            and tx.qtype == "HTTPS"
-            and tx.match_status == "MATCHED"
-            and tx.response_time_s is not None
-            and str(tx.rcode).upper() == "NOERROR"
-            and not tx.duplicate_response
-            and not tx.reused_tid_ambiguity
-        ]
-        wire_https_query_tx = [
-            tx for tx in dsum.transactions
-            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
-            and tx.qtype == "HTTPS"
-            and tx.query_time_s is not None
-        ]
-        wire_svcb_tx = [
-            tx for tx in dsum.transactions
-            if str(tx.qname or "").lower().rstrip(".") + "." == hn_dot
-            and tx.qtype == "SVCB"
-        ]
-        wire_has_https = len(wire_https_matched_tx) > 0
-        wire_has_https_query = len(wire_https_query_tx) > 0
-        wire_has_svcb_matched = any(
-            tx.match_status == "MATCHED" and tx.response_time_s is not None and str(tx.rcode).upper() == "NOERROR" and tx.answer_count == 0
-            for tx in wire_svcb_tx
+        # Distinguish measured query, any wire response regardless of RCODE, qualifying NODATA response, and DROP
+        wire_https_state = _classify_wire_qtype_state(
+            dsum.transactions, trial_id=tid, hostname=hostname, qtype="HTTPS", require_nodata=True,
         )
+        wire_svcb_state = _classify_wire_qtype_state(
+            dsum.transactions, trial_id=tid, hostname=hostname, qtype="SVCB", require_nodata=True,
+        )
+        wire_has_https = wire_https_state["has_qualifying_nodata_response"]
+        wire_has_https_query = wire_https_state["has_query"]
+        wire_has_https_any_response = wire_https_state["has_any_response"]
+        wire_has_svcb_matched = wire_svcb_state["has_qualifying_nodata_response"]
 
         resp_https_matched = _match_responder_event(
             resp_events, qtype="HTTPS", hostname=hostname, trial_id=tid,
@@ -694,6 +811,7 @@ def run_prospective_validation_pipeline(
             "responder_drop_verified": resp_drop_verified,
             "wire_has_https": wire_has_https,
             "wire_has_https_query": wire_has_https_query,
+            "wire_has_https_any_response": wire_has_https_any_response,
             "wire_has_svcb_matched": wire_has_svcb_matched,
             "matched_a_rtt_ms": dsum.matched_a_rtt_ms,
             "matched_aaaa_rtt_ms": dsum.matched_aaaa_rtt_ms,
@@ -916,6 +1034,7 @@ def run_prospective_validation_pipeline(
             if len(dset) != exp_e5_cell_n or any(
                 not x["_row"]["responder_drop_verified"]
                 or not x["_row"]["wire_has_https_query"]
+                or x["_row"].get("wire_has_https_any_response", False)
                 or x["_row"]["wire_has_https"]
                 or x["_row"]["rvc_status"] != exp_rvc
                 for x in dset
