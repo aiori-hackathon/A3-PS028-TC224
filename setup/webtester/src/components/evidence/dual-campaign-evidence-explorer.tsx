@@ -1945,7 +1945,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
       {/* RFC Checks Tab */}
       {activeTab === 'rfc' && (
         <div className="space-y-4" data-testid="rfc-panel">
-          <div className="p-4 rounded-lg border border-border bg-muted/20 text-xs sm:text-sm space-y-1.5">
+          <div className="p-4 rounded-lg border border-border bg-muted/20 text-xs sm:text-sm space-y-2">
             <h4 className="font-semibold text-foreground">
               RFC 8305 &amp; Happy Eyeballs v3 (draft -04) Observable Alignment ({activeEntry.label})
             </h4>
@@ -1954,6 +1954,19 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
               These checks summarize observable laboratory alignment and <strong>do not constitute comprehensive browser conformance certification</strong>.
               Published RFC 8305 recommendations, historical pinned Internet-Draft references, observed experimental behaviour, insufficient evidence, and out-of-scope features remain strictly separated.
             </p>
+            <ul
+              data-testid="rfc-status-legend"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-border text-[11px] text-foreground/80"
+            >
+              <li>
+                <strong>Not tested:</strong> feature outside the experimental design.
+              </li>
+              <li>
+                <strong>Not verified:</strong> available evidence does not establish the specific requirement.
+              </li>
+              <li>Neither status constitutes a failed experiment.</li>
+              <li>Observed alignment is not comprehensive conformance certification.</li>
+            </ul>
           </div>
 
           <div className="space-y-3">
@@ -1975,6 +1988,8 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                       {check.assessment_category}
                     </span>
                     <span
+                      data-testid={`rfc-status-${check.check_id}`}
+                      data-status={check.recommendation_alignment_status}
                       className={`px-2 py-0.5 rounded text-xs font-semibold border ${
                         check.recommendation_alignment_status === 'ALIGNED'
                           ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/80'
@@ -1983,7 +1998,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                           : 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/50'
                       }`}
                     >
-                      {check.recommendation_alignment_status}
+                      {check.display_status} ({check.recommendation_alignment_status})
                     </span>
                   </div>
                 </div>
@@ -1999,7 +2014,10 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                     <span>Observed Median: {check.observed_median_ms.toFixed(3)} ms</span>
                   )}
                   <span>
-                    Usable Sample: {check.usable_sample_size} / {check.total_scenario_trials} trials
+                    Observed Sample: {check.observed_sample_size} / {check.total_scenario_trials} trials
+                  </span>
+                  <span>
+                    Normative Eligibility: {check.normative_eligible_sample_size} / {check.total_scenario_trials} trials
                   </span>
                 </div>
               </div>

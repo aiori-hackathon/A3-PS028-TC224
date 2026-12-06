@@ -100,7 +100,7 @@ async function main() {
       assert.ok(homeText.includes(card), `Missing home card: ${card}`);
     }
 
-    // 2. Evidence Explorer (October & December, Provenance, Clean v1.2 Timeline)
+    // 2. Evidence Explorer (October & December, Provenance, RFC Checks, Clean v1.2 Timeline)
     currentRoute = '/evidence';
     for (const camp of ['october', 'december']) {
       await page.goto(`${baseUrl}/evidence/?campaign=${camp}`, { waitUntil: 'networkidle' });
@@ -111,6 +111,44 @@ async function main() {
       await page.waitForFunction(
         () => document.querySelector('[data-testid="manifest-trust-status"]')?.textContent?.trim() === 'TRUSTED_ANCHOR_MATCH',
       );
+      await page.getByRole('button', { name: 'RFC Checks' }).click();
+      await page.waitForSelector('[data-testid="rfc-panel"]');
+      const legendText = await page.locator('[data-testid="rfc-status-legend"]').innerText();
+      assert.ok(legendText.includes('Not tested:'));
+      assert.ok(legendText.includes('Not verified:'));
+      assert.ok(legendText.includes('Neither status constitutes a failed experiment.'));
+      assert.ok(legendText.includes('Observed alignment is not comprehensive conformance certification.'));
+      assert.equal(await page.locator('[data-testid^="rfc-card-"]').count(), 7);
+
+      const quicCard = await page.locator('[data-testid="rfc-card-HEV3-DRAFT04-SEC6.1-QUIC"]').innerText();
+      assert.ok(quicCard.includes('Not tested in this campaign'));
+      assert.ok(quicCard.includes('OUT_OF_SCOPE'));
+      assert.ok(quicCard.includes('HTTP/1.1 over TCP'));
+      assert.ok(!quicCard.includes('HTTPS/TCP'));
+
+      const histCard = await page.locator('[data-testid="rfc-card-RFC8305-SEC4-HISTORICAL-STATE"]').innerText();
+      assert.ok(histCard.includes('Not verified by available evidence'));
+      assert.ok(histCard.includes('NOT_ASSESSED'));
+
+      const s2Card = await page.locator('[data-testid="rfc-card-RFC8305-SEC5-CAD-10MS-FLOOR"]').innerText();
+      assert.ok(s2Card.includes('Observed; logical CAD not verified'));
+      assert.ok(s2Card.includes('NOT_ASSESSED'));
+      assert.ok(s2Card.includes(camp === 'october' ? '68.800 ms' : '74.805 ms'));
+      assert.ok(s2Card.includes('Observed Sample: 40 / 40 trials'));
+      assert.ok(s2Card.includes('Normative Eligibility: 0 / 40 trials'));
+
+      const s6Card = await page.locator('[data-testid="rfc-card-RFC8305-SEC3-RESOLUTION-DELAY"]').innerText();
+      assert.ok(s6Card.includes('Observed; timer not verified'));
+      assert.ok(s6Card.includes('NOT_ASSESSED'));
+      assert.ok(s6Card.includes(camp === 'october' ? '501.19' : '500.976'));
+      assert.ok(s6Card.includes('40/40 DIRECT_IPV6'));
+      assert.ok(s6Card.includes('Observed Sample: 40 / 40 trials'));
+      assert.ok(s6Card.includes('Normative Eligibility: 0 / 40 trials'));
+
+      const s0Card = await page.locator('[data-testid="rfc-card-RFC8305-SEC2-IPV6-PREFERENCE"]').innerText();
+      assert.ok(s0Card.includes('Observed alignment'));
+      assert.ok(s0Card.includes('ALIGNED'));
+
       await page.getByRole('button', { name: /Trial Explorer/i }).click();
       await page.waitForSelector('table tbody tr button');
       await page.locator('table tbody tr button').first().click();

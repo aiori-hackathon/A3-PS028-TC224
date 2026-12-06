@@ -1035,12 +1035,15 @@ export interface CampaignRfcCheckResult {
     | 'INSUFFICIENT_EVIDENCE'
     | 'NOT_ASSESSED_OUT_OF_SCOPE';
   recommendation_alignment_status: 'ALIGNED' | 'OUTSIDE_RECOMMENDED_RANGE' | 'NOT_ASSESSED' | 'OUT_OF_SCOPE';
+  display_status: string;
   rfc_specification_requirement: string;
   rfc_recommended_range: string;
   observed_median_ms: number | null;
   observable_behavior_summary: string;
   caveat: string;
   usable_sample_size: number;
+  observed_sample_size: number;
+  normative_eligible_sample_size: number;
   total_scenario_trials: number;
 }
 
@@ -1061,7 +1064,6 @@ export function evaluateCampaignRfcChecks(
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const s6GapMedian = computeMedian(s6Gaps);
   const s6Ipv6Wins = s6Trials.filter((t) => t.classification === 'DIRECT_IPV6').length;
-  const s6InRange = s6GapMedian !== null && s6GapMedian >= 0 && s6GapMedian <= 50;
 
   const s2Trials = byScenario('S2');
   const s2Offsets = s2Trials
@@ -1089,18 +1091,21 @@ export function evaluateCampaignRfcChecks(
     {
       check_id: 'HEV3-DRAFT04-SEC6.1-QUIC',
       scenario_id: 'ALL',
-      rfc_section: 'draft-ietf-happy-happyeyeballs-v3-04 Section 6.1',
+      rfc_section: 'draft-ietf-happy-happyeyeballs-v3-04 Sections 5.1, 6, 6.1',
       reference_kind: 'PINNED_INTERNET_DRAFT',
       assessment_category: 'NOT_ASSESSED_OUT_OF_SCOPE',
       recommendation_alignment_status: 'OUT_OF_SCOPE',
+      display_status: 'Not tested in this campaign',
       rfc_specification_requirement:
-        'Historical pinned draft reference: racing QUIC/HTTP3 alongside TLS/TCP when SVCB/HTTPS records advertise h3.',
+        'Historical pinned draft reference (Sections 5.1, 6, 6.1): grouping endpoints via SVCB/HTTPS records and racing QUIC/HTTP3 alongside TCP/TLS.',
       rfc_recommended_range: 'N/A',
       observed_median_ms: null,
       observable_behavior_summary:
-        `${entry.label} (${entry.acquisition_period_utc}) evaluated HTTPS/TCP dual-stack scenarios (S0–S6) only; QUIC/HTTP3 connection racing was not exercised.`,
-      caveat: 'Feature not assessed in this campaign; pinned draft reference only (non-RFC).',
+        `${entry.label} (${entry.acquisition_period_utc}) evaluated HTTP/1.1 over TCP dual-stack scenarios (S0–S6) only; QUIC/HTTP3 racing and SVCB/HTTPS-based transport selection were not exercised.`,
+      caveat: 'Feature outside experimental design; pinned historical draft reference only (non-RFC).',
       usable_sample_size: 0,
+      observed_sample_size: 0,
+      normative_eligible_sample_size: 0,
       total_scenario_trials: totalValid,
     },
     {
@@ -1111,6 +1116,12 @@ export function evaluateCampaignRfcChecks(
       assessment_category: s0Trials.length > 0 ? 'OBSERVED_EXPERIMENTAL_BEHAVIOUR' : 'INSUFFICIENT_EVIDENCE',
       recommendation_alignment_status:
         s0Trials.length === 0 ? 'NOT_ASSESSED' : s0Aligned ? 'ALIGNED' : 'OUTSIDE_RECOMMENDED_RANGE',
+      display_status:
+        s0Trials.length === 0
+          ? 'Not verified by available evidence'
+          : s0Aligned
+            ? 'Observed alignment'
+            : 'Outside recommended range',
       rfc_specification_requirement:
         'Clients SHOULD prefer IPv6 over IPv4 when both address families are healthy and responsive.',
       rfc_recommended_range: 'N/A',
@@ -1119,6 +1130,8 @@ export function evaluateCampaignRfcChecks(
         `${entry.label} S0 baseline dual-stack: ${s0Ipv6Wins}/${s0Trials.length} valid trials completed via DIRECT_IPV6.`,
       caveat: 'Reflects observed experimental alignment in S0, not comprehensive browser conformance certification.',
       usable_sample_size: s0Trials.length,
+      observed_sample_size: s0Trials.length,
+      normative_eligible_sample_size: s0Trials.length,
       total_scenario_trials: s0Trials.length,
     },
     {
@@ -1127,18 +1140,21 @@ export function evaluateCampaignRfcChecks(
       rfc_section: 'RFC 8305 Section 3',
       reference_kind: 'PUBLISHED_RFC',
       assessment_category: s6Gaps.length > 0 ? 'OBSERVED_EXPERIMENTAL_BEHAVIOUR' : 'INSUFFICIENT_EVIDENCE',
-      recommendation_alignment_status:
-        s6GapMedian === null ? 'NOT_ASSESSED' : s6InRange ? 'ALIGNED' : 'OUTSIDE_RECOMMENDED_RANGE',
+      recommendation_alignment_status: 'NOT_ASSESSED',
+      display_status: s6Gaps.length > 0 ? 'Observed; timer not verified' : 'Not verified by available evidence',
       rfc_specification_requirement:
-        'Recommended Resolution Delay of 50 ms before initiating IPv4 connection attempts if A arrives before AAAA.',
-      rfc_recommended_range: '[0.000, 50.000] ms',
+        'Recommended client Resolution Delay of 50 ms before initiating IPv4 connection attempts if A arrives before AAAA.',
+      rfc_recommended_range: '50 ms client wait (not directly measured)',
       observed_median_ms: s6GapMedian,
       observable_behavior_summary:
         s6GapMedian !== null
-          ? `${entry.label} S6 (500 ms delayed AAAA): observed median matched AAAA-minus-A response gap is ${s6GapMedian.toFixed(3)} ms with ${s6Ipv6Wins}/${s6Trials.length} DIRECT_IPV6 completions.`
-          : `${entry.label} S6 DNS response-gap evidence unavailable.`,
-      caveat: 'Observed DNS AAAA-A gap reflects controlled 500 ms delay injection and client wait behavior.',
+          ? `${entry.label} S6 (500 ms delayed AAAA): observed median matched AAAA-minus-A response gap is ${s6GapMedian.toFixed(3)} ms across ${s6Gaps.length}/${s6Trials.length} valid observations with ${s6Ipv6Wins}/${s6Trials.length} DIRECT_IPV6 completions. The DNS answer-arrival gap is not the browser's Resolution Delay.`
+          : `${entry.label} S6 DNS response-gap evidence unavailable; client Resolution Delay timer not verified.`,
+      caveat:
+        'The 50 ms recommendation concerns client waiting behaviour, not the imposed DNS response-arrival gap; this experimental condition is not browser noncompliance.',
       usable_sample_size: s6Gaps.length,
+      observed_sample_size: s6Gaps.length,
+      normative_eligible_sample_size: 0,
       total_scenario_trials: s6Trials.length,
     },
     {
@@ -1148,14 +1164,18 @@ export function evaluateCampaignRfcChecks(
       reference_kind: 'PUBLISHED_RFC',
       assessment_category: 'INSUFFICIENT_EVIDENCE',
       recommendation_alignment_status: 'NOT_ASSESSED',
+      display_status: 'Not verified by available evidence',
       rfc_specification_requirement:
-        'Sorting and caching of address-family preference or historical reachability state across connection attempts.',
+        'Sorting and caching of historical RTT and previously used addresses, subject to interface-specific state restrictions and network-transition limitations.',
       rfc_recommended_range: 'N/A',
       observed_median_ms: null,
       observable_behavior_summary:
-        `Sanitized ${entry.label} packet captures and harness summaries do not expose internal browser Happy Eyeballs state caches.`,
-      caveat: 'Insufficient evidence: browser-internal state/cache mechanisms are unobservable without instrumented browser internals.',
+        `Available ${entry.label} sanitized packet captures and harness summaries do not establish browser historical-state handling (historical RTT sorting, previously used address caching, interface-specific state, or network-transition resets).`,
+      caveat:
+        'Insufficient evidence: available evidence does not establish historical-state behaviour; controlled behavioural experiments or instrumentation could evaluate this.',
       usable_sample_size: 0,
+      observed_sample_size: 0,
+      normative_eligible_sample_size: 0,
       total_scenario_trials: totalValid,
     },
     {
@@ -1165,16 +1185,20 @@ export function evaluateCampaignRfcChecks(
       reference_kind: 'PUBLISHED_RFC',
       assessment_category: 'INSUFFICIENT_EVIDENCE',
       recommendation_alignment_status: 'NOT_ASSESSED',
+      display_status: s2OffsetMedian !== null ? 'Observed; logical CAD not verified' : 'Not verified by available evidence',
       rfc_specification_requirement:
-        'Connection Attempt Delay (recommended 250 ms, minimum floor 10 ms, range 100–2000 ms) between address-family attempts.',
-      rfc_recommended_range: '[100.000, 2000.000] ms',
+        'Connection Attempt Delay: mandatory minimum logical attempt separation 10 ms; recommended minimum 100 ms, default 250 ms, maximum 2,000 ms.',
+      rfc_recommended_range: 'Min floor 10 ms; rec. 100–2,000 ms (default 250 ms)',
       observed_median_ms: s2OffsetMedian,
       observable_behavior_summary:
         s2OffsetMedian !== null
-          ? `${entry.label} S2 (IPv6 TCP RST): raw family-level first-SYN offset median is ${s2OffsetMedian.toFixed(3)} ms across ${s2Offsets.length}/${s2Trials.length} trials; causal linkage to RST and logical attempt pairing are not established.`
+          ? `${entry.label} S2 (IPv6 TCP RST): raw family-level first-SYN offset median is ${s2OffsetMedian.toFixed(3)} ms across ${s2Offsets.length}/${s2Trials.length} observations. Raw family-level SYN offsets and aggregate medians do not establish per-attempt compliance or logical socket pairing.`
           : `${entry.label} S2 offset measurements unavailable.`,
-      caveat: 'Normative status NOT_ASSESSED: raw family SYN offsets in S2 must not be interpreted as verified logical CAD.',
+      caveat:
+        'Normative status NOT_ASSESSED: observed raw family SYN offsets in S2 do not establish verified logical CAD or per-attempt 10 ms floor compliance.',
       usable_sample_size: s2Offsets.length,
+      observed_sample_size: s2Offsets.length,
+      normative_eligible_sample_size: 0,
       total_scenario_trials: s2Trials.length,
     },
     {
@@ -1185,6 +1209,12 @@ export function evaluateCampaignRfcChecks(
       assessment_category: s4Cads.length > 0 ? 'OBSERVED_EXPERIMENTAL_BEHAVIOUR' : 'INSUFFICIENT_EVIDENCE',
       recommendation_alignment_status:
         s4CadMedian === null ? 'NOT_ASSESSED' : s4InRange ? 'ALIGNED' : 'OUTSIDE_RECOMMENDED_RANGE',
+      display_status:
+        s4CadMedian === null
+          ? 'Not verified by available evidence'
+          : s4InRange
+            ? 'Observed alignment'
+            : 'Outside recommended range',
       rfc_specification_requirement:
         'Connection Attempt Delay within recommended bounds [100, 2000] ms under asymmetric high-latency IPv6 (600 ms RTT).',
       rfc_recommended_range: '[100.000, 2000.000] ms',
@@ -1195,6 +1225,8 @@ export function evaluateCampaignRfcChecks(
           : `${entry.label} S4 CAD measurements unavailable.`,
       caveat: 'Pre-primary-ACK family SYN offset; packet evidence does not expose internal browser socket pairing IDs.',
       usable_sample_size: s4Cads.length,
+      observed_sample_size: s4Cads.length,
+      normative_eligible_sample_size: s4Cads.length,
       total_scenario_trials: s4Trials.length,
     },
     {
@@ -1205,6 +1237,12 @@ export function evaluateCampaignRfcChecks(
       assessment_category: s1Cads.length > 0 ? 'OBSERVED_EXPERIMENTAL_BEHAVIOUR' : 'INSUFFICIENT_EVIDENCE',
       recommendation_alignment_status:
         s1CadMedian === null ? 'NOT_ASSESSED' : s1InRange ? 'ALIGNED' : 'OUTSIDE_RECOMMENDED_RANGE',
+      display_status:
+        s1CadMedian === null
+          ? 'Not verified by available evidence'
+          : s1InRange
+            ? 'Observed alignment'
+            : 'Outside recommended range',
       rfc_specification_requirement:
         'Connection Attempt Delay within recommended bounds [100, 2000] ms when primary IPv6 SYN is silently dropped (S1).',
       rfc_recommended_range: '[100.000, 2000.000] ms',
@@ -1215,6 +1253,8 @@ export function evaluateCampaignRfcChecks(
           : `${entry.label} S1 CAD measurements unavailable.`,
       caveat: 'Pre-primary-ACK family SYN offset; packet evidence does not expose internal browser socket pairing IDs.',
       usable_sample_size: s1Cads.length,
+      observed_sample_size: s1Cads.length,
+      normative_eligible_sample_size: s1Cads.length,
       total_scenario_trials: s1Trials.length,
     },
   ];
