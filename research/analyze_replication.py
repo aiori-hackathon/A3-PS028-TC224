@@ -15,6 +15,7 @@ import csv
 import hashlib
 import ipaddress
 import json
+import math
 import platform
 import re
 import statistics
@@ -31,20 +32,38 @@ if str(REPO_ROOT) not in sys.path:
 from research.stats_utils import (
     benjamini_hochberg,
     bootstrap_diff_ci,
+    bootstrap_quantile_ci,
     cluster_bootstrap_proportion_diff_ci,
+    ecdf_coordinates,
     fisher_exact_two_sided,
     format_p_value,
     hodges_lehmann_shift,
     mann_whitney_u_detailed,
     newcombe_diff_ci,
+    order_statistic_quantile_ci,
     quantile_linear,
     stratified_bootstrap_diff_ci,
     stratified_cluster_bootstrap_proportion_diff_ci,
     summarize_continuous,
+    weighted_stratum_diff_ci,
     wilson_ci,
 )
 from research.visualize_r4 import generate_all_figures
 from research.generate_r5_report import write_r5_research_report
+
+N11_SCHEMA = "ps028-n1.1-dns-v1"
+N12C_SCHEMA = "ps028-tcp-stream-evidence-v1"
+N11_METRICS = (
+    "dns_a_transaction_latency_ms",
+    "dns_aaaa_transaction_latency_ms",
+    "dns_aaaa_minus_a_response_gap_ms",
+    "dns_matched_observation_window_ms",
+    "dns_answer_to_primary_syn_ms",
+    "dns_answer_to_primary_request_ms",
+    "dns_answer_to_primary_response_first_byte_ms",
+    "dns_query_to_primary_response_first_byte_ms",
+)
+N11_STRUCTURAL_INAPPLICABLE_REASONS = {"STRUCTURALLY_INAPPLICABLE"}
 
 SCENARIOS_ORDER = ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
 BROWSERS_ORDER = ["google-chrome", "firefox"]
@@ -687,7 +706,7 @@ def _compute_r2_timing_summary(hist: Dict[str, Any], part: Dict[str, Any]) -> Li
     return rows_out
 
 
-def _compute_r3_binary(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _compute_r3_binary(hist: Dict[str, Any], part: Dict[str, Any], evidence_aware: bool = False) -> List[Dict[str, Any]]:
     rows_out: List[Dict[str, Any]] = []
     for gtype, sc, br in _group_cells():
         h_val = _filter_rows(hist["valid_attempts"], sc, br)
@@ -699,7 +718,13 @@ def _compute_r3_binary(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[
         p2, l2, u2 = wilson_ci(k2, n2)
         diff, dl, du = newcombe_diff_ci(k1, n1, k2, n2)
         p_fisher = fisher_exact_two_sided(k1, n1 - k1, k2, n2 - k2)
-        rows_out.append({
+        is_boundary = (k1 == 0 and k2 == 0) or (k1 == n1 and k2 == n2)
+        if sc in ("S0", "S1", "S2", "S3", "S6"):
+            b_status = "OBSERVED_BOUNDARY_ELIGIBLE" if is_boundary else "ELIGIBLE"
+        else:
+            b_status = "OBSERVED_BOUNDARY_ELIGIBLE" if is_boundary else "ELIGIBLE"
+
+        row: Dict[str, Any] = {
             "outcome": "IPV6_TO_IPV4_FALLBACK",
             "group_type": gtype,
             "scenario_id": sc,
@@ -718,100 +743,201 @@ def _compute_r3_binary(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[
             "newcombe_95_low_pp": round(dl * 100.0, 2),
             "newcombe_95_high_pp": round(du * 100.0, 2),
             "fisher_exact_p": round(p_fisher, 6),
-            "bh_fdr_q_within_cells": "",
-        })
+            "bh_fdr_q_within_cells": None if evidence_aware else "",
+        }
+        if evidence_aware:
+            row.update({
+                "planned_family_id": "R3_BINARY_FALLBACK_14_CELLS",
+                "planned_family_size": 14,
+                "structurally_inapplicable_hypotheses": 0,
+                "eligible_hypotheses": 14,
+                "performed_tests_count": 14,
+                "adjustment_hypotheses_count": 14,
+                "adjustment_method": "benjamini_hochberg" if gtype == "CELL" else "NOT_ADJUSTED_POOLED",
+                "eligibility_status": "ELIGIBLE_CELL" if gtype == "CELL" else "POOLED_DESCRIPTIVE_ONLY",
+                "boundary_status": b_status,
+            })
+        rows_out.append(row)
 
-    # Apply Benjamini-Hochberg FDR across the 14 CELL rows
+    # Apply Benjamini-Hochberg FDR across all 14 CELL rows (never excluding 0/20 or 20/20)
     cell_indices = [i for i, r in enumerate(rows_out) if r["group_type"] == "CELL"]
-    q_vals = benjamini_hochberg([rows_out[i]["fisher_exact_p"] for i in cell_indices])
+    q_vals = benjamini_hochberg([rows_out[i]["fisher_exact_p"] for i in cell_indices], total_hypotheses=14)
     for idx, q in zip(cell_indices, q_vals):
         rows_out[idx]["bh_fdr_q_within_cells"] = round(q, 6)
     return rows_out
 
 
-def _compute_r3_continuous(
+def _compute_continuous_comparison_rows(
+    metric_ids: Sequence[str],
+    get_trial_val,
+    get_inapp_count,
     hist: Dict[str, Any],
     part: Dict[str, Any],
     n_boot: int,
     seed: int,
+    evidence_aware: bool,
+    family_prefix: str,
 ) -> List[Dict[str, Any]]:
+    """Shared continuous comparison engine for legacy R3 and N1.1 DNS metrics."""
     rows_out: List[Dict[str, Any]] = []
-    # Focus R3 inferential comparisons on the 14 scenario x browser cells + 7 scenarios + 2 browsers + overall
-    key_metrics = [
-        "t_connect_ms",
-        "t_setup_total_ms",
-        "syn_to_synack_ms",
-        "cad_ms",
-        "dns_a_latency_ms",
-        "dns_aaaa_latency_ms",
-        "dns_query_to_first_payload_ms",
-        "browser_harness_duration_ms",
-    ]
-    for metric_idx, metric_id in enumerate(key_metrics):
+    for metric_idx, metric_id in enumerate(metric_ids):
         metric_rows: List[Dict[str, Any]] = []
+        cell_struct_inapp = 0
+        cell_eligible = 0
+        cell_performed = 0
+
+        # Precompute planned 14-cell family eligibility counts
+        for s_i in SCENARIOS_ORDER:
+            for b_i in BROWSERS_ORDER:
+                hc = _filter_rows(hist["valid_attempts"], s_i, b_i)
+                pc = _filter_rows(part["valid_attempts"], s_i, b_i)
+                h_in = get_inapp_count("historical", hist, hc, metric_id)
+                p_in = get_inapp_count("partner", part, pc, metric_id)
+                if len(hc) - h_in <= 0 or len(pc) - p_in <= 0:
+                    cell_struct_inapp += 1
+                else:
+                    cell_eligible += 1
+                    hx_c = [float(v) for r in hc for v in [get_trial_val("historical", hist, r["trial_id"], metric_id)] if v is not None]
+                    hy_c = [float(v) for r in pc for v in [get_trial_val("partner", part, r["trial_id"], metric_id)] if v is not None]
+                    if len(hx_c) >= 2 and len(hy_c) >= 2:
+                        cell_performed += 1
+
         for grp_idx, (gtype, sc, br) in enumerate(_group_cells()):
             h_elig = _filter_rows(hist["valid_attempts"], sc, br)
             p_elig = _filter_rows(part["valid_attempts"], sc, br)
             x = [
-                float(hist["trial_metrics"][r["trial_id"]][metric_id])
+                float(v)
                 for r in h_elig
-                if hist["trial_metrics"][r["trial_id"]][metric_id] is not None
+                for v in [get_trial_val("historical", hist, r["trial_id"], metric_id)]
+                if v is not None
             ]
             y = [
-                float(part["trial_metrics"][r["trial_id"]][metric_id])
+                float(v)
                 for r in p_elig
-                if part["trial_metrics"][r["trial_id"]][metric_id] is not None
+                for v in [get_trial_val("partner", part, r["trial_id"], metric_id)]
+                if v is not None
             ]
             if len(x) < 2 or len(y) < 2:
                 continue
-            _, p_mw, log10_p_mw, delta = mann_whitney_u_detailed(x, y)
-            hl_shift = hodges_lehmann_shift(x, y)
+
+            h_inapp = get_inapp_count("historical", hist, h_elig, metric_id)
+            p_inapp = get_inapp_count("partner", part, p_elig, metric_id)
+            h_elig_cnt = len(h_elig) - h_inapp
+            p_elig_cnt = len(p_elig) - p_inapp
+
             if gtype == "CELL":
+                _, p_mw, log10_p_mw, delta = mann_whitney_u_detailed(x, y)
+                hl_shift = hodges_lehmann_shift(x, y)
                 med_diff, med_lo, med_hi = bootstrap_diff_ci(
                     x, y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
                 )
                 mean_diff, mean_lo, mean_hi = bootstrap_diff_ci(
                     x, y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
                 )
+                intended_cnt = 1
+                elig_strata_cnt = 1
+                avail_strata_cnt = 1
+                missing_strata_ids: List[str] = []
+                miss_reasons: List[str] = []
+                cov = "COMPLETE"
+                exp_weights = "1.0"
+                act_weights = "1.0"
+                eq_w_diff, eq_w_lo, eq_w_hi = med_diff, med_lo, med_hi
+                avail_w_diff, avail_w_lo, avail_w_hi = None, None, None
             else:
-                # Preserve scenario x browser strata for pooled bootstrap uncertainty (R-C6)
-                strata_x = []
-                strata_y = []
-                for s_i in (SCENARIOS_ORDER if sc == "ALL" else [sc]):
-                    for b_i in (BROWSERS_ORDER if br == "ALL" else [br]):
-                        hx_s = [
-                            float(hist["trial_metrics"][r["trial_id"]][metric_id])
-                            for r in _filter_rows(hist["valid_attempts"], s_i, b_i)
-                            if hist["trial_metrics"][r["trial_id"]][metric_id] is not None
-                        ]
-                        hy_s = [
-                            float(part["trial_metrics"][r["trial_id"]][metric_id])
-                            for r in _filter_rows(part["valid_attempts"], s_i, b_i)
-                            if part["trial_metrics"][r["trial_id"]][metric_id] is not None
-                        ]
-                        if hx_s:
-                            strata_x.append(hx_s)
-                        if hy_s:
-                            strata_y.append(hy_s)
-                med_diff, med_lo, med_hi = stratified_bootstrap_diff_ci(
-                    strata_x, strata_y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
-                )
-                mean_diff, mean_lo, mean_hi = stratified_bootstrap_diff_ci(
-                    strata_x, strata_y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
-                )
+                intended_pairs = [
+                    (s_i, b_i)
+                    for s_i in (SCENARIOS_ORDER if sc == "ALL" else [sc])
+                    for b_i in (BROWSERS_ORDER if br == "ALL" else [br])
+                ]
+                intended_cnt = len(intended_pairs)
+                elig_strata_x: List[List[float]] = []
+                elig_strata_y: List[List[float]] = []
+                avail_strata_x: List[List[float]] = []
+                avail_strata_y: List[List[float]] = []
+                elig_strata_ids: List[str] = []
+                missing_strata_ids = []
+                miss_reasons = []
 
-            h_inapp = (
-                sum(1 for r in h_elig if hist["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE")
-                if metric_id == "cad_ms" else 0
-            )
-            p_inapp = (
-                sum(1 for r in p_elig if part["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE")
-                if metric_id == "cad_ms" else 0
-            )
-            h_elig_cnt = len(h_elig) - h_inapp
-            p_elig_cnt = len(p_elig) - p_inapp
+                for s_i, b_i in intended_pairs:
+                    hc_s = _filter_rows(hist["valid_attempts"], s_i, b_i)
+                    pc_s = _filter_rows(part["valid_attempts"], s_i, b_i)
+                    h_in_s = get_inapp_count("historical", hist, hc_s, metric_id)
+                    p_in_s = get_inapp_count("partner", part, pc_s, metric_id)
+                    if len(hc_s) - h_in_s <= 0 or len(pc_s) - p_in_s <= 0:
+                        continue
+                    sid = f"{s_i}:{b_i}"
+                    elig_strata_ids.append(sid)
+                    hx_s = [float(v) for r in hc_s for v in [get_trial_val("historical", hist, r["trial_id"], metric_id)] if v is not None]
+                    hy_s = [float(v) for r in pc_s for v in [get_trial_val("partner", part, r["trial_id"], metric_id)] if v is not None]
+                    elig_strata_x.append(hx_s)
+                    elig_strata_y.append(hy_s)
+                    if hx_s and hy_s:
+                        avail_strata_x.append(hx_s)
+                        avail_strata_y.append(hy_s)
+                    else:
+                        missing_strata_ids.append(sid)
+                        if not hx_s and not hy_s:
+                            miss_reasons.append(f"{sid}:MISSING_BOTH_CAMPAIGNS")
+                        elif not hx_s:
+                            miss_reasons.append(f"{sid}:MISSING_HISTORICAL")
+                        else:
+                            miss_reasons.append(f"{sid}:MISSING_PARTNER")
 
-            metric_rows.append({
+                elig_strata_cnt = len(elig_strata_ids)
+                avail_strata_cnt = len(avail_strata_x)
+                if elig_strata_cnt == 0 or avail_strata_cnt == 0:
+                    cov = "UNAVAILABLE"
+                elif avail_strata_cnt == elig_strata_cnt:
+                    cov = "COMPLETE"
+                else:
+                    cov = "PARTIAL"
+
+                exp_weights = f"1/{elig_strata_cnt}" if elig_strata_cnt > 0 else None
+                if cov == "COMPLETE":
+                    act_weights = f"1/{elig_strata_cnt}"
+                    med_diff, med_lo, med_hi = stratified_bootstrap_diff_ci(
+                        elig_strata_x, elig_strata_y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
+                    )
+                    mean_diff, mean_lo, mean_hi = stratified_bootstrap_diff_ci(
+                        elig_strata_x, elig_strata_y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
+                    )
+                    eq_w_diff, eq_w_lo, eq_w_hi, _ = weighted_stratum_diff_ci(
+                        elig_strata_x, elig_strata_y, statistics.median, n_boot=n_boot, seed=seed + 7000 + metric_idx * 100 + grp_idx, allow_partial=False
+                    )
+                    avail_w_diff, avail_w_lo, avail_w_hi = None, None, None
+                elif cov == "PARTIAL":
+                    act_weights = None
+                    if evidence_aware:
+                        # Fixed-stratum aggregate estimands are null when eligible strata are missing
+                        med_diff, med_lo, med_hi = None, None, None
+                        mean_diff, mean_lo, mean_hi = None, None, None
+                        eq_w_diff, eq_w_lo, eq_w_hi = None, None, None
+                    else:
+                        med_diff, med_lo, med_hi = stratified_bootstrap_diff_ci(
+                            avail_strata_x, avail_strata_y, statistics.median, n_boot=n_boot, seed=seed + metric_idx * 100 + grp_idx
+                        )
+                        mean_diff, mean_lo, mean_hi = stratified_bootstrap_diff_ci(
+                            avail_strata_x, avail_strata_y, statistics.fmean, n_boot=n_boot, seed=seed + 5000 + metric_idx * 100 + grp_idx
+                        )
+                        eq_w_diff, eq_w_lo, eq_w_hi = None, None, None
+                    avail_w_diff, avail_w_lo, avail_w_hi, _ = weighted_stratum_diff_ci(
+                        avail_strata_x, avail_strata_y, statistics.median, n_boot=n_boot, seed=seed + 7000 + metric_idx * 100 + grp_idx, allow_partial=True
+                    )
+                else:
+                    act_weights = None
+                    med_diff, med_lo, med_hi = None, None, None
+                    mean_diff, mean_lo, mean_hi = None, None, None
+                    eq_w_diff, eq_w_lo, eq_w_hi = None, None, None
+                    avail_w_diff, avail_w_lo, avail_w_hi = None, None, None
+
+                if evidence_aware:
+                    p_mw, log10_p_mw, delta, hl_shift = None, None, None, None
+                else:
+                    _, p_mw, log10_p_mw, delta = mann_whitney_u_detailed(x, y)
+                    hl_shift = hodges_lehmann_shift(x, y)
+
+            row: Dict[str, Any] = {
                 "metric_id": metric_id,
                 "group_type": gtype,
                 "scenario_id": sc,
@@ -828,28 +954,437 @@ def _compute_r3_continuous(
                 "part_eligible_unavailable": p_elig_cnt - len(y),
                 "hist_median": round(quantile_linear(sorted(x), 0.5), 4),
                 "part_median": round(quantile_linear(sorted(y), 0.5), 4),
-                "median_diff_part_minus_hist": round(med_diff, 4),
-                "median_diff_boot95_low": round(med_lo, 4),
-                "median_diff_boot95_high": round(med_hi, 4),
-                "mean_diff_part_minus_hist": round(mean_diff, 4),
-                "mean_diff_boot95_low": round(mean_lo, 4),
-                "mean_diff_boot95_high": round(mean_hi, 4),
-                "hodges_lehmann_shift": round(hl_shift, 4),
-                "cliffs_delta": round(delta, 4),
-                "mann_whitney_p": format_p_value(p_mw, log10_p_mw),
+                "median_diff_part_minus_hist": round(med_diff, 4) if med_diff is not None else None,
+                "median_diff_boot95_low": round(med_lo, 4) if med_lo is not None else None,
+                "median_diff_boot95_high": round(med_hi, 4) if med_hi is not None else None,
+                "mean_diff_part_minus_hist": round(mean_diff, 4) if mean_diff is not None else None,
+                "mean_diff_boot95_low": round(mean_lo, 4) if mean_lo is not None else None,
+                "mean_diff_boot95_high": round(mean_hi, 4) if mean_hi is not None else None,
+                "hodges_lehmann_shift": round(hl_shift, 4) if hl_shift is not None else None,
+                "cliffs_delta": round(delta, 4) if delta is not None else None,
+                "mann_whitney_p": (
+                    (p_mw if evidence_aware else format_p_value(p_mw, log10_p_mw))
+                    if p_mw is not None else None
+                ),
                 "mann_whitney_p_raw": p_mw,
-                "mann_whitney_log10_p": round(log10_p_mw, 3),
-                "bh_fdr_q_within_cells": "",
-            })
+                "mann_whitney_log10_p": round(log10_p_mw, 3) if log10_p_mw is not None else None,
+                "bh_fdr_q_within_cells": None if evidence_aware else "",
+            }
+            if evidence_aware:
+                row.update({
+                    "within_stratum_eq_weight_median_diff": round(eq_w_diff, 4) if eq_w_diff is not None else None,
+                    "within_stratum_eq_weight_boot95_low": round(eq_w_lo, 4) if eq_w_lo is not None else None,
+                    "within_stratum_eq_weight_boot95_high": round(eq_w_hi, 4) if eq_w_hi is not None else None,
+                    "available_strata_eq_weight_median_diff": round(avail_w_diff, 4) if avail_w_diff is not None else None,
+                    "available_strata_eq_weight_boot95_low": round(avail_w_lo, 4) if avail_w_lo is not None else None,
+                    "available_strata_eq_weight_boot95_high": round(avail_w_hi, 4) if avail_w_hi is not None else None,
+                    "intended_strata_count": intended_cnt,
+                    "structurally_eligible_strata_count": elig_strata_cnt,
+                    "available_strata_count": avail_strata_cnt,
+                    "missing_strata": ";".join(missing_strata_ids),
+                    "expected_stratum_weights": exp_weights,
+                    "actual_stratum_weights": act_weights,
+                    "estimand_coverage": cov,
+                    "missingness_reasons": ";".join(miss_reasons),
+                    "planned_family_id": f"{family_prefix}_{metric_id}_14_CELLS",
+                    "planned_family_size": 14,
+                    "structurally_inapplicable_hypotheses": cell_struct_inapp,
+                    "eligible_hypotheses": cell_eligible,
+                    "performed_tests_count": cell_performed,
+                    "adjustment_hypotheses_count": cell_eligible,
+                    "adjustment_method": "benjamini_hochberg" if gtype == "CELL" else "NOT_APPLICABLE_POOLED",
+                    "eligibility_status": "ELIGIBLE_CELL" if gtype == "CELL" else "SUPPRESSED_HETEROGENEOUS_POOLING",
+                    "eligibility_reason": (
+                        "Eligible single scenario-browser cell."
+                        if gtype == "CELL"
+                        else "Unstratified pooled Mann-Whitney U suppressed across heterogeneous scenario/browser strata."
+                    ),
+                    "estimand_note": (
+                        "CELL: Mann-Whitney U is a rank-based distributional comparison (not a direct test of median equality or general proof of stochastic dominance)."
+                        if gtype == "CELL"
+                        else "POOLED: Stratified bootstrap reports pooled-mixture diff separately from equal-weight within-stratum diff; unstratified MWU suppressed."
+                    ),
+                })
+            metric_rows.append(row)
 
         cell_indices = [i for i, r in enumerate(metric_rows) if r["group_type"] == "CELL"]
-        q_vals = benjamini_hochberg([metric_rows[i]["mann_whitney_p_raw"] for i in cell_indices])
-        for idx, q in zip(cell_indices, q_vals):
-            metric_rows[idx]["bh_fdr_q_within_cells"] = format_p_value(q)
+        if cell_indices:
+            q_vals = benjamini_hochberg(
+                [metric_rows[i]["mann_whitney_p_raw"] for i in cell_indices],
+                total_hypotheses=cell_eligible if evidence_aware else None,
+            )
+            for idx, q in zip(cell_indices, q_vals):
+                metric_rows[idx]["bh_fdr_q_within_cells"] = q if evidence_aware else format_p_value(q)
         for r in metric_rows:
             r.pop("mann_whitney_p_raw", None)
         rows_out.extend(metric_rows)
     return rows_out
+
+
+def _compute_r3_continuous(
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n_boot: int,
+    seed: int,
+    evidence_aware: bool = False,
+) -> List[Dict[str, Any]]:
+    key_metrics = [
+        "t_connect_ms",
+        "t_setup_total_ms",
+        "syn_to_synack_ms",
+        "cad_ms",
+        "dns_a_latency_ms",
+        "dns_aaaa_latency_ms",
+        "dns_query_to_first_payload_ms",
+        "browser_harness_duration_ms",
+    ]
+    return _compute_continuous_comparison_rows(
+        key_metrics,
+        lambda _label, camp, tid, mid: camp["trial_metrics"][tid][mid],
+        lambda _label, camp, elig, mid: (
+            sum(1 for r in elig if camp["cad_eligibility"][r["trial_id"]] == "STRUCTURALLY_INAPPLICABLE")
+            if mid == "cad_ms" else 0
+        ),
+        hist,
+        part,
+        n_boot,
+        seed,
+        evidence_aware=evidence_aware,
+        family_prefix="R3_LEGACY",
+    )
+
+
+def _load_n11_evidence(n11_dir: Path, hist: Dict[str, Any], part: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and load accepted N1.1 transaction-correlated DNS evidence."""
+    n11_dir = Path(n11_dir).resolve()
+    prov_path = n11_dir / "provenance.json"
+    csv_path = n11_dir / "trial_dns_metrics.csv"
+    if not prov_path.is_file() or not csv_path.is_file():
+        raise ValueError(f"Missing required N1.1 artifacts in {n11_dir}")
+
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    if prov.get("schema") != N11_SCHEMA:
+        raise ValueError(f"Unsupported N1.1 schema: {prov.get('schema')!r}")
+    if prov.get("evidence_class") != "RECORDED_LIVE_OFFLINE_DERIVATION":
+        raise ValueError(f"Invalid N1.1 evidence_class: {prov.get('evidence_class')!r}")
+
+    inputs = prov.get("inputs") or {}
+    for label, camp in (("historical", hist), ("partner", part)):
+        exp_m = (inputs.get(label) or {}).get("campaign_manifest_sha256")
+        act_m = camp["manifest_info"].get("manifest_sha256")
+        if exp_m and act_m and exp_m != act_m:
+            raise ValueError(f"N1.1 {label} manifest mismatch: {exp_m} != {act_m}")
+
+    valid_ids = {
+        "historical": {r["trial_id"]: r for r in hist["valid_attempts"]},
+        "partner": {r["trial_id"]: r for r in part["valid_attempts"]},
+    }
+    by_trial: Dict[str, Dict[str, Dict[str, Any]]] = {"historical": defaultdict(dict), "partner": defaultdict(dict)}
+    seen_keys = set()
+
+    with csv_path.open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            camp_label = row.get("campaign")
+            tid = row.get("trial_id")
+            metric = row.get("metric")
+            if camp_label not in ("historical", "partner"):
+                raise ValueError(f"Invalid N1.1 campaign: {camp_label!r}")
+            if tid not in valid_ids[camp_label]:
+                other = "partner" if camp_label == "historical" else "historical"
+                if tid in valid_ids[other]:
+                    raise ValueError(f"N1.1 cross-campaign trial conflict: {tid} in {camp_label}")
+                raise ValueError(f"N1.1 unknown trial_id {tid!r} in {camp_label}")
+            if metric not in N11_METRICS:
+                raise ValueError(f"Unexpected N1.1 metric {metric!r}")
+            key = (camp_label, tid, metric)
+            if key in seen_keys:
+                raise ValueError(f"Duplicate N1.1 metric record: {key}")
+            seen_keys.add(key)
+
+            raw_val = row.get("value_ms", "")
+            val = float(raw_val) if raw_val != "" else None
+            by_trial[camp_label][tid][metric] = {
+                "value_ms": val,
+                "null_reason": row.get("null_reason") or None,
+            }
+
+    for camp_label in ("historical", "partner"):
+        for tid in valid_ids[camp_label]:
+            if len(by_trial[camp_label][tid]) != len(N11_METRICS):
+                raise ValueError(f"Incomplete N1.1 metrics for {camp_label}:{tid}")
+
+    return {"provenance": prov, "by_trial": by_trial}
+
+
+def _load_n12c_evidence(n12c_dir: Path, hist: Dict[str, Any], part: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and load accepted N1.2-C TCP stream and observation-window evidence."""
+    n12c_dir = Path(n12c_dir).resolve()
+    prov_path = n12c_dir / "provenance.json"
+    win_path = n12c_dir / "trial_capture_windows.jsonl"
+    str_path = n12c_dir / "stream_evidence.jsonl"
+    inc_path = n12c_dir / "incomplete_attempts.jsonl"
+    if not all(p.is_file() for p in (prov_path, win_path, str_path, inc_path)):
+        raise ValueError(f"Missing required N1.2-C artifacts in {n12c_dir}")
+
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    if prov.get("schema_version") != N12C_SCHEMA:
+        raise ValueError(f"Unsupported N1.2-C schema_version: {prov.get('schema_version')!r}")
+    if prov.get("evidence_class") != "RECORDED_LIVE_OFFLINE_DERIVATION":
+        raise ValueError(f"Invalid N1.2-C evidence_class: {prov.get('evidence_class')!r}")
+
+    inputs = prov.get("inputs") or {}
+    for label, camp in (("historical", hist), ("partner", part)):
+        exp_m = (inputs.get(label) or {}).get("raw_manifest_sha256")
+        act_m = camp["manifest_info"].get("manifest_sha256")
+        if exp_m and act_m and exp_m != act_m:
+            raise ValueError(f"N1.2-C {label} manifest mismatch: {exp_m} != {act_m}")
+
+    # Map (campaign, scenario, browser, repetition) -> trial_id
+    cell_rep_to_tid: Dict[Tuple[str, str, str, int], str] = {}
+    for label, camp in (("historical", hist), ("partner", part)):
+        for r in camp["valid_attempts"]:
+            k = (label, r["scenario_id"], r["browser"], int(r["repetition"]))
+            if k in cell_rep_to_tid:
+                raise ValueError(f"Duplicate campaign cell/repetition key {k}")
+            cell_rep_to_tid[k] = r["trial_id"]
+
+    windows_by_tid: Dict[str, Dict[str, Dict[str, Any]]] = {"historical": {}, "partner": {}}
+    for line in win_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("schema_version") != N12C_SCHEMA:
+            raise ValueError(f"Unsupported N1.2-C window schema_version: {rec.get('schema_version')!r}")
+        k = (rec.get("campaign"), rec.get("scenario"), rec.get("browser"), int(rec.get("repetition", -1)))
+        tid = cell_rep_to_tid.get(k)
+        if tid is None:
+            raise ValueError(f"N1.2-C window references unknown trial {k}")
+        if tid in windows_by_tid[k[0]]:
+            raise ValueError(f"Duplicate N1.2-C window for {k[0]}:{tid}")
+        windows_by_tid[k[0]][tid] = rec
+
+    for label, camp in (("historical", hist), ("partner", part)):
+        if len(windows_by_tid[label]) != len(camp["valid_attempts"]):
+            raise ValueError(f"Missing N1.2-C trial capture windows for {label}")
+
+    streams_by_tid: Dict[str, Dict[str, List[Dict[str, Any]]]] = {"historical": defaultdict(list), "partner": defaultdict(list)}
+    seen_streams = set()
+    for line in str_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("schema_version") != N12C_SCHEMA:
+            raise ValueError(f"Unsupported N1.2-C stream schema_version: {rec.get('schema_version')!r}")
+        k = (rec.get("campaign"), rec.get("scenario"), rec.get("browser"), int(rec.get("repetition", -1)))
+        tid = cell_rep_to_tid.get(k)
+        if tid is None:
+            raise ValueError(f"N1.2-C stream references unknown trial {k}")
+        s_key = (k[0], tid, rec.get("stream_id"))
+        if s_key in seen_streams:
+            raise ValueError(f"Duplicate N1.2-C stream {s_key}")
+        seen_streams.add(s_key)
+        streams_by_tid[k[0]][tid].append(rec)
+
+    incomplete = [json.loads(l) for l in inc_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return {
+        "provenance": prov,
+        "windows_by_tid": windows_by_tid,
+        "streams_by_tid": streams_by_tid,
+        "incomplete_attempts": incomplete,
+    }
+
+
+def _compute_n11_dns_summary(n11_data: Dict[str, Any], hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    by_trial = n11_data["by_trial"]
+    for metric_id in N11_METRICS:
+        for gtype, sc, br in _group_cells():
+            for label, camp in (("historical", hist), ("partner", part)):
+                elig_rows = _filter_rows(camp["valid_attempts"], sc, br)
+                n_inapp = sum(
+                    1 for r in elig_rows
+                    if by_trial[label][r["trial_id"]][metric_id]["null_reason"] in N11_STRUCTURAL_INAPPLICABLE_REASONS
+                )
+                vals = [
+                    by_trial[label][r["trial_id"]][metric_id]["value_ms"]
+                    for r in elig_rows
+                    if by_trial[label][r["trial_id"]][metric_id]["value_ms"] is not None
+                ]
+                summ = summarize_continuous(vals, len(elig_rows) - n_inapp)
+                rows_out.append({
+                    "metric_id": metric_id,
+                    "schema_version": N11_SCHEMA,
+                    "campaign": label,
+                    "group_type": gtype,
+                    "scenario_id": sc,
+                    "browser": br,
+                    "n_valid_trials": len(elig_rows),
+                    "n_structurally_inapplicable": n_inapp,
+                    **summ,
+                })
+    return rows_out
+
+
+def _compute_n11_dns_comparison(
+    n11_data: Dict[str, Any],
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n_boot: int,
+    seed: int,
+) -> List[Dict[str, Any]]:
+    by_trial = n11_data["by_trial"]
+    return _compute_continuous_comparison_rows(
+        N11_METRICS,
+        lambda label, _camp, tid, mid: by_trial[label][tid][mid]["value_ms"],
+        lambda label, _camp, elig, mid: sum(
+            1 for r in elig
+            if by_trial[label][r["trial_id"]][mid]["null_reason"] in N11_STRUCTURAL_INAPPLICABLE_REASONS
+        ),
+        hist,
+        part,
+        n_boot,
+        seed + 20000,
+        evidence_aware=True,
+        family_prefix="N11_DNS",
+    )
+
+
+def _compute_n12c_summaries(
+    n12c_data: Dict[str, Any],
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n_boot: int,
+    seed: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    stream_rows: List[Dict[str, Any]] = []
+    window_rows: List[Dict[str, Any]] = []
+    s5_comp_rows: List[Dict[str, Any]] = []
+
+    for gtype, sc, br in _group_cells():
+        for label, camp in (("historical", hist), ("partner", part)):
+            elig_rows = _filter_rows(camp["valid_attempts"], sc, br)
+            streams = [s for r in elig_rows for s in n12c_data["streams_by_tid"][label][r["trial_id"]]]
+            windows = [n12c_data["windows_by_tid"][label][r["trial_id"]]["capture_window"] for r in elig_rows]
+
+            stream_rows.append({
+                "schema_version": N12C_SCHEMA,
+                "campaign": label,
+                "group_type": gtype,
+                "scenario_id": sc,
+                "browser": br,
+                "valid_trials": len(elig_rows),
+                "total_streams": len(streams),
+                "handshake_verified": sum(1 for s in streams if s["handshake"] == "VERIFIED"),
+                "handshake_not_observed": sum(1 for s in streams if s["handshake"] == "NOT_OBSERVED"),
+                "handshake_indeterminate": sum(1 for s in streams if s["handshake"] == "INDETERMINATE"),
+                "followup_handshake_observed": sum(1 for s in streams if s["pre_establishment_followup"] == "HANDSHAKE_OBSERVED"),
+                "followup_directional_rst_or_fin": sum(1 for s in streams if s["pre_establishment_followup"] == "DIRECTIONAL_RST_OR_FIN_OBSERVED"),
+                "followup_unresolved_at_boundary": sum(1 for s in streams if s["pre_establishment_followup"] == "UNRESOLVED_AT_OBSERVATION_BOUNDARY"),
+                "availability_packet_window_observed": sum(1 for s in streams if s["availability"] == "PACKET_WINDOW_OBSERVED"),
+                "availability_partial_or_ambiguous": sum(1 for s in streams if s["availability"] == "PARTIAL_OR_AMBIGUOUS"),
+                "syn_retransmission_streams": sum(1 for s in streams if (s.get("observed_syn_retransmission_count") or 0) > 0),
+                "streams_with_rst_or_fin": sum(1 for s in streams if s.get("termination_packets")),
+            })
+
+            spans = [w["pcap_span_ms"] for w in windows if w.get("pcap_span_ms") is not None]
+            tails = [w["last_packet_to_harness_stop_ms"] for w in windows if w.get("last_packet_to_harness_stop_ms") is not None]
+            span_summ = summarize_continuous(spans, len(windows))
+            tail_summ = summarize_continuous(tails, len(windows))
+            window_rows.append({
+                "schema_version": N12C_SCHEMA,
+                "campaign": label,
+                "group_type": gtype,
+                "scenario_id": sc,
+                "browser": br,
+                "valid_trials": len(elig_rows),
+                "markers_bracket_packets_count": sum(1 for w in windows if w.get("harness_markers_bracket_packets") is True),
+                "pcap_span_median_ms": span_summ["median"],
+                "pcap_span_iqr_ms": span_summ["iqr"],
+                "pcap_span_p95_ms": span_summ["p95"],
+                "last_pkt_to_stop_median_ms": tail_summ["median"],
+                "last_pkt_to_stop_iqr_ms": tail_summ["iqr"],
+            })
+
+    # S5 cluster-bootstrap comparison across N1.2-C evidence dimensions (observational unit = trial)
+    s5_dims = (
+        ("handshake_verified", lambda s: s["handshake"] == "VERIFIED"),
+        ("followup_unresolved_at_boundary", lambda s: s["pre_establishment_followup"] == "UNRESOLVED_AT_OBSERVATION_BOUNDARY"),
+        ("followup_directional_rst_or_fin", lambda s: s["pre_establishment_followup"] == "DIRECTIONAL_RST_OR_FIN_OBSERVED"),
+        ("syn_retransmission_streams", lambda s: (s.get("observed_syn_retransmission_count") or 0) > 0),
+    )
+    for br in BROWSERS_ORDER + ["ALL"]:
+        h_trials = _filter_rows(hist["valid_attempts"], "S5", br)
+        p_trials = _filter_rows(part["valid_attempts"], "S5", br)
+        for dim_name, pred in s5_dims:
+            if br == "ALL":
+                h_strata = [
+                    [
+                        (
+                            sum(1 for s in n12c_data["streams_by_tid"]["historical"][r["trial_id"]] if pred(s)),
+                            len(n12c_data["streams_by_tid"]["historical"][r["trial_id"]]),
+                        )
+                        for r in _filter_rows(hist["valid_attempts"], "S5", b_sub)
+                    ]
+                    for b_sub in BROWSERS_ORDER
+                ]
+                p_strata = [
+                    [
+                        (
+                            sum(1 for s in n12c_data["streams_by_tid"]["partner"][r["trial_id"]] if pred(s)),
+                            len(n12c_data["streams_by_tid"]["partner"][r["trial_id"]]),
+                        )
+                        for r in _filter_rows(part["valid_attempts"], "S5", b_sub)
+                    ]
+                    for b_sub in BROWSERS_ORDER
+                ]
+                h_hits = sum(h for st in h_strata for h, _ in st)
+                h_tot = sum(t for st in h_strata for _, t in st)
+                p_hits = sum(h for st in p_strata for h, _ in st)
+                p_tot = sum(t for st in p_strata for _, t in st)
+                if h_tot == 0 or p_tot == 0:
+                    continue
+                obs_d, c_lo, c_hi = stratified_cluster_bootstrap_proportion_diff_ci(
+                    h_strata, p_strata, n_boot=n_boot, seed=seed + 11000
+                )
+            else:
+                h_cl = [
+                    (
+                        sum(1 for s in n12c_data["streams_by_tid"]["historical"][r["trial_id"]] if pred(s)),
+                        len(n12c_data["streams_by_tid"]["historical"][r["trial_id"]]),
+                    )
+                    for r in h_trials
+                ]
+                p_cl = [
+                    (
+                        sum(1 for s in n12c_data["streams_by_tid"]["partner"][r["trial_id"]] if pred(s)),
+                        len(n12c_data["streams_by_tid"]["partner"][r["trial_id"]]),
+                    )
+                    for r in p_trials
+                ]
+                h_hits, h_tot = sum(h for h, _ in h_cl), sum(t for _, t in h_cl)
+                p_hits, p_tot = sum(h for h, _ in p_cl), sum(t for _, t in p_cl)
+                if h_tot == 0 or p_tot == 0:
+                    continue
+                obs_d, c_lo, c_hi = cluster_bootstrap_proportion_diff_ci(
+                    h_cl, p_cl, n_boot=n_boot, seed=seed + 11000
+                )
+
+            s5_comp_rows.append({
+                "browser": br,
+                "evidence_dimension": dim_name,
+                "resampling_unit": "whole_trial_cluster",
+                "hist_hits": h_hits,
+                "hist_total_s5_streams": h_tot,
+                "hist_pct": round(100.0 * h_hits / h_tot, 2) if h_tot else 0.0,
+                "part_hits": p_hits,
+                "part_total_s5_streams": p_tot,
+                "part_pct": round(100.0 * p_hits / p_tot, 2) if p_tot else 0.0,
+                "diff_pp": round(obs_d * 100.0, 2),
+                "cluster_boot95_low_pp": round(c_lo * 100.0, 2),
+                "cluster_boot95_high_pp": round(c_hi * 100.0, 2),
+            })
+
+    return stream_rows, window_rows, s5_comp_rows
 
 
 def _compute_s5_causal_mechanisms(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1104,6 +1639,903 @@ def _build_trial_level_table(hist: Dict[str, Any], part: Dict[str, Any]) -> List
     return rows
 
 
+B3_METHODOLOGY_SCHEMA = "ps028-b3-methodology-v1"
+B3_ECDF_SCHEMA = "ps028-b3-ecdf-v1"
+B3_DIST_SCHEMA = "ps028-b3-dist-v1"
+B3_OBS_WINDOW_SCHEMA = "ps028-b3-obs-window-v1"
+B3_MISSINGNESS_SCHEMA = "ps028-b3-missingness-v1"
+B3_RESULTS_SCHEMA = "ps028-b3-distributional-results-v1"
+B3_HORIZON_GRID_MS = (50, 100, 200, 300, 400, 600, 750, 1000)
+
+B3_LEGACY_METRICS_SPEC: Tuple[Tuple[str, str, str, bool, str], ...] = (
+    ("t_connect_ms", "ms", "NETWORK_HANDSHAKE", False, "Primary winning TCP connection handshake duration (SYN to final ACK)."),
+    ("t_setup_total_ms", "ms", "NETWORK_HANDSHAKE", False, "Total connection setup duration from first TCP SYN across any family to winning handshake completion."),
+    ("syn_to_synack_ms", "ms", "NETWORK_RTT_PROXY", False, "Primary winning TCP flow SYN to SYN/ACK duration (network RTT proxy; distinct from full handshake)."),
+    ("cad_ms", "ms", "HAPPY_EYEBALLS_CAD", False, "Connection Attempt Delay between initial-family SYN and fallback-family SYN; structurally applicable only to dual-family trials."),
+    ("dns_a_latency_ms", "ms", "LEGACY_DNS_TIMELINE", False, "Legacy timeline DNS A query-to-response latency (explicitly labelled legacy)."),
+    ("dns_aaaa_latency_ms", "ms", "LEGACY_DNS_TIMELINE", False, "Legacy timeline DNS AAAA query-to-response latency (explicitly labelled legacy)."),
+    ("dns_resolution_window_ms", "ms", "LEGACY_DNS_TIMELINE", False, "Legacy timeline earliest DNS query to latest DNS response (explicitly labelled legacy)."),
+    ("dns_query_to_first_payload_ms", "ms", "LEGACY_DNS_TIMELINE", False, "Legacy timeline earliest DNS query to earliest TCP first payload (explicitly labelled legacy)."),
+    ("dns_resp_to_first_payload_ms", "ms", "LEGACY_DNS_TIMELINE", True, "Legacy timeline latest DNS response to earliest TCP first payload (negative values permitted if TCP payload precedes latest DNS response)."),
+    ("browser_harness_duration_ms", "ms", "OPERATIONAL_HARNESS_LIFECYCLE", False, "Operational browser harness launch-to-exit wall-clock duration; not network connection latency."),
+)
+
+B3_N11_METRICS_SPEC: Tuple[Tuple[str, str, str, bool, str], ...] = (
+    ("dns_a_transaction_latency_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 transaction-correlated A query-to-response latency."),
+    ("dns_aaaa_transaction_latency_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 transaction-correlated AAAA query-to-response latency."),
+    ("dns_aaaa_minus_a_response_gap_ms", "ms", "N11_CORRELATED_DNS", True, "N1.1 AAAA minus A matched response timestamp gap (negative values permitted when AAAA responds before A)."),
+    ("dns_matched_observation_window_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 matched DNS query-to-response observation window."),
+    ("dns_answer_to_primary_syn_ms", "ms", "N11_CORRELATED_DNS", True, "N1.1 DNS-to-primary-SYN timing (negative values permitted if primary SYN precedes matched DNS answer)."),
+    ("dns_answer_to_primary_request_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 matched DNS answer to primary HTTP request."),
+    ("dns_answer_to_primary_response_first_byte_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 DNS-to-first-byte timing from matched DNS answer."),
+    ("dns_query_to_primary_response_first_byte_ms", "ms", "N11_CORRELATED_DNS", False, "N1.1 DNS-to-first-byte timing from matched DNS query."),
+)
+
+B3_STABILITY_KEY_METRICS = {
+    "t_connect_ms",
+    "cad_ms",
+    "dns_a_transaction_latency_ms",
+    "dns_aaaa_transaction_latency_ms",
+    "dns_answer_to_primary_syn_ms",
+    "dns_query_to_primary_response_first_byte_ms",
+    "browser_harness_duration_ms",
+}
+
+
+def _build_b3_methodology(n_boot: int, seed: int) -> Dict[str, Any]:
+    return {
+        "schema_version": B3_METHODOLOGY_SCHEMA,
+        "analysis_type": "RETROSPECTIVE_OFFLINE_ANALYSIS",
+        "preregistered_before_acquisition": False,
+        "retrospective_note": "This is a retrospective offline analysis of the October and December campaigns; methods, thresholds, and resampling settings were not preregistered prior to acquisition.",
+        "selected_metrics": [
+            {
+                "metric_id": m_id,
+                "units": units,
+                "metric_category": cat,
+                "negative_values_permitted": neg_ok,
+                "definition": desc,
+            }
+            for (m_id, units, cat, neg_ok, desc) in (B3_LEGACY_METRICS_SPEC + B3_N11_METRICS_SPEC)
+        ],
+        "observational_units": {
+            "distributional_and_tail": "VALID_LIVE trial (280 per campaign; 560 overall; 2 incomplete historical attempts preserved separately).",
+            "observation_window_sensitivity": "TCP stream (1,534 total streams across 560 valid trials), with trial-level capture window provenance and selection-effect diagnostics.",
+            "n13_socket_probe_separation": {
+                "pooled_with_browser_campaigns": False,
+                "probes_total": 200,
+                "verified_router_drops": 85,
+                "verified_forwarded_syns": 115,
+                "retransmissions": 0,
+                "observed_initial_syn_loss_pct": 42.5,
+                "clopper_pearson_99_ci_pct": [33.5192, 51.8467],
+                "v5_status": "INCONCLUSIVE",
+                "v6_status": "PASS_COMPATIBLE",
+            },
+        },
+        "ecdf_methodology": {
+            "definition": "Right-continuous empirical step function F_n(x) = count(X <= x) / n evaluated at each distinct sorted usable observation.",
+            "ties_and_zeros": "Ties preserved with exact cumulative counts; genuine observed zeros preserved; missing values never coerced to zero.",
+            "smoothing_or_model_fitting": "NONE (strictly empirical step coordinates).",
+        },
+        "quantile_and_tail_methodology": {
+            "quantiles": ["p50", "p75", "p90", "p95", "observed_min", "observed_max"],
+            "interpolation": "Type-7 linear quantile interpolation via quantile_linear(sorted_vals, q).",
+            "observed_max_semantics": "Observed sample maximum only; never labelled as a population upper bound.",
+            "p99_policy": "INSUFFICIENT_SUPPORT_N_LE_20 for 20-observation cohorts; not used for substantive inference.",
+            "small_sample_tail_support_formula": "Under independent continuous sampling, P(max(X_1..X_n) > Q_q) = 1 - q^n. For n=20 and q=0.95, 1 - 0.95^20 = 0.6415 (64.15%).",
+        },
+        "tail_uncertainty_methodology": {
+            "order_statistic_ci": "Exact distribution-free binomial order-statistic 95% confidence interval computed only for homogeneous CELL cohorts under i.i.d. assumptions; suppressed (SUPPRESSED_HETEROGENEOUS_STRATA) for pooled SCENARIO/BROWSER/OVERALL mixtures. Equal-tailed intervals are distinguished from one-sided/asymmetric constructions, and unavailable upper limits remain null (UNBOUNDED_UPPER).",
+            "bootstrap_resampling": {
+                "unit": "trial",
+                "stratum_preservation": "14 scenario x browser cells; fixed-stratum within-stratum estimand computed only when all contractually eligible strata are non-empty.",
+                "seed": seed,
+                "primary_iterations": n_boot,
+                "stability_check_iterations": 10000,
+                "small_sample_interpretation": "Tail bootstrap intervals for n <= 20 cohorts are exploratory numerical diagnostics only, not reliable nominal population coverage. Stable bootstrap width measures Monte Carlo stability, not population-tail coverage.",
+            },
+        },
+        "observation_window_methodology": {
+            "horizons_ms": list(B3_HORIZON_GRID_MS),
+            "reference_origin": "stream_relative_initial_syn_capture_offset_ms",
+            "followup_bound_definition": "pcap_span_ms - initial_syn.capture_offset_ms (observed packet-span follow-up proxy from last observed capture packet, not exact recorder observation duration; exact recorder cutoff unavailable).",
+            "no_future_leakage_rule": "Event attribution restricted strictly to event_offset_ms - initial_syn.capture_offset_ms <= H.",
+            "classification_distinction": "no_verified_hs_within_horizon includes streams with directional RST/FIN termination evidence and is kept distinct from unresolved_within_horizon.",
+            "selection_effect_policy": "Retrospective selection conditioned on full-capture packet-span information; selected subsets are not unbiased estimates of population handshake-completion probabilities.",
+        },
+        "missingness_sensitivity_methodology": {
+            "distinction": "STRUCTURALLY_INAPPLICABLE distinguished strictly from NO_PRIMARY_HTTP_STREAM / unexpected unavailability, and complete stream evidence records distinguished from unresolved transport follow-up.",
+            "no_imputation_rule": "No fabricated latency values; MCAR has not been established. S5 stream sensitivity separates observed verified handshake proportions from partial-identification bounds for underlying connection outcomes.",
+        },
+    }
+
+
+def _get_b3_metric_value(
+    metric_id: str,
+    cat: str,
+    campaign_label: str,
+    camp: Dict[str, Any],
+    trial_row: Dict[str, Any],
+    n11_data: Optional[Dict[str, Any]],
+) -> Tuple[Optional[float], Optional[str]]:
+    tid = trial_row["trial_id"]
+    if cat == "N11_CORRELATED_DNS":
+        if n11_data is None:
+            return None, "N11_EVIDENCE_NOT_PROVIDED"
+        rec = n11_data["by_trial"][campaign_label].get(tid, {}).get(metric_id)
+        if rec is None:
+            return None, "MISSING_N11_RECORD"
+        return rec["value_ms"], rec["null_reason"]
+    raw_v = (camp.get("trial_metrics") or {}).get(tid, {}).get(metric_id)
+    if raw_v is None:
+        raw_v = trial_row.get(metric_id)
+    if raw_v is None or raw_v == "":
+        if metric_id == "cad_ms" and (camp.get("cad_eligibility") or {}).get(tid) == "STRUCTURALLY_INAPPLICABLE":
+            return None, "STRUCTURALLY_INAPPLICABLE"
+        return None, "UNAVAILABLE_OBSERVATION"
+    return float(raw_v), None
+
+
+def _compute_b3_ecdf_and_distributions(
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n11_data: Optional[Dict[str, Any]],
+    n_boot: int,
+    seed: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    ecdf_rows: List[Dict[str, Any]] = []
+    dist_rows: List[Dict[str, Any]] = []
+    tail_rows: List[Dict[str, Any]] = []
+
+    metrics_spec = list(B3_LEGACY_METRICS_SPEC) + (list(B3_N11_METRICS_SPEC) if n11_data is not None else [])
+    camp_map = {"historical": hist, "partner": part}
+
+    for m_idx, (metric_id, units, cat, neg_ok, desc) in enumerate(metrics_spec):
+        # Single-campaign ECDF, summary, and quantile order-stat/bootstrap uncertainty
+        for c_label in ("historical", "partner"):
+            camp = camp_map[c_label]
+            for gtype, sc, br in _group_cells():
+                t_rows = _filter_rows(camp["valid_attempts"], sc, br)
+                planned_n = len(t_rows)
+                vals: List[float] = []
+                inapp_cnt = 0
+                unexp_reasons: Counter = Counter()
+                for tr in t_rows:
+                    v, nreason = _get_b3_metric_value(metric_id, cat, c_label, camp, tr, n11_data)
+                    if v is not None:
+                        if not neg_ok and v < 0.0:
+                            raise ValueError(f"Negative value {v} disallowed for {metric_id}")
+                        vals.append(v)
+                    elif nreason in N11_STRUCTURAL_INAPPLICABLE_REASONS:
+                        inapp_cnt += 1
+                    else:
+                        unexp_reasons[nreason or "UNAVAILABLE_OBSERVATION"] += 1
+
+                elig_n = planned_n - inapp_cnt
+                usable_n = len(vals)
+                unexp_n = elig_n - usable_n
+
+                coords = ecdf_coordinates(vals)
+                for pt in coords:
+                    ecdf_rows.append({
+                        "schema_version": B3_ECDF_SCHEMA,
+                        "campaign": c_label,
+                        "metric_id": metric_id,
+                        "metric_category": cat,
+                        "units": units,
+                        "group_type": gtype,
+                        "scenario_id": sc,
+                        "browser": br,
+                        "planned_trials": planned_n,
+                        "structurally_inapplicable_count": inapp_cnt,
+                        "eligible_count": elig_n,
+                        "usable_n": usable_n,
+                        "unexpected_missing_count": unexp_n,
+                        "x_ms": round(pt["x"], 6),
+                        "count_at_x": pt["count_at_x"],
+                        "cum_count": pt["cum_count"],
+                        "ecdf_y": round(pt["ecdf_y"], 6),
+                        "empirical_only": True,
+                    })
+
+                s_vals = sorted(vals)
+                p50 = round(quantile_linear(s_vals, 0.50), 4) if usable_n else None
+                p75 = round(quantile_linear(s_vals, 0.75), 4) if usable_n else None
+                p90 = round(quantile_linear(s_vals, 0.90), 4) if usable_n else None
+                p95 = round(quantile_linear(s_vals, 0.95), 4) if usable_n else None
+                obs_min = round(s_vals[0], 4) if usable_n else None
+                obs_max = round(s_vals[-1], 4) if usable_n else None
+                prob_gt_p95 = round(1.0 - (0.95 ** usable_n), 6) if usable_n > 0 else None
+                p99_status = "INSUFFICIENT_SUPPORT_N_LE_20" if usable_n <= 20 else "DESCRIPTIVE_ONLY"
+                tail_support = (
+                    "UNAVAILABLE_EMPTY" if usable_n == 0 else
+                    ("SMALL_SAMPLE_DESCRIPTIVE_ONLY" if usable_n <= 20 else "DESCRIPTIVE_POOLED_MIXTURE")
+                )
+                mean_v = round(statistics.fmean(vals), 4) if usable_n > 0 else None
+                sd_v = round(statistics.stdev(vals), 4) if usable_n > 1 else None
+
+                dist_rows.append({
+                    "schema_version": B3_DIST_SCHEMA,
+                    "campaign": c_label,
+                    "metric_id": metric_id,
+                    "metric_category": cat,
+                    "units": units,
+                    "group_type": gtype,
+                    "scenario_id": sc,
+                    "browser": br,
+                    "planned_trials": planned_n,
+                    "structurally_inapplicable_count": inapp_cnt,
+                    "eligible_count": elig_n,
+                    "usable_n": usable_n,
+                    "unexpected_missing_count": unexp_n,
+                    "missingness_reasons": ";".join(f"{k}:{v}" for k, v in sorted(unexp_reasons.items())),
+                    "observed_min": obs_min,
+                    "p50": p50,
+                    "p75": p75,
+                    "p90": p90,
+                    "p95": p95,
+                    "p99_support_status": p99_status,
+                    "observed_max": obs_max,
+                    "observed_max_note": "Observed sample maximum only; not a population upper bound.",
+                    "prob_sample_max_exceeds_p95": prob_gt_p95,
+                    "tail_support_status": tail_support,
+                    "mean": mean_v,
+                    "sd": sd_v,
+                })
+
+                # Tail uncertainty rows for p50, p75, p90, p95
+                if gtype == "CELL" or metric_id in B3_STABILITY_KEY_METRICS:
+                    for q_name, q_val in (("p50", 0.50), ("p75", 0.75), ("p90", 0.90), ("p95", 0.95)):
+                        pt_est = round(quantile_linear(s_vals, q_val), 4) if usable_n else None
+                        if gtype == "CELL":
+                            os_lo, os_hi, os_cov, os_status = order_statistic_quantile_ci(s_vals, q_val, 0.95)
+                            os_itype = (
+                                "EQUAL_TAILED" if os_status == "BOUNDED" else
+                                ("ONE_SIDED_LOWER_ONLY" if os_status == "UNBOUNDED_UPPER" else
+                                 ("ONE_SIDED_UPPER_ONLY" if os_status == "UNBOUNDED_LOWER" else "UNAVAILABLE"))
+                            )
+                        else:
+                            os_lo, os_hi, os_cov, os_status = None, None, None, "SUPPRESSED_HETEROGENEOUS_STRATA"
+                            os_itype = "SUPPRESSED_HETEROGENEOUS_STRATA"
+                        if usable_n > 0:
+                            _, b2k_lo, b2k_hi = bootstrap_quantile_ci(s_vals, q_val, n_boot=n_boot, seed=seed + m_idx * 31)
+                            b2k_lo_r, b2k_hi_r = round(b2k_lo, 4), round(b2k_hi, 4)
+                        else:
+                            b2k_lo_r, b2k_hi_r = None, None
+
+                        run_10k = (metric_id in B3_STABILITY_KEY_METRICS and gtype in ("CELL", "OVERALL") and usable_n > 0 and q_name in ("p50", "p95"))
+                        if run_10k:
+                            _, b10k_lo, b10k_hi = bootstrap_quantile_ci(s_vals, q_val, n_boot=10000, seed=seed + m_idx * 31)
+                            b10k_lo_r, b10k_hi_r = round(b10k_lo, 4), round(b10k_hi, 4)
+                            mc_diff = round(abs((b10k_hi - b10k_lo) - (b2k_hi - b2k_lo)), 4)
+                        else:
+                            b10k_lo_r, b10k_hi_r, mc_diff = None, None, None
+
+                        is_small_tail = (usable_n <= 20)
+                        tail_rows.append({
+                            "schema_version": B3_DIST_SCHEMA,
+                            "comparison_type": "SINGLE_CAMPAIGN",
+                            "campaign": c_label,
+                            "metric_id": metric_id,
+                            "units": units,
+                            "group_type": gtype,
+                            "scenario_id": sc,
+                            "browser": br,
+                            "quantile_name": q_name,
+                            "quantile_q": q_val,
+                            "usable_n": usable_n,
+                            "point_estimate": pt_est,
+                            "order_stat_ci_low": round(os_lo, 4) if os_lo is not None else None,
+                            "order_stat_ci_high": round(os_hi, 4) if os_hi is not None else None,
+                            "order_stat_achieved_coverage": round(os_cov, 6) if os_cov is not None else None,
+                            "order_stat_ci_status": os_status,
+                            "order_stat_interval_type": os_itype,
+                            "boot_primary_iters": n_boot,
+                            "boot_primary_ci_low": b2k_lo_r,
+                            "boot_primary_ci_high": b2k_hi_r,
+                            "boot_10k_ci_low": b10k_lo_r,
+                            "boot_10k_ci_high": b10k_hi_r,
+                            "mc_width_diff_abs": mc_diff,
+                            "within_stratum_eq_weight_diff": None,
+                            "within_stratum_eq_weight_ci_low": None,
+                            "within_stratum_eq_weight_ci_high": None,
+                            "estimand_coverage": "NOT_APPLICABLE_SINGLE_CAMPAIGN",
+                            "bootstrap_diagnostic_status": (
+                                "UNAVAILABLE_EMPTY" if usable_n == 0 else
+                                ("EXPLORATORY_NUMERICAL_DIAGNOSTIC" if is_small_tail else "NUMERICAL_BOOTSTRAP_DIAGNOSTIC")
+                            ),
+                            "inferential_eligibility": "DESCRIPTIVE_ONLY" if is_small_tail or gtype != "CELL" else "CELL_EXPLORATORY",
+                            "tail_limitation_note": (
+                                (
+                                    f"n={usable_n}: pooled mixture across fixed strata; exact binomial order-statistic CI suppressed."
+                                    if gtype != "CELL"
+                                    else f"n={usable_n}: P(max > Q_{q_val}) = {prob_gt_p95}; order-stat CI status={os_status} ({os_itype})."
+                                )
+                                if usable_n > 0 else "No usable observations."
+                            ),
+                        })
+
+        # Comparative tail differences (partner - historical) for key metrics
+        if metric_id in B3_STABILITY_KEY_METRICS:
+            for gtype, sc, br in _group_cells():
+                if gtype == "CELL":
+                    scs, brs = [sc], [br]
+                elif gtype == "SCENARIO":
+                    scs, brs = [sc], BROWSERS_ORDER
+                elif gtype == "BROWSER":
+                    scs, brs = SCENARIOS_ORDER, [br]
+                else:
+                    scs, brs = SCENARIOS_ORDER, BROWSERS_ORDER
+
+                sx, sy = [], []
+                elig_strata = 0
+                avail_strata = 0
+                x_all, y_all = [], []
+                for s_i in scs:
+                    for b_i in brs:
+                        hc = _filter_rows(hist["valid_attempts"], s_i, b_i)
+                        pc = _filter_rows(part["valid_attempts"], s_i, b_i)
+                        hx, hy = [], []
+                        h_in, p_in = 0, 0
+                        for tr in hc:
+                            v, nr = _get_b3_metric_value(metric_id, cat, "historical", hist, tr, n11_data)
+                            if v is not None:
+                                hx.append(v)
+                            elif nr in N11_STRUCTURAL_INAPPLICABLE_REASONS:
+                                h_in += 1
+                        for tr in pc:
+                            v, nr = _get_b3_metric_value(metric_id, cat, "partner", part, tr, n11_data)
+                            if v is not None:
+                                hy.append(v)
+                            elif nr in N11_STRUCTURAL_INAPPLICABLE_REASONS:
+                                p_in += 1
+                        if len(hc) - h_in > 0 and len(pc) - p_in > 0:
+                            elig_strata += 1
+                            sx.append(hx)
+                            sy.append(hy)
+                            if hx and hy:
+                                avail_strata += 1
+                        x_all.extend(hx)
+                        y_all.extend(hy)
+
+                cov = (
+                    "UNAVAILABLE" if avail_strata == 0 else
+                    ("COMPLETE" if avail_strata == elig_strata else "PARTIAL")
+                )
+                for q_name, q_val in (("p50", 0.50), ("p90", 0.90), ("p95", 0.95)):
+                    q_fn = lambda arr, q=q_val: quantile_linear(sorted(arr), q)
+                    if x_all and y_all and gtype == "CELL":
+                        d_obs, d_lo, d_hi = bootstrap_diff_ci(x_all, y_all, q_fn, n_boot=n_boot, seed=seed + m_idx * 41)
+                        d_10k_lo = d_10k_hi = mc_d = None
+                        if metric_id in ("t_connect_ms", "cad_ms") and q_name in ("p50", "p95"):
+                            _, d10_lo, d10_hi = bootstrap_diff_ci(x_all, y_all, q_fn, n_boot=10000, seed=seed + m_idx * 41)
+                            d_10k_lo, d_10k_hi = round(d10_lo, 4), round(d10_hi, 4)
+                            mc_d = round(abs((d10_hi - d10_lo) - (d_hi - d_lo)), 4)
+                    elif sx and sy and avail_strata > 0 and gtype != "CELL":
+                        d_obs, d_lo, d_hi = stratified_bootstrap_diff_ci(sx, sy, q_fn, n_boot=n_boot, seed=seed + m_idx * 41)
+                        d_10k_lo = d_10k_hi = mc_d = None
+                    else:
+                        d_obs = d_lo = d_hi = d_10k_lo = d_10k_hi = mc_d = None
+
+                    eq_obs = eq_lo = eq_hi = None
+                    if gtype != "CELL" and sx and sy and cov == "COMPLETE":
+                        eq_obs, eq_lo, eq_hi, _ = weighted_stratum_diff_ci(sx, sy, q_fn, n_boot=n_boot, seed=seed + m_idx * 41, allow_partial=False)
+
+                    tail_rows.append({
+                        "schema_version": B3_DIST_SCHEMA,
+                        "comparison_type": "PARTNER_MINUS_HISTORICAL",
+                        "campaign": "partner_vs_historical",
+                        "metric_id": metric_id,
+                        "units": units,
+                        "group_type": gtype,
+                        "scenario_id": sc,
+                        "browser": br,
+                        "quantile_name": q_name,
+                        "quantile_q": q_val,
+                        "usable_n": min(len(x_all), len(y_all)),
+                        "point_estimate": round(d_obs, 4) if d_obs is not None else None,
+                        "order_stat_ci_low": None,
+                        "order_stat_ci_high": None,
+                        "order_stat_achieved_coverage": None,
+                        "order_stat_ci_status": "NOT_APPLICABLE_TWO_SAMPLE_DIFF",
+                        "order_stat_interval_type": "NOT_APPLICABLE_TWO_SAMPLE_DIFF",
+                        "boot_primary_iters": n_boot,
+                        "boot_primary_ci_low": round(d_lo, 4) if d_lo is not None else None,
+                        "boot_primary_ci_high": round(d_hi, 4) if d_hi is not None else None,
+                        "boot_10k_ci_low": d_10k_lo,
+                        "boot_10k_ci_high": d_10k_hi,
+                        "mc_width_diff_abs": mc_d,
+                        "within_stratum_eq_weight_diff": round(eq_obs, 4) if eq_obs is not None else None,
+                        "within_stratum_eq_weight_ci_low": round(eq_lo, 4) if eq_lo is not None else None,
+                        "within_stratum_eq_weight_ci_high": round(eq_hi, 4) if eq_hi is not None else None,
+                        "estimand_coverage": cov,
+                        "bootstrap_diagnostic_status": "EXPLORATORY_NUMERICAL_DIAGNOSTIC" if gtype == "CELL" or q_val >= 0.90 else "STRATIFIED_BOOTSTRAP_DIAGNOSTIC",
+                        "inferential_eligibility": "DESCRIPTIVE_ONLY" if gtype == "CELL" or q_val >= 0.90 else "COMPARATIVE_STRATIFIED",
+                        "tail_limitation_note": f"Stratum coverage={cov} ({avail_strata}/{elig_strata} eligible strata); overlapping CIs are not an equivalence test.",
+                    })
+
+    return ecdf_rows, dist_rows, tail_rows
+
+
+def _compute_b3_observation_window_sensitivity(
+    n12c_data: Dict[str, Any],
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    camp_map = {"historical": hist, "partner": part}
+
+    for sc in ("S1", "S4", "S5"):
+        for br in ("google-chrome", "firefox", "ALL"):
+            for c_label in ("historical", "partner"):
+                camp = camp_map[c_label]
+                tids = [
+                    tr["trial_id"]
+                    for tr in camp["valid_attempts"]
+                    if tr["scenario_id"] == sc and (br == "ALL" or tr["browser"] == br)
+                ]
+                streams: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+                for tid in tids:
+                    w = n12c_data["windows_by_tid"][c_label][tid]["capture_window"]
+                    for s in n12c_data["streams_by_tid"][c_label].get(tid, []):
+                        streams.append((s, w))
+
+                planned_streams = len(streams)
+                applicable = [
+                    (s, w)
+                    for (s, w) in streams
+                    if s.get("initial_syn_observed") and s.get("initial_syn") and s["initial_syn"].get("capture_offset_ms") is not None
+                ]
+                missing_syn_cnt = planned_streams - len(applicable)
+
+                for horizon_ms in B3_HORIZON_GRID_MS:
+                    eligible: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+                    excluded: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+                    for s, w in applicable:
+                        syn_off = float(s["initial_syn"]["capture_offset_ms"])
+                        pcap_span = float(w["pcap_span_ms"])
+                        followup_bound = pcap_span - syn_off
+                        if followup_bound >= float(horizon_ms):
+                            eligible.append((s, w))
+                        else:
+                            excluded.append((s, w))
+
+                    elig_n = len(eligible)
+                    excl_n = len(excluded)
+                    synack_cnt = 0
+                    ver_hs_cnt = 0
+                    rst_no_hs_cnt = 0
+                    fin_no_hs_cnt = 0
+                    unres_cnt = 0
+                    elig_full_hs = 0
+                    excl_full_hs = 0
+
+                    for s, _ in eligible:
+                        if s.get("handshake") == "VERIFIED":
+                            elig_full_hs += 1
+                        syn_off = float(s["initial_syn"]["capture_offset_ms"])
+                        synack = s.get("matching_synack")
+                        if synack and synack.get("capture_offset_ms") is not None:
+                            if float(synack["capture_offset_ms"]) - syn_off <= horizon_ms:
+                                synack_cnt += 1
+                        fack = s.get("matching_final_ack")
+                        hs_in_h = (
+                            s.get("handshake") == "VERIFIED"
+                            and fack is not None
+                            and fack.get("capture_offset_ms") is not None
+                            and (float(fack["capture_offset_ms"]) - syn_off) <= horizon_ms
+                        )
+                        if hs_in_h:
+                            ver_hs_cnt += 1
+                        else:
+                            t_pkts = s.get("termination_packets") or []
+                            has_rst = any(
+                                p.get("kind") == "RST"
+                                and p.get("capture_offset_ms") is not None
+                                and (float(p["capture_offset_ms"]) - syn_off) <= horizon_ms
+                                for p in t_pkts
+                            )
+                            has_fin = any(
+                                p.get("kind") == "FIN"
+                                and p.get("capture_offset_ms") is not None
+                                and (float(p["capture_offset_ms"]) - syn_off) <= horizon_ms
+                                for p in t_pkts
+                            )
+                            if has_rst:
+                                rst_no_hs_cnt += 1
+                            elif has_fin:
+                                fin_no_hs_cnt += 1
+                            else:
+                                unres_cnt += 1
+
+                    for s, _ in excluded:
+                        if s.get("handshake") == "VERIFIED":
+                            excl_full_hs += 1
+
+                    rows_out.append({
+                        "schema_version": B3_OBS_WINDOW_SCHEMA,
+                        "campaign": c_label,
+                        "scenario_id": sc,
+                        "browser": br,
+                        "horizon_ms": horizon_ms,
+                        "planned_streams": planned_streams,
+                        "applicable_streams": len(applicable),
+                        "streams_missing_initial_syn": missing_syn_cnt,
+                        "eligible_horizon_streams": elig_n,
+                        "excluded_short_window_streams": excl_n,
+                        "synack_observed_within_horizon": synack_cnt,
+                        "verified_handshake_within_horizon": ver_hs_cnt,
+                        "verified_handshake_within_horizon_pct": round(100.0 * ver_hs_cnt / elig_n, 2) if elig_n else None,
+                        "no_verified_hs_within_horizon": elig_n - ver_hs_cnt,
+                        "directional_rst_without_hs_within_horizon": rst_no_hs_cnt,
+                        "directional_fin_without_hs_within_horizon": fin_no_hs_cnt,
+                        "unresolved_within_horizon": unres_cnt,
+                        "unresolved_within_horizon_pct": round(100.0 * unres_cnt / elig_n, 2) if elig_n else None,
+                        "eligible_full_capture_verified_hs_pct": round(100.0 * elig_full_hs / elig_n, 2) if elig_n else None,
+                        "excluded_full_capture_verified_hs_pct": round(100.0 * excl_full_hs / excl_n, 2) if excl_n else None,
+                        "followup_metric_semantics": "OBSERVED_PACKET_SPAN_FOLLOWUP_PROXY",
+                        "selection_effect_scope": "RETROSPECTIVE_CONDITIONED_ON_FULL_CAPTURE_PACKET_SPAN",
+                        "recorder_cutoff_known": False,
+                        "provenance_limitation": "EXACT_RECORDER_CUTOFF_UNAVAILABLE; followup_bound uses pcap_span_ms - initial_syn_ms (observed packet-span follow-up proxy, not exact recorder observation duration). Selected subsets are not unbiased population handshake probabilities.",
+                    })
+    return rows_out
+
+
+def _compute_b3_missingness_sensitivity(
+    hist: Dict[str, Any],
+    part: Dict[str, Any],
+    n11_data: Optional[Dict[str, Any]],
+    n12c_data: Optional[Dict[str, Any]],
+    dist_rows: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    rows_out: List[Dict[str, Any]] = []
+    dist_idx = {
+        (r["campaign"], r["metric_id"], r["group_type"], r["scenario_id"], r["browser"]): r
+        for r in dist_rows
+    }
+
+    priority_targets = [
+        ("cad_ms", "CELL", "S4", "firefox"),
+        ("cad_ms", "CELL", "S4", "google-chrome"),
+        ("cad_ms", "SCENARIO", "S4", "ALL"),
+        ("t_connect_ms", "SCENARIO", "S5", "ALL"),
+        ("t_connect_ms", "OVERALL", "ALL", "ALL"),
+    ]
+    if n11_data is not None:
+        for nm, _, _, _, _ in B3_N11_METRICS_SPEC:
+            priority_targets.append((nm, "SCENARIO", "S6", "ALL"))
+            priority_targets.append((nm, "OVERALL", "ALL", "ALL"))
+
+    for metric_id, gtype, sc, br in priority_targets:
+        for c_label in ("historical", "partner"):
+            r = dist_idx.get((c_label, metric_id, gtype, sc, br))
+            if r is None:
+                continue
+            rows_out.append({
+                "schema_version": B3_MISSINGNESS_SCHEMA,
+                "campaign": c_label,
+                "analysis_target": f"{metric_id}_{gtype}_{sc}_{br}",
+                "metric_id": metric_id,
+                "group_type": gtype,
+                "scenario_id": sc,
+                "browser": br,
+                "planned_denominator": r["planned_trials"],
+                "structurally_inapplicable_count": r["structurally_inapplicable_count"],
+                "applicable_denominator": r["eligible_count"],
+                "complete_case_n": r["usable_n"],
+                "excluded_unexpected_missing": r["unexpected_missing_count"],
+                "missingness_reason_codes": r["missingness_reasons"] or "NONE",
+                "complete_case_p50": r["p50"],
+                "complete_case_p95": r["p95"],
+                "worst_case_low": None,
+                "worst_case_high": None,
+                "sensitivity_status": "COMPLETE_CASE_ONLY_NO_LATENCY_IMPUTATION",
+                "limitation_note": "Continuous latency missingness is not imputed; MCAR has not been established.",
+            })
+
+    # S5 stream follow-up missingness sensitivity: separate observed verified-handshake
+    # proportions from partial-identification bounds on underlying connection outcomes.
+    if n12c_data is not None:
+        camp_map = {"historical": hist, "partner": part}
+        for c_label in ("historical", "partner"):
+            s5_tids = [tr["trial_id"] for tr in camp_map[c_label]["valid_attempts"] if tr["scenario_id"] == "S5"]
+            s5_streams = [s for tid in s5_tids for s in n12c_data["streams_by_tid"][c_label].get(tid, [])]
+            tot = len(s5_streams)
+            complete_records = sum(1 for s in s5_streams if s.get("availability", "PACKET_WINDOW_OBSERVED") == "PACKET_WINDOW_OBSERVED")
+            indet_records = tot - complete_records
+            ver_hs = sum(1 for s in s5_streams if s.get("handshake") == "VERIFIED")
+            dir_term = sum(
+                1 for s in s5_streams
+                if s.get("handshake") != "VERIFIED"
+                and (
+                    s.get("pre_establishment_followup") == "DIRECTIONAL_RST_OR_FIN_OBSERVED"
+                    or bool(s.get("termination_packets"))
+                )
+            )
+            unres = sum(
+                1 for s in s5_streams
+                if s.get("handshake") != "VERIFIED"
+                and s.get("pre_establishment_followup") in ("UNRESOLVED_AT_OBSERVATION_BOUNDARY", "UNRESOLVED_NO_DIRECTIONAL_EVIDENCE")
+                and not s.get("termination_packets")
+            )
+            unknown_underlying = dir_term + unres + indet_records
+
+            rows_out.append({
+                "schema_version": B3_MISSINGNESS_SCHEMA,
+                "campaign": c_label,
+                "analysis_target": "s5_stream_observed_verified_handshake_pct",
+                "metric_id": "s5_stream_observed_verified_handshake_pct",
+                "group_type": "SCENARIO",
+                "scenario_id": "S5",
+                "browser": "ALL",
+                "planned_denominator": tot,
+                "structurally_inapplicable_count": 0,
+                "applicable_denominator": complete_records,
+                "complete_case_n": complete_records,
+                "excluded_unexpected_missing": indet_records,
+                "missingness_reason_codes": f"UNRESOLVED_AT_OBSERVATION_BOUNDARY:{unres};DIRECTIONAL_TERM_NO_HS:{dir_term}",
+                "complete_case_p50": round(100.0 * ver_hs / complete_records, 2) if complete_records > 0 else None,
+                "complete_case_p95": None,
+                "worst_case_low": None,
+                "worst_case_high": None,
+                "sensitivity_status": "OBSERVED_EVENT_PROPORTION_COMPLETE_RECORDS",
+                "limitation_note": f"Observed verified handshakes={ver_hs}/{complete_records} complete stream records; {unres} streams remain unresolved at the observation boundary.",
+            })
+            rows_out.append({
+                "schema_version": B3_MISSINGNESS_SCHEMA,
+                "campaign": c_label,
+                "analysis_target": "s5_stream_underlying_handshake_outcome_bounds_pct",
+                "metric_id": "s5_stream_underlying_handshake_outcome_bounds_pct",
+                "group_type": "SCENARIO",
+                "scenario_id": "S5",
+                "browser": "ALL",
+                "planned_denominator": tot,
+                "structurally_inapplicable_count": 0,
+                "applicable_denominator": tot,
+                "complete_case_n": ver_hs,
+                "excluded_unexpected_missing": unknown_underlying,
+                "missingness_reason_codes": f"UNRESOLVED_AT_OBSERVATION_BOUNDARY:{unres};DIRECTIONAL_TERM_NO_HS:{dir_term};INDETERMINATE_RECORD:{indet_records}",
+                "complete_case_p50": round(100.0 * ver_hs / tot, 2) if tot > 0 else None,
+                "complete_case_p95": None,
+                "worst_case_low": round(100.0 * ver_hs / tot, 2) if tot > 0 else None,
+                "worst_case_high": round(100.0 * (ver_hs + unknown_underlying) / tot, 2) if tot > 0 else None,
+                "sensitivity_status": "PARTIAL_IDENTIFICATION_UNDERLYING_OUTCOME" if tot > 0 else "UNAVAILABLE",
+                "limitation_note": f"Partial-identification bounds for underlying handshake completion: resolved_positive={ver_hs}, confirmed_negative=0 (directional RST/FIN={dir_term} not assumed negative), unknown={unknown_underlying} of {tot} streams.",
+            })
+    return rows_out
+
+
+def _compute_b3_cad_applicability(hist: Dict[str, Any], part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build complete trial-level vs stratum-level CAD applicability table."""
+    rows_out: List[Dict[str, Any]] = []
+    camp_map = {"historical": hist, "partner": part}
+    for c_label in ("historical", "partner"):
+        camp = camp_map[c_label]
+        for gtype, sc, br in _group_cells():
+            t_rows = _filter_rows(camp["valid_attempts"], sc, br)
+            planned_n = len(t_rows)
+            usable = 0
+            inapp = 0
+            unexp = 0
+            for tr in t_rows:
+                v, nr = _get_b3_metric_value("cad_ms", "HAPPY_EYEBALLS_CAD", c_label, camp, tr, None)
+                if v is not None:
+                    usable += 1
+                elif nr in N11_STRUCTURAL_INAPPLICABLE_REASONS:
+                    inapp += 1
+                else:
+                    unexp += 1
+            if gtype == "CELL":
+                all_strata = 1
+                elig_strata = 0 if inapp == planned_n else 1
+                obs_strata = 1 if usable > 0 else 0
+            else:
+                scs = [sc] if gtype == "SCENARIO" else SCENARIOS_ORDER
+                brs = [br] if gtype == "BROWSER" else BROWSERS_ORDER
+                all_strata = len(scs) * len(brs)
+                elig_strata = 0
+                obs_strata = 0
+                for s_i in scs:
+                    for b_i in brs:
+                        sub = _filter_rows(camp["valid_attempts"], s_i, b_i)
+                        sub_in = sum(1 for tr in sub if _get_b3_metric_value("cad_ms", "HAPPY_EYEBALLS_CAD", c_label, camp, tr, None)[1] in N11_STRUCTURAL_INAPPLICABLE_REASONS)
+                        sub_us = sum(1 for tr in sub if _get_b3_metric_value("cad_ms", "HAPPY_EYEBALLS_CAD", c_label, camp, tr, None)[0] is not None)
+                        if sub_in < len(sub):
+                            elig_strata += 1
+                        if sub_us > 0:
+                            obs_strata += 1
+            rows_out.append({
+                "schema_version": B3_DIST_SCHEMA,
+                "campaign": c_label,
+                "group_type": gtype,
+                "scenario_id": sc,
+                "browser": br,
+                "planned_valid_trials": planned_n,
+                "structurally_applicable_trials": planned_n - inapp,
+                "structurally_inapplicable_trials": inapp,
+                "unexpectedly_missing_trials": unexp,
+                "usable_cad_measurements": usable,
+                "all_planned_strata": all_strata,
+                "contractually_eligible_strata": elig_strata,
+                "observed_applicable_strata": obs_strata,
+                "missing_required_strata": max(0, elig_strata - obs_strata),
+                "stratum_eligibility_status": "STRATUM_STRUCTURALLY_INAPPLICABLE" if elig_strata == 0 else ("COMPLETE_ELIGIBLE_STRATA" if obs_strata == elig_strata else "PARTIAL_ELIGIBLE_STRATA"),
+            })
+    return rows_out
+
+
+def _generate_b3_figures(
+    output_dir: Path,
+    ecdf_rows: List[Dict[str, Any]],
+    dist_rows: List[Dict[str, Any]],
+    tail_rows: List[Dict[str, Any]],
+    obs_win_rows: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    fig_dir = output_dir / "figures_b3"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    figs_meta: List[Dict[str, Any]] = []
+
+    def _svg_step_ecdf(series_list: List[Tuple[str, str, List[Tuple[float, float]]]], title: str, x_label: str, out_svg: Path) -> None:
+        W, H = 820, 440
+        pad_l, pad_r, pad_t, pad_b = 75, 30, 55, 65
+        pw, ph = W - pad_l - pad_r, H - pad_t - pad_b
+        all_x = [x for _, _, pts in series_list for x, _ in pts]
+        xmin = min(all_x) if all_x else 0.0
+        xmax = max(all_x) if all_x else 1.0
+        if xmax <= xmin:
+            xmax = xmin + 1.0
+
+        def sx(v: float) -> float:
+            return pad_l + (v - xmin) / (xmax - xmin) * pw
+
+        def sy(v: float) -> float:
+            return pad_t + (1.0 - v) * ph
+
+        parts = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" style="background:#ffffff;font-family:Arial,sans-serif">',
+            f'<text x="{W/2}" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#111">{title}</text>',
+            f'<rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}" fill="none" stroke="#333" stroke-width="1"/>',
+        ]
+        for ytick in (0.0, 0.25, 0.5, 0.75, 1.0):
+            yy = sy(ytick)
+            parts.append(f'<line x1="{pad_l}" y1="{yy:.2f}" x2="{pad_l+pw}" y2="{yy:.2f}" stroke="#e5e7eb" stroke-width="1"/>')
+            parts.append(f'<text x="{pad_l-8}" y="{yy+4:.2f}" text-anchor="end" font-size="11" fill="#333">{ytick:.2f}</text>')
+        for i in range(6):
+            xv = xmin + (xmax - xmin) * i / 5.0
+            xx = sx(xv)
+            parts.append(f'<line x1="{xx:.2f}" y1="{pad_t}" x2="{xx:.2f}" y2="{pad_t+ph}" stroke="#e5e7eb" stroke-width="1"/>')
+            parts.append(f'<text x="{xx:.2f}" y="{pad_t+ph+18}" text-anchor="middle" font-size="11" fill="#333">{xv:.1f}</text>')
+        parts.append(f'<text x="{pad_l+pw/2}" y="{H-16}" text-anchor="middle" font-size="12" fill="#111">{x_label}</text>')
+        parts.append(f'<text x="20" y="{pad_t+ph/2}" text-anchor="middle" font-size="12" fill="#111" transform="rotate(-90 20 {pad_t+ph/2})">Empirical Cumulative Probability</text>')
+
+        for idx, (label, color, pts) in enumerate(series_list):
+            if not pts:
+                continue
+            d_cmds = [f"M {sx(pts[0][0]):.2f} {sy(0.0):.2f}", f"L {sx(pts[0][0]):.2f} {sy(pts[0][1]):.2f}"]
+            for k in range(1, len(pts)):
+                d_cmds.append(f"L {sx(pts[k][0]):.2f} {sy(pts[k-1][1]):.2f}")
+                d_cmds.append(f"L {sx(pts[k][0]):.2f} {sy(pts[k][1]):.2f}")
+            parts.append(f'<path d="{" ".join(d_cmds)}" fill="none" stroke="{color}" stroke-width="2.2"/>')
+            ly = pad_t + 16 + idx * 18
+            parts.append(f'<line x1="{pad_l+pw-240}" y1="{ly}" x2="{pad_l+pw-220}" y2="{ly}" stroke="{color}" stroke-width="2.5"/>')
+            parts.append(f'<text x="{pad_l+pw-214}" y="{ly+4}" font-size="11" fill="#111">{label}</text>')
+
+        parts.append("</svg>")
+        out_svg.write_text("\n".join(parts) + "\n", encoding="utf-8")
+
+    def _get_pts(camp: str, m_id: str, gtype: str, sc: str, br: str) -> Tuple[List[Tuple[float, float]], int]:
+        rows = [
+            r for r in ecdf_rows
+            if r["campaign"] == camp and r["metric_id"] == m_id and r["group_type"] == gtype and r["scenario_id"] == sc and r["browser"] == br
+        ]
+        n = rows[0]["usable_n"] if rows else 0
+        return [(float(r["x_ms"]), float(r["ecdf_y"])) for r in rows], n
+
+    # Fig 1: S4 Chrome & Firefox CAD ECDF
+    f1_series = []
+    for camp, col_c, col_f in (("historical", "#1f77b4", "#2ca02c"), ("partner", "#d62728", "#ff7f0e")):
+        pts_c, nc = _get_pts(camp, "cad_ms", "CELL", "S4", "google-chrome")
+        pts_f, nf = _get_pts(camp, "cad_ms", "CELL", "S4", "firefox")
+        f1_series.append((f"{camp} Chrome (n={nc})", col_c, pts_c))
+        f1_series.append((f"{camp} Firefox (n={nf})", col_f, pts_f))
+    p1 = fig_dir / "fig_b3_1_s4_cad_ecdf.svg"
+    _svg_step_ecdf(f1_series, "S4 CAD Empirical CDFs by Browser and Campaign (No Smoothing)", "CAD (ms)", p1)
+
+    # Fig 2: S5 t_connect_ms ECDF (browser-specific + pooled mixture)
+    f2_series = []
+    for camp, col_c, col_f, col_p in (("historical", "#1f77b4", "#2ca02c", "#111827"), ("partner", "#d62728", "#ff7f0e", "#6b7280")):
+        pts_c, nc = _get_pts(camp, "t_connect_ms", "CELL", "S5", "google-chrome")
+        pts_f, nf = _get_pts(camp, "t_connect_ms", "CELL", "S5", "firefox")
+        pts_p, np_ = _get_pts(camp, "t_connect_ms", "SCENARIO", "S5", "ALL")
+        f2_series.append((f"{camp} Chrome (n={nc})", col_c, pts_c))
+        f2_series.append((f"{camp} Firefox (n={nf})", col_f, pts_f))
+        f2_series.append((f"{camp} Pooled Mixture (n={np_})", col_p, pts_p))
+    p2 = fig_dir / "fig_b3_2_s5_tconnect_ecdf.svg"
+    _svg_step_ecdf(f2_series, "S5 T_connect Empirical CDFs (Browser Cells vs Pooled Mixture)", "t_connect_ms (ms)", p2)
+
+    # Fig 3: S6 N1.1 DNS ECDF (AAAA & query-to-first-byte)
+    f3_series = []
+    for camp, c1, c2 in (("historical", "#1f77b4", "#2ca02c"), ("partner", "#d62728", "#ff7f0e")):
+        pts1, n1 = _get_pts(camp, "dns_aaaa_transaction_latency_ms", "SCENARIO", "S6", "ALL")
+        pts2, n2 = _get_pts(camp, "dns_query_to_primary_response_first_byte_ms", "SCENARIO", "S6", "ALL")
+        f3_series.append((f"{camp} N1.1 AAAA (n={n1})", c1, pts1))
+        f3_series.append((f"{camp} N1.1 Query->1stByte (n={n2})", c2, pts2))
+    p3 = fig_dir / "fig_b3_3_s6_n11_dns_ecdf.svg"
+    _svg_step_ecdf(f3_series, "S6 N1.1 Transaction-Correlated DNS Empirical CDFs (Pooled Mixture)", "Duration (ms)", p3)
+
+    # Fig 4: Representative Tail Estimate Comparison with explicit UNBOUNDED status
+    p4 = fig_dir / "fig_b3_4_tail_uncertainty.svg"
+    sel_tail = [
+        r for r in tail_rows
+        if r["comparison_type"] == "SINGLE_CAMPAIGN"
+        and r["metric_id"] == "cad_ms"
+        and r["scenario_id"] == "S4"
+        and r["group_type"] == "CELL"
+        and r["quantile_name"] in ("p50", "p95")
+    ]
+    W, H = 820, 400
+    pad_l, pad_r, pad_t, pad_b = 180, 40, 55, 50
+    pw, ph = W - pad_l - pad_r, H - pad_t - pad_b
+    max_v = max([r["point_estimate"] or 0.0 for r in sel_tail] + [r["order_stat_ci_high"] or 0.0 for r in sel_tail] + [1.0])
+    svg4 = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" style="background:#ffffff;font-family:Arial,sans-serif">',
+        f'<text x="{W/2}" y="28" text-anchor="middle" font-size="14" font-weight="bold" fill="#111">S4 CAD Tail Estimates (p50, p95) &amp; Order-Statistic CI Status</text>',
+        f'<rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}" fill="none" stroke="#333" stroke-width="1"/>',
+    ]
+    for idx, r in enumerate(sel_tail):
+        yy = pad_t + (idx + 0.5) * (ph / max(1, len(sel_tail)))
+        lbl = f"{r['campaign']} {r['browser']} {r['quantile_name']} (n={r['usable_n']})"
+        svg4.append(f'<text x="{pad_l-8}" y="{yy+4:.1f}" text-anchor="end" font-size="11" fill="#111">{lbl}</text>')
+        pt = r["point_estimate"]
+        if pt is not None:
+            px = pad_l + (pt / max_v) * (pw * 0.75)
+            svg4.append(f'<circle cx="{px:.1f}" cy="{yy:.1f}" r="4.5" fill="#1f77b4"/>')
+            lo, hi = r["order_stat_ci_low"], r["order_stat_ci_high"]
+            if lo is not None and hi is not None:
+                lx = pad_l + (lo / max_v) * (pw * 0.75)
+                hx = pad_l + (hi / max_v) * (pw * 0.75)
+                svg4.append(f'<line x1="{lx:.1f}" y1="{yy:.1f}" x2="{hx:.1f}" y2="{yy:.1f}" stroke="#1f77b4" stroke-width="2"/>')
+                svg4.append(f'<text x="{hx+8:.1f}" y="{yy+4:.1f}" font-size="10" fill="#333">{pt:.1f} [{lo:.1f}, {hi:.1f}]</text>')
+            else:
+                svg4.append(f'<text x="{px+10:.1f}" y="{yy+4:.1f}" font-size="10" fill="#b91c1c">{pt:.1f} ms ({r["order_stat_ci_status"]})</text>')
+    svg4.append("</svg>")
+    p4.write_text("\n".join(svg4) + "\n", encoding="utf-8")
+
+    # Fig 5: S4 & S5 Observation-Window Sensitivity
+    p5 = fig_dir / "fig_b3_5_obs_window_sensitivity.svg"
+    s45_obs = [r for r in obs_win_rows if r["scenario_id"] in ("S4", "S5") and r["browser"] == "ALL"]
+    obs_series = []
+    for sc, camp, col in (("S4", "historical", "#1f77b4"), ("S4", "partner", "#d62728"), ("S5", "historical", "#2ca02c"), ("S5", "partner", "#ff7f0e")):
+        pts = [
+            (float(r["horizon_ms"]), float(r["verified_handshake_within_horizon_pct"] or 0.0) / 100.0)
+            for r in s45_obs if r["scenario_id"] == sc and r["campaign"] == camp
+        ]
+        obs_series.append((f"{sc} {camp} Verified HS", col, pts))
+    _svg_step_ecdf(obs_series, "S4 &amp; S5 Observation-Window Sensitivity (Verified Handshake Rate vs Horizon)", "Stream-Relative Horizon H (ms)", p5)
+
+    for svg_p in (p1, p2, p3, p4, p5):
+        png_p = svg_p.with_suffix(".png")
+        try:
+            subprocess.run(
+                ["google-chrome", "--headless", "--disable-gpu", "--no-sandbox", f"--screenshot={png_p}", "--window-size=900,520", str(svg_p)],
+                check=False,
+                capture_output=True,
+                timeout=15,
+            )
+        except Exception:
+            pass
+        figs_meta.append({
+            "svg_file": f"figures_b3/{svg_p.name}",
+            "png_file": f"figures_b3/{png_p.name}" if png_p.exists() else None,
+            "svg_sha256": _sha256_file(svg_p),
+        })
+
+    prov_p = output_dir / "b3_figure_provenance.json"
+    prov_p.write_text(json.dumps({"schema_version": B3_DIST_SCHEMA, "figures": figs_meta}, indent=2) + "\n", encoding="utf-8")
+    return {"provenance_path": prov_p, "figures": figs_meta}
+
+
 def run_analysis(
     historical_raw_dir: Path,
     historical_derived_dir: Path,
@@ -1114,16 +2546,29 @@ def run_analysis(
     n_boot: int = 2000,
     seed: int = 20261203,
     generate_figures: bool = True,
+    n11_dir: Optional[Path] = None,
+    n12c_dir: Optional[Path] = None,
+    distributional_analysis: bool = False,
 ) -> Dict[str, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     scenarios_meta = _parse_scenarios_yaml(scenarios_yaml)
     hist = _prepare_campaign_records(historical_derived_dir, historical_raw_dir, "historical")
     part = _prepare_campaign_records(partner_derived_dir, partner_raw_dir, "partner")
 
+    n11_data = _load_n11_evidence(n11_dir, hist, part) if n11_dir is not None else None
+    n12c_data = _load_n12c_evidence(n12c_dir, hist, part) if n12c_dir is not None else None
+    evidence_aware = (n11_data is not None) or (n12c_data is not None)
+    if n11_data is not None and n12c_data is not None:
+        analysis_mode = "EVIDENCE_AWARE"
+    elif evidence_aware:
+        analysis_mode = "PARTIAL_EVIDENCE_AWARE"
+    else:
+        analysis_mode = "LEGACY_ONLY"
+
     r1_rows = _compute_r1_outcomes(hist, part)
     r2_rows = _compute_r2_timing_summary(hist, part)
-    r3_bin_rows = _compute_r3_binary(hist, part)
-    r3_cont_rows = _compute_r3_continuous(hist, part, n_boot=n_boot, seed=seed)
+    r3_bin_rows = _compute_r3_binary(hist, part, evidence_aware=evidence_aware)
+    r3_cont_rows = _compute_r3_continuous(hist, part, n_boot=n_boot, seed=seed, evidence_aware=evidence_aware)
     s5_trial_rows, s5_stream_rows = _compute_s5_dedicated(hist, part, n_boot=n_boot, seed=seed)
     s5_causal_rows = _compute_s5_causal_mechanisms(hist, part)
     trial_level_rows = _build_trial_level_table(hist, part)
@@ -1135,6 +2580,11 @@ def run_analysis(
     }
 
     provenance_bundle = _collect_research_provenance(scenarios_yaml, hist, part, seed, n_boot)
+    provenance_bundle["analysis_mode"] = analysis_mode
+    provenance_bundle["evidence_contracts"] = {
+        "n11_dns_schema": N11_SCHEMA if n11_data is not None else None,
+        "n12c_stream_schema": N12C_SCHEMA if n12c_data is not None else None,
+    }
 
     upstream_details = {
         "t_connect_ms": ("Primary winning flow TCP SYN", "Primary winning flow final ACK", "Requires hs_completed=True and t_final_ack", "PCAP libpcap epoch", "tshark tcp.stream correlation", "Null if incomplete/reset; never coerced to 0", "Identical e9a2115 rederived/1.1.0 dissect_pcap formula"),
@@ -1206,6 +2656,60 @@ def run_analysis(
     p_all = output_dir / "comparative_analysis_results.json"
     p_all.write_text(json.dumps(full_json, indent=2) + "\n", encoding="utf-8")
     artifacts["comparative_analysis_results.json"] = p_all
+
+    if evidence_aware:
+        n11_sum_rows = _compute_n11_dns_summary(n11_data, hist, part) if n11_data is not None else []
+        n11_comp_rows = _compute_n11_dns_comparison(n11_data, hist, part, n_boot=n_boot, seed=seed) if n11_data is not None else []
+        n12c_str_rows, n12c_win_rows, n12c_s5_rows = (
+            _compute_n12c_summaries(n12c_data, hist, part, n_boot=n_boot, seed=seed)
+            if n12c_data is not None else ([], [], [])
+        )
+        for fname, rows in [
+            ("n11_dns_summary.csv", n11_sum_rows),
+            ("n11_dns_statistical_comparison.csv", n11_comp_rows),
+            ("n12c_stream_evidence_summary.csv", n12c_str_rows),
+            ("n12c_observation_window_summary.csv", n12c_win_rows),
+            ("n12c_s5_stream_comparison.csv", n12c_s5_rows),
+        ]:
+            if rows:
+                p_ea = output_dir / fname
+                _write_csv(p_ea, rows)
+                artifacts[fname] = p_ea
+
+        ea_json = {
+            "schema_version": "ps028-comparative-evidence-aware-v2",
+            "analysis_mode": analysis_mode,
+            "evidence_contracts": provenance_bundle["evidence_contracts"],
+            "statistical_methodology": {
+                "observational_unit_trial": "trial",
+                "observational_unit_stream": "whole_trial_cluster_bootstrap",
+                "pairing_status": "unpaired_campaigns",
+                "pooled_inference_policy": "unstratified_pooled_mwu_suppressed_stratified_bootstrap_retained",
+                "multiple_comparison_policy": "bh_fdr_per_metric_14_cells_no_studywide_fdr",
+                "bh_fdr_dependence_note": "BH-FDR controls expected false discovery proportion within each 14-cell family under independence or PRDS; does not establish study-wide FDR across all metrics.",
+                "mann_whitney_interpretation": "Rank-based distributional comparison; not a direct test of median equality or general proof of stochastic dominance.",
+                "tcp_termination_interpretation": "DIRECTIONAL_RST_OR_FIN_OBSERVED denotes streams without verified handshake completion that have directional RST or FIN packet evidence; it does not establish confirmed TCP failure, browser abandonment, or definitive timeout cause.",
+                "bootstrap_iterations": n_boot,
+                "bootstrap_seed": seed,
+            },
+            "n13_socket_reference_boundary": {
+                "pooled_with_browser_campaigns": False,
+                "note": "N1.3-B S5 socket-probe experiment is preserved separately and never pooled into browser campaign statistics.",
+            },
+            "r1_outcomes": r1_rows,
+            "r3_binary": r3_bin_rows,
+            "r3_continuous": r3_cont_rows,
+            "n11_dns_summary": n11_sum_rows,
+            "n11_dns_comparison": n11_comp_rows,
+            "n12c_stream_summary": n12c_str_rows,
+            "n12c_observation_windows": n12c_win_rows,
+            "n12c_s5_stream_comparison": n12c_s5_rows,
+            "s5_trial_level": s5_trial_rows,
+            "s5_stream_level": s5_stream_rows,
+        }
+        p_ea_json = output_dir / "evidence_aware_comparative_results.json"
+        p_ea_json.write_text(json.dumps(ea_json, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        artifacts["evidence_aware_comparative_results.json"] = p_ea_json
 
     # S4 CAD summary for R-C1 & F4 S5 dynamic wording
     s4_cad = next((r for r in r3_cont_rows if r["metric_id"] == "cad_ms" and r["scenario_id"] == "S4" and r["group_type"] == "SCENARIO"), None)
@@ -1308,6 +2812,83 @@ def run_analysis(
             artifacts[fmeta["svg_file"]] = output_dir / fmeta["svg_file"]
             artifacts[fmeta["png_file"]] = output_dir / fmeta["png_file"]
 
+    if distributional_analysis:
+        b3_methodology = _build_b3_methodology(n_boot=n_boot, seed=seed)
+        p_b3_meth = output_dir / "methodology.json"
+        p_b3_meth.write_text(json.dumps(b3_methodology, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        artifacts["methodology.json"] = p_b3_meth
+
+        ecdf_rows, dist_rows, tail_rows = _compute_b3_ecdf_and_distributions(
+            hist=hist,
+            part=part,
+            n11_data=n11_data,
+            n_boot=n_boot,
+            seed=seed,
+        )
+        obs_win_rows = (
+            _compute_b3_observation_window_sensitivity(n12c_data=n12c_data, hist=hist, part=part)
+            if n12c_data is not None else []
+        )
+        miss_rows = _compute_b3_missingness_sensitivity(
+            hist=hist,
+            part=part,
+            n11_data=n11_data,
+            n12c_data=n12c_data,
+            dist_rows=dist_rows,
+        )
+
+        cad_app_rows = _compute_b3_cad_applicability(hist=hist, part=part)
+
+        for fname, rows in [
+            ("ecdf_points.csv", ecdf_rows),
+            ("distribution_summary.csv", dist_rows),
+            ("tail_uncertainty.csv", tail_rows),
+            ("observation_window_sensitivity.csv", obs_win_rows),
+            ("missingness_sensitivity.csv", miss_rows),
+            ("cad_applicability.csv", cad_app_rows),
+        ]:
+            if rows:
+                p_b3 = output_dir / fname
+                _write_csv(p_b3, rows)
+                artifacts[fname] = p_b3
+
+        b3_json = {
+            "schema_version": B3_RESULTS_SCHEMA,
+            "analysis_mode": analysis_mode,
+            "methodology_schema": B3_METHODOLOGY_SCHEMA,
+            "provenance": {
+                "research_git_commit": provenance_bundle["research_git_commit"],
+                "research_git_branch": provenance_bundle["research_git_branch"],
+                "historical_manifest_sha256": hist["manifest_info"]["manifest_sha256"],
+                "partner_manifest_sha256": part["manifest_info"]["manifest_sha256"],
+                "bootstrap_iterations": n_boot,
+                "bootstrap_seed": seed,
+            },
+            "n13_socket_reference_boundary": b3_methodology["observational_units"]["n13_socket_probe_separation"],
+            "cad_applicability": cad_app_rows,
+            "distribution_summary": dist_rows,
+            "tail_uncertainty": tail_rows,
+            "observation_window_sensitivity": obs_win_rows,
+            "missingness_sensitivity": miss_rows,
+        }
+        p_b3_json = output_dir / "distributional_research_results.json"
+        p_b3_json.write_text(json.dumps(b3_json, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        artifacts["distributional_research_results.json"] = p_b3_json
+
+        if generate_figures:
+            b3_fig_res = _generate_b3_figures(
+                output_dir=output_dir,
+                ecdf_rows=ecdf_rows,
+                dist_rows=dist_rows,
+                tail_rows=tail_rows,
+                obs_win_rows=obs_win_rows,
+            )
+            artifacts["b3_figure_provenance.json"] = b3_fig_res["provenance_path"]
+            for fm in b3_fig_res["figures"]:
+                artifacts[fm["svg_file"]] = output_dir / fm["svg_file"]
+                if fm["png_file"]:
+                    artifacts[fm["png_file"]] = output_dir / fm["png_file"]
+
     sum_lines = [f"{_sha256_file(p)}  {name}" for name, p in sorted(artifacts.items())]
     p_sums = output_dir / "SHA256SUMS"
     p_sums.write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
@@ -1326,6 +2907,9 @@ def main() -> int:
     parser.add_argument("--bootstrap-iters", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=20261203)
     parser.add_argument("--skip-figures", action="store_true")
+    parser.add_argument("--n11-dir", type=Path, default=None)
+    parser.add_argument("--n12c-dir", type=Path, default=None)
+    parser.add_argument("--distributional", action="store_true")
     args = parser.parse_args()
 
     artifacts = run_analysis(
@@ -1338,6 +2922,9 @@ def main() -> int:
         n_boot=args.bootstrap_iters,
         seed=args.seed,
         generate_figures=not args.skip_figures,
+        n11_dir=args.n11_dir,
+        n12c_dir=args.n12c_dir,
+        distributional_analysis=args.distributional,
     )
     print(f"[OK] Generated {len(artifacts)} research artifacts in {args.output_dir}")
     return 0

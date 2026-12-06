@@ -136,28 +136,32 @@ def compute_agresti_caffo_diff_ci(
 ) -> Tuple[float, float, float]:
     """
     Computes Agresti-Caffo confidence interval for the difference of two independent
-    binomial proportions (p2 - p1).
-    Used in Two One-Sided Tests (TOST) for winning-family proportion equivalence.
-    Returns (diff, ci_lower, ci_upper).
+    binomial proportions (p2 - p1, i.e., partner minus baseline).
+    Used in Two One-Sided Tests (TOST, alpha=0.05 for 90% CI) for winning-family equivalence.
+    Returns (raw_diff, ci_lower, ci_upper).
     """
     if n1 <= 0 or n2 <= 0:
-        return (0.0, 0.0, 0.0)
+        raise ValueError(f"Sample denominators must be positive (got n1={n1}, n2={n2})")
+    if not (0 <= k1 <= n1) or not (0 <= k2 <= n2):
+        raise ValueError(f"Invalid success counts k1={k1}/n1={n1}, k2={k2}/n2={n2}")
     p1 = k1 / n1
     p2 = k2 / n2
     diff = p2 - p1
 
-    # Deterministic endpoints with zero sample variance
-    if (k1 == n1 and k2 == n2) or (k1 == 0 and k2 == 0):
-        return (0.0, 0.0, 0.0)
-
-    # Agresti-Caffo +1 adjustment per cell (total +2 per group)
+    # Agresti-Caffo +1 adjustment per cell (total +2 per group), applied consistently
+    # including boundary cases (0/n vs 0/n and n/n vs n/n) without zero-width shortcuts.
     n1_adj = n1 + 2
     n2_adj = n2 + 2
     p1_adj = (k1 + 1) / n1_adj
     p2_adj = (k2 + 1) / n2_adj
     diff_adj = p2_adj - p1_adj
     se = math.sqrt((p1_adj * (1.0 - p1_adj) / n1_adj) + (p2_adj * (1.0 - p2_adj) / n2_adj))
-    z = 1.6448536 if abs(confidence - 0.90) < 0.01 else 1.95996
+    if abs(confidence - 0.90) < 0.01:
+        z = 1.6448536269514722
+    elif abs(confidence - 0.99) < 0.005:
+        z = 2.5758293035489004
+    else:
+        z = 1.959963984540054
     margin = z * se
     ci_lower = max(-1.0, round(diff_adj - margin, 4))
     ci_upper = min(1.0, round(diff_adj + margin, 4))
@@ -172,7 +176,8 @@ def compute_two_sample_bootstrap_median_ci(
     seed: int = 42
 ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
     """
-    Computes two-sample percentile bootstrap confidence interval for the median difference (median(s2) - median(s1)).
+    Computes two-sample percentile bootstrap confidence interval for the median
+    difference (median(s2) - median(s1)) using linear quantile interpolation.
     Uses deterministic PRNG seed for scientific reproducibility.
     Returns (median_diff, ci_lower, ci_upper).
     """
@@ -199,13 +204,16 @@ def compute_two_sample_bootstrap_median_ci(
     if not diffs:
         return (diff, diff, diff)
 
-    diffs.sort()
     alpha = 1.0 - confidence
-    lower_idx = int((alpha / 2.0) * len(diffs))
-    upper_idx = int((1.0 - alpha / 2.0) * len(diffs))
-    lower_idx = max(0, min(lower_idx, len(diffs) - 1))
-    upper_idx = max(0, min(upper_idx, len(diffs) - 1))
-    return (diff, round(diffs[lower_idx], 4), round(diffs[upper_idx], 4))
+    lower_p = (alpha / 2.0) * 100.0
+    upper_p = (1.0 - alpha / 2.0) * 100.0
+    ci_low = compute_percentile(diffs, lower_p)
+    ci_high = compute_percentile(diffs, upper_p)
+    return (
+        diff,
+        round(ci_low, 4) if ci_low is not None else None,
+        round(ci_high, 4) if ci_high is not None else None,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -253,107 +261,173 @@ def load_campaign_trials(campaign_dir: Path) -> Dict[Tuple[str, str], List[Dict[
     return cohorts
 
 
-def extract_cohort_metrics(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """
-    Extracts structured metrics and distributions from a trial cohort list.
-    """
-    t_conn_vals: List[float] = []
-    t_setup_vals: List[float] = []
-    cad_vals: List[float] = []
-    ipv6_wins = 0
-    ipv4_wins = 0
-    total_valid = len(trials)
+def _parse_timing_series(
+    trials: List[Dict[str, Any]],
+    extractor,
+    *,
+    structurally_inapplicable_fn=None,
+) -> Dict[str, Any]:
+    """Extract finite non-negative timing values with explicit missing/malformed accounting."""
+    vals: List[float] = []
+    missing_count = 0
+    malformed_count = 0
+    inapplicable_count = 0
 
     for t in trials:
-        # Schema 1.0.0 vs 1.1.0 reconciliation
+        if structurally_inapplicable_fn is not None and structurally_inapplicable_fn(t):
+            inapplicable_count += 1
+            continue
+        raw = extractor(t)
+        if raw is None:
+            missing_count += 1
+            continue
+        if isinstance(raw, bool):
+            malformed_count += 1
+            continue
+        try:
+            fval = float(raw)
+        except (ValueError, TypeError):
+            malformed_count += 1
+            continue
+        if not math.isfinite(fval) or fval < 0.0:
+            malformed_count += 1
+            continue
+        vals.append(fval)
+
+    applicable = len(trials) - inapplicable_count
+    if applicable == 0:
+        status = "STRUCTURALLY_INAPPLICABLE"
+    elif malformed_count > 0 and len(vals) == 0:
+        status = "MALFORMED"
+    elif len(vals) == 0:
+        status = "MISSING"
+    elif missing_count > 0 or malformed_count > 0:
+        status = "PARTIALLY_MISSING"
+    else:
+        status = "OBSERVED"
+
+    return {
+        "values": vals,
+        "expected_count": len(trials),
+        "applicable_count": applicable,
+        "observed_count": len(vals),
+        "missing_count": missing_count,
+        "malformed_count": malformed_count,
+        "structurally_inapplicable_count": inapplicable_count,
+        "status": status,
+    }
+
+
+def extract_cohort_metrics(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Extracts structured metrics, distributions, and missingness metadata from a trial cohort.
+    """
+    total_valid = len(trials)
+
+    def _get_t_conn(t: Dict[str, Any]):
         metrics = t.get("metrics") or {}
+        net_obs = t.get("network_observations") or {}
+        val = metrics.get("t_connect_ms") if "t_connect_ms" in metrics else t.get("t_connect_ms")
+        if val is None:
+            val = net_obs.get("connection_setup_time_ms")
+            if val is None:
+                val = t.get("connection_setup_time_ms")
+        return val
+
+    def _get_t_setup(t: Dict[str, Any]):
+        metrics = t.get("metrics") or {}
+        val = metrics.get("t_setup_total_ms") if "t_setup_total_ms" in metrics else t.get("t_setup_total_ms")
+        if val is None and "total_duration_ms" in (t.get("timestamps") or {}):
+            val = t["timestamps"].get("total_duration_ms")
+        return val
+
+    def _get_cad(t: Dict[str, Any]):
+        metrics = t.get("metrics") or {}
+        net_obs = t.get("network_observations") or {}
+        val = metrics.get("cad_ms") if "cad_ms" in metrics else metrics.get("connection_attempt_delay_ms")
+        if val is None:
+            val = net_obs.get("cad_observed_ms")
+            if val is None:
+                val = t.get("cad_ms")
+        return val
+
+    def _cad_inapplicable(t: Dict[str, Any]) -> bool:
+        metrics = t.get("metrics") or {}
+        if metrics.get("cad_eligibility") == "STRUCTURALLY_INAPPLICABLE":
+            return True
+        if t.get("cad_eligibility") == "STRUCTURALLY_INAPPLICABLE":
+            return True
+        return False
+
+    t_conn_info = _parse_timing_series(trials, _get_t_conn)
+    t_setup_info = _parse_timing_series(trials, _get_t_setup)
+    cad_info = _parse_timing_series(trials, _get_cad, structurally_inapplicable_fn=_cad_inapplicable)
+
+    ipv6_wins = 0
+    ipv4_wins = 0
+    missing_winners = 0
+    for t in trials:
         net_obs = t.get("network_observations") or {}
         http_out = t.get("http_outcome") or {}
         primary = t.get("primary_flow") or {}
-
-        # 1. t_connect_ms
-        t_conn = metrics.get("t_connect_ms") if "t_connect_ms" in metrics else t.get("t_connect_ms")
-        if t_conn is None:
-            t_conn = net_obs.get("connection_setup_time_ms") or t.get("connection_setup_time_ms")
-        if t_conn is not None:
-            try:
-                t_conn_vals.append(float(t_conn))
-            except (ValueError, TypeError):
-                pass
-
-        # 2. t_setup_total_ms
-        t_setup = metrics.get("t_setup_total_ms") if "t_setup_total_ms" in metrics else t.get("t_setup_total_ms")
-        if t_setup is None and "total_duration_ms" in t.get("timestamps", {}):
-            t_setup = t["timestamps"].get("total_duration_ms")
-        if t_setup is not None:
-            try:
-                t_setup_vals.append(float(t_setup))
-            except (ValueError, TypeError):
-                pass
-
-        # 3. cad_ms
-        cad = metrics.get("cad_ms") if "cad_ms" in metrics else metrics.get("connection_attempt_delay_ms")
-        if cad is None:
-            cad = net_obs.get("cad_observed_ms") or t.get("cad_ms")
-        if cad is not None:
-            try:
-                cad_vals.append(float(cad))
-            except (ValueError, TypeError):
-                pass
-
-        # 4. Winning family
         winner = (
-            http_out.get("winning_address_family") or
-            t.get("winning_family") or
-            primary.get("family") or
-            net_obs.get("winning_family")
+            http_out.get("winning_address_family")
+            or t.get("winning_family")
+            or primary.get("family")
+            or net_obs.get("winning_family")
         )
         if not winner and net_obs.get("classification") in ("DIRECT_IPV6", "FALLBACK_IPV4"):
             winner = "IPv6" if net_obs.get("classification") == "DIRECT_IPV6" else "IPv4"
 
-        if winner:
-            if "6" in str(winner):
-                ipv6_wins += 1
-            elif "4" in str(winner):
-                ipv4_wins += 1
+        if winner and "6" in str(winner):
+            ipv6_wins += 1
+        elif winner and "4" in str(winner):
+            ipv4_wins += 1
+        else:
+            missing_winners += 1
 
-    p_v6, v6_low, v6_high = compute_wilson_ci(ipv6_wins, total_valid)
-    t_conn_med = compute_median(t_conn_vals)
-    t_conn_ci = compute_bootstrap_median_ci(t_conn_vals)
-    t_setup_med = compute_median(t_setup_vals)
-    t_setup_ci = compute_bootstrap_median_ci(t_setup_vals)
+    winner_denom = ipv6_wins + ipv4_wins
+    p_v6, v6_low, v6_high = compute_wilson_ci(ipv6_wins, winner_denom) if winner_denom > 0 else (None, None, None)
+
+    t_conn_vals = t_conn_info["values"]
+    t_setup_vals = t_setup_info["values"]
+    cad_vals = cad_info["values"]
 
     return {
         "trial_count": total_valid,
         "t_connect_ms": {
             "values_count": len(t_conn_vals),
-            "median": t_conn_med,
+            "median": compute_median(t_conn_vals),
             "iqr": compute_iqr(t_conn_vals),
             "p95": compute_percentile(t_conn_vals, 95.0),
-            "ci_95": t_conn_ci,
+            "ci_95": compute_bootstrap_median_ci(t_conn_vals),
             "raw_values": t_conn_vals,
+            "missingness": {k: v for k, v in t_conn_info.items() if k != "values"},
         },
         "t_setup_total_ms": {
             "values_count": len(t_setup_vals),
-            "median": t_setup_med,
+            "median": compute_median(t_setup_vals),
             "iqr": compute_iqr(t_setup_vals),
             "p95": compute_percentile(t_setup_vals, 95.0),
-            "ci_95": t_setup_ci,
+            "ci_95": compute_bootstrap_median_ci(t_setup_vals),
             "raw_values": t_setup_vals,
+            "missingness": {k: v for k, v in t_setup_info.items() if k != "values"},
         },
         "cad_ms": {
             "values_count": len(cad_vals),
             "median": compute_median(cad_vals),
             "iqr": compute_iqr(cad_vals),
             "raw_values": cad_vals,
+            "missingness": {k: v for k, v in cad_info.items() if k != "values"},
         },
         "winning_family": {
             "ipv6_count": ipv6_wins,
             "ipv4_count": ipv4_wins,
-            "total_count": total_valid,
+            "missing_count": missing_winners,
+            "total_count": winner_denom,
             "ipv6_proportion": p_v6,
             "ipv6_wilson_ci_95": (v6_low, v6_high),
-        }
+        },
     }
 
 
@@ -365,32 +439,32 @@ def evaluate_cohort(
     scenario_id: str,
     browser: str,
     baseline_stats: Dict[str, Any],
-    partner_stats: Dict[str, Any]
+    partner_stats: Dict[str, Any],
+    *,
+    delta_abs_margin_override: Optional[float] = None,
+    delta_p_margin_override: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Evaluates replication consistency between baseline and partner for one cohort.
-    Uses Two One-Sided Tests (TOST) with predeclared practical equivalence margins:
-    - Winning family agreement evaluated via 90% Agresti-Caffo CI (TOST alpha=0.05).
-    - Latency equivalence evaluated via 90% two-sample bootstrap median CI (TOST alpha=0.05, seed=42).
-    - Reports winning-family agreement separately from latency equivalence.
+    Evaluates replication consistency between unpaired baseline and partner cohorts.
+    Uses Two One-Sided Tests (TOST, alpha=0.05 -> 90% CI) with predeclared margins:
+    - Winning family agreement via 90% Agresti-Caffo CI (strictly inside (-delta_p, +delta_p)).
+    - Connection latency equivalence via 90% two-sample bootstrap median CI (strictly inside (-delta_abs, +delta_abs)).
     Classifies into: REPLICATED, SYSTEMATIC_SHIFT, BEHAVIORAL_DIVERGENCE, INCONCLUSIVE, or INVALID.
     """
     b_count = baseline_stats.get("trial_count", 0)
     p_count = partner_stats.get("trial_count", 0)
 
-    if b_count == 0 or p_count == 0:
+    if b_count <= 0 or p_count <= 0:
         return {
             "cohort": f"{scenario_id}:{browser}",
             "scenario_id": scenario_id,
             "browser": browser,
             "classification": "INVALID",
-            "reason": f"Insufficient trials (baseline={b_count}, partner={p_count})"
+            "reason_codes": ["INSUFFICIENT_TRIALS"],
+            "reason": f"Insufficient trials (baseline={b_count}, partner={p_count})",
         }
 
-    # -------------------------------------------------------------------------
-    # 1. Predeclared Practical Equivalence Margins
-    # -------------------------------------------------------------------------
-    # Latency absolute margin: 5.0ms on 20ms link (25% RTT); 25ms on 150ms link; 25/50ms on 600ms link
+    # 1. Predeclared Practical Equivalence Margins (validated)
     if scenario_id in ("S0", "S1", "S2", "S5", "S6"):
         delta_abs_margin = 5.0
         delta_p_margin = 0.25 if scenario_id == "S5" else 0.15
@@ -405,35 +479,54 @@ def evaluate_cohort(
         delta_abs_margin = 5.0
         delta_p_margin = 0.15
 
+    if delta_abs_margin_override is not None:
+        delta_abs_margin = delta_abs_margin_override
+    if delta_p_margin_override is not None:
+        delta_p_margin = delta_p_margin_override
+
+    if not math.isfinite(delta_abs_margin) or delta_abs_margin <= 0.0:
+        raise ValueError(f"Invalid latency equivalence margin: {delta_abs_margin}")
+    if not math.isfinite(delta_p_margin) or delta_p_margin <= 0.0 or delta_p_margin > 1.0:
+        raise ValueError(f"Invalid proportion equivalence margin: {delta_p_margin}")
+
     ratio_equiv_margin = (0.85, 1.15)
+    reason_codes: List[str] = []
 
-    # -------------------------------------------------------------------------
-    # 2. Winning Address Family Agreement (Separated Analysis)
-    # -------------------------------------------------------------------------
-    b_v6_count = baseline_stats["winning_family"]["ipv6_count"]
-    b_v4_count = baseline_stats["winning_family"]["ipv4_count"]
-    b_v6_p = baseline_stats["winning_family"]["ipv6_proportion"]
-    b_v6_low, b_v6_high = baseline_stats["winning_family"]["ipv6_wilson_ci_95"]
+    # 2. Winning Address Family Agreement
+    b_wf = baseline_stats["winning_family"]
+    p_wf = partner_stats["winning_family"]
+    b_v6_count = b_wf["ipv6_count"]
+    b_v6_p = b_wf["ipv6_proportion"]
+    b_v6_low, b_v6_high = b_wf["ipv6_wilson_ci_95"]
+    b_wf_n = b_wf.get("total_count", b_count)
 
-    p_v6_count = partner_stats["winning_family"]["ipv6_count"]
-    p_v4_count = partner_stats["winning_family"]["ipv4_count"]
-    p_v6_p = partner_stats["winning_family"]["ipv6_proportion"]
-    p_v6_low, p_v6_high = partner_stats["winning_family"]["ipv6_wilson_ci_95"]
+    p_v6_count = p_wf["ipv6_count"]
+    p_v6_p = p_wf["ipv6_proportion"]
+    p_v6_low, p_v6_high = p_wf["ipv6_wilson_ci_95"]
+    p_wf_n = p_wf.get("total_count", p_count)
 
-    p_diff, p_diff_low, p_diff_high = compute_agresti_caffo_diff_ci(
-        b_v6_count, b_count, p_v6_count, p_count, confidence=0.90
-    )
+    deterministic_violation = scenario_id in ("S1", "S2") and p_v6_count > 0
+    if deterministic_violation:
+        reason_codes.append("DETERMINISTIC_IMPAIRMENT_VIOLATION")
 
-    # Deterministic scenarios require zero IPv6 under physical impairments
-    deterministic_violation = False
-    if scenario_id in ("S1", "S2") and p_v6_count > 0:
-        deterministic_violation = True
-
-    # TOST rule for proportion equivalence: 90% CI falls within [-delta_p_margin, +delta_p_margin]
-    family_equivalent = (
-        not deterministic_violation
-        and (p_diff_low >= -delta_p_margin and p_diff_high <= delta_p_margin)
-    )
+    if b_wf_n <= 0 or p_wf_n <= 0 or b_v6_p is None or p_v6_p is None:
+        family_resolved = False
+        p_diff, p_diff_low, p_diff_high = None, None, None
+        family_equivalent = False
+        reason_codes.append("MISSING_WINNING_FAMILY")
+    else:
+        family_resolved = True
+        p_diff, p_diff_low, p_diff_high = compute_agresti_caffo_diff_ci(
+            b_v6_count, b_wf_n, p_v6_count, p_wf_n, confidence=0.90
+        )
+        # Strict interior TOST rule: CI must lie strictly inside (-delta_p_margin, +delta_p_margin)
+        family_equivalent = (
+            not deterministic_violation
+            and p_diff_low > -delta_p_margin
+            and p_diff_high < delta_p_margin
+        )
+        if not family_equivalent and not deterministic_violation:
+            reason_codes.append("WINNING_FAMILY_NOT_EQUIVALENT")
 
     winning_family_eval = {
         "baseline_p_v6": b_v6_p,
@@ -442,42 +535,51 @@ def evaluate_cohort(
         "partner_wilson_ci_95": (p_v6_low, p_v6_high),
         "delta_p_v6": p_diff,
         "agresti_caffo_ci_90": (p_diff_low, p_diff_high),
+        "interval_method": "agresti_caffo_90_unpaired_partner_minus_baseline",
         "equivalence_margin": delta_p_margin,
+        "resolved": family_resolved,
         "equivalent": family_equivalent,
         "deterministic_violation": deterministic_violation,
     }
 
-    # -------------------------------------------------------------------------
-    # 3. Connection Latency Equivalence (Separated TOST Analysis)
-    # -------------------------------------------------------------------------
-    b_tconn = baseline_stats["t_connect_ms"]["median"]
-    p_tconn = partner_stats["t_connect_ms"]["median"]
-    b_ci = baseline_stats["t_connect_ms"]["ci_95"]
-    p_ci = partner_stats["t_connect_ms"]["ci_95"]
+    # 3. Connection Latency Equivalence (never coerce missing latency to 0.0 / True)
+    b_tc = baseline_stats["t_connect_ms"]
+    p_tc = partner_stats["t_connect_ms"]
+    b_tconn = b_tc.get("median")
+    p_tconn = p_tc.get("median")
+    b_vals = b_tc.get("raw_values")
+    p_vals = p_tc.get("raw_values")
 
-    b_vals = baseline_stats["t_connect_ms"].get("raw_values", [])
-    p_vals = partner_stats["t_connect_ms"].get("raw_values", [])
-
-    if b_vals and p_vals:
+    has_raw_b = isinstance(b_vals, list)
+    has_raw_p = isinstance(p_vals, list)
+    if (has_raw_b and len(b_vals) == 0) or (has_raw_p and len(p_vals) == 0) or b_tconn is None or p_tconn is None:
+        latency_resolved = False
+        med_diff, ci_diff_low, ci_diff_high = None, None, None
+        latency_equivalent = False
+        ratio = None
+        reason_codes.append("MISSING_REQUIRED_LATENCY")
+    elif has_raw_b and has_raw_p:
         med_diff, ci_diff_low, ci_diff_high = compute_two_sample_bootstrap_median_ci(
             b_vals, p_vals, iterations=2000, confidence=0.90, seed=42
         )
-        latency_equivalent = (
-            ci_diff_low is not None and ci_diff_high is not None
-            and ci_diff_low >= -delta_abs_margin
-            and ci_diff_high <= delta_abs_margin
+        latency_resolved = med_diff is not None and ci_diff_low is not None and ci_diff_high is not None
+        latency_equivalent = bool(
+            latency_resolved
+            and ci_diff_low > -delta_abs_margin
+            and ci_diff_high < delta_abs_margin
         )
-    elif b_tconn is not None and p_tconn is not None:
+        ratio = round(p_tconn / b_tconn, 4) if (b_tconn > 0) else None
+    else:
+        # Summary-dict fallback when raw_values are omitted in unit fixtures (median must be present)
         med_diff = round(p_tconn - b_tconn, 4)
         ci_diff_low = med_diff
         ci_diff_high = med_diff
-        latency_equivalent = abs(med_diff) <= delta_abs_margin
-    else:
-        med_diff = 0.0
-        ci_diff_low, ci_diff_high = 0.0, 0.0
-        latency_equivalent = True
+        latency_resolved = True
+        latency_equivalent = (-delta_abs_margin < med_diff < delta_abs_margin)
+        ratio = round(p_tconn / b_tconn, 4) if (b_tconn > 0) else None
 
-    ratio = round(p_tconn / b_tconn, 4) if (b_tconn and b_tconn > 0) else 1.0
+    if latency_resolved and not latency_equivalent:
+        reason_codes.append("LATENCY_OUTSIDE_EQUIVALENCE_MARGIN")
 
     latency_eval = {
         "baseline_median_ms": b_tconn,
@@ -487,51 +589,63 @@ def evaluate_cohort(
         "equivalence_margin_abs_ms": delta_abs_margin,
         "ratio": ratio,
         "ratio_margin": ratio_equiv_margin,
+        "resolved": latency_resolved,
         "equivalent": latency_equivalent,
+        "baseline_missingness": b_tc.get("missingness"),
+        "partner_missingness": p_tc.get("missingness"),
     }
 
-    # -------------------------------------------------------------------------
-    # 4. Five-Category Replication Classification
-    # -------------------------------------------------------------------------
-    b_iqr = baseline_stats["t_connect_ms"]["iqr"] or 10.0
-    p_iqr = partner_stats["t_connect_ms"]["iqr"]
+    # 4. Five-Category Replication Classification (genuine divergence takes precedence over missingness)
+    b_iqr = b_tc.get("iqr") if b_tc.get("iqr") is not None else 10.0
+    p_iqr = p_tc.get("iqr")
+    ratio_divergent = ratio is not None and (ratio < 0.50 or ratio > 2.50)
+    family_divergent = family_resolved and (not family_equivalent) and (p_diff is not None and abs(p_diff) > 0.35)
 
-    if p_iqr is not None and p_iqr > 50.0 and p_iqr > 3.0 * max(10.0, b_iqr):
+    if deterministic_violation or family_divergent or ratio_divergent:
+        classification = "BEHAVIORAL_DIVERGENCE"
+        reason_codes.append("BEHAVIORAL_DIVERGENCE")
+        reason = (
+            f"Substantive behavioral divergence observed: winning family diff={p_diff} "
+            f"(deterministic_violation={deterministic_violation}) or latency ratio={ratio} outside [0.50, 2.50]."
+        )
+    elif p_iqr is not None and p_iqr > 50.0 and p_iqr > 3.0 * max(10.0, b_iqr):
         classification = "INCONCLUSIVE"
+        reason_codes.append("EXTREME_MEASUREMENT_DISPERSION")
         reason = (
             f"Extreme anomalous measurement dispersion in partner campaign "
             f"(partner IQR={p_iqr:.1f}ms exceeds 3x baseline IQR {b_iqr:.1f}ms; statistical power compromised by host noise)."
         )
+    elif not family_resolved or not latency_resolved:
+        classification = "INCONCLUSIVE"
+        reason = f"Required equivalence evidence unresolved: {', '.join(reason_codes)}."
     elif family_equivalent and latency_equivalent:
         classification = "REPLICATED"
+        reason_codes.append("EQUIVALENCE_WITHIN_PREDECLARED_MARGINS")
         reason = (
             f"Equivalence confirmed via TOST (alpha=0.05): winning family agreement confirmed "
-            f"(diff={p_diff:+.2f}, 90% CI=[{p_diff_low:.2f}, {p_diff_high:.2f}] in [{-delta_p_margin}, {delta_p_margin}]), "
+            f"(diff={p_diff:+.2f}, 90% CI=[{p_diff_low:.4f}, {p_diff_high:.4f}] in (-{delta_p_margin}, {delta_p_margin})), "
             f"and median connect latency difference 90% bootstrap CI=[{ci_diff_low}, {ci_diff_high}]ms "
-            f"lies strictly within predeclared practical equivalence margin [{-delta_abs_margin}, {delta_abs_margin}]ms."
+            f"lies strictly within predeclared practical equivalence margin (-{delta_abs_margin}, {delta_abs_margin})ms."
         )
-    elif family_equivalent and not latency_equivalent and (0.50 <= ratio <= 2.50):
+    elif family_equivalent and not latency_equivalent and (ratio is not None and 0.50 <= ratio <= 2.50):
         classification = "SYSTEMATIC_SHIFT"
+        reason_codes.append("LATENCY_SHIFT_WITH_PROTOCOL_AGREEMENT")
         reason = (
             f"Protocol choices agree, but latency median delta ({med_diff:+.1f}ms, ratio={ratio:.2f}) "
-            f"90% bootstrap CI=[{ci_diff_low}, {ci_diff_high}]ms exceeds equivalence margin [{-delta_abs_margin}, {delta_abs_margin}]ms; "
+            f"90% bootstrap CI=[{ci_diff_low}, {ci_diff_high}]ms exceeds equivalence margin (-{delta_abs_margin}, {delta_abs_margin})ms; "
             f"consistent with uniform host virtualization or timer frequency delta."
         )
-    elif deterministic_violation or (not family_equivalent and abs(p_diff) > 0.35) or (ratio < 0.50 or ratio > 2.50):
-        classification = "BEHAVIORAL_DIVERGENCE"
-        reason = (
-            f"Substantive behavioral divergence observed: winning family diff={p_diff:+.2f} "
-            f"(deterministic_violation={deterministic_violation}) or latency ratio={ratio:.2f} outside [0.50, 2.50]."
-        )
     else:
-        classification = "SYSTEMATIC_SHIFT" if (0.50 <= ratio <= 2.50) else "BEHAVIORAL_DIVERGENCE"
-        reason = f"Boundary divergence: ratio={ratio:.2f}, family_diff={p_diff:+.2f}."
+        classification = "SYSTEMATIC_SHIFT" if (ratio is not None and 0.50 <= ratio <= 2.50) else "BEHAVIORAL_DIVERGENCE"
+        reason_codes.append("BOUNDARY_DIVERGENCE")
+        reason = f"Boundary divergence: ratio={ratio}, family_diff={p_diff}."
 
     return {
         "cohort": f"{scenario_id}:{browser}",
         "scenario_id": scenario_id,
         "browser": browser,
         "classification": classification,
+        "reason_codes": sorted(set(reason_codes)),
         "reason": reason,
         "winning_family_evaluation": winning_family_eval,
         "latency_evaluation": latency_eval,
@@ -592,6 +706,29 @@ def compare_campaigns(baseline_dir: Path, partner_dir: Path) -> Dict[str, Any]:
         "partner_campaign_dir": str(partner_dir),
         "overall_classification": overall,
         "overall_narrative": overall_narrative,
+        "statistical_methodology": {
+            "pairing_status": "unpaired_campaigns",
+            "independence_and_sampling_assumptions": (
+                "Inferential procedures operate under the assumption of independent sampling "
+                "within and between unpaired campaigns; complete empirical validity of "
+                "independence has not been established."
+            ),
+            "resampling_unit": "trial",
+            "two_sample_bootstrap_iterations": 2000,
+            "single_sample_bootstrap_iterations": 1000,
+            "bootstrap_seed": 42,
+            "quantile_method": "linear_interpolation",
+            "equivalence_tost_alpha": 0.05,
+            "equivalence_confidence_level": 0.90,
+            "descriptive_confidence_level": 0.95,
+            "proportion_diff_interval": "agresti_caffo_90_partner_minus_baseline",
+            "missingness_treatment": "explicit_null_fail_closed_unresolved",
+            "multiplicity_scope": "14_individual_cohort_tost_evaluations_unadjusted",
+            "scope_caveat": (
+                "Operational comparison across two campaigns only; does not establish "
+                "independent physical-host replication or population-level Internet behavior."
+            ),
+        },
         "cohort_breakdown_counts": classifications_count,
         "cohort_evaluations": cohort_evaluations,
     }

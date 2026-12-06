@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { DualCampaignEvidenceExplorer } from './dual-campaign-evidence-explorer.tsx';
 import {
   type HistoricalDemoBundle,
   type BundleProvenance,
@@ -26,6 +27,16 @@ import {
 } from 'lucide-react';
 
 export const EvidenceExplorer: React.FC = () => {
+  const [useLegacyMode, setUseLegacyMode] = useState(false);
+
+  if (!useLegacyMode) {
+    return <DualCampaignEvidenceExplorer onFallbackLegacyOctober={() => setUseLegacyMode(true)} />;
+  }
+
+  return <LegacyEvidenceExplorer />;
+};
+
+const LegacyEvidenceExplorer: React.FC = () => {
   const [bundle, setBundle] = useState<HistoricalDemoBundle | null>(null);
   const [provenance, setProvenance] = useState<BundleProvenance | null>(null);
   const [isLoading, setIsLoading] = useState(true);

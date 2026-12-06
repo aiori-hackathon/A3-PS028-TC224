@@ -1318,6 +1318,17 @@ class TestCampaignAgnosticEvidenceExport(unittest.TestCase):
             )
         self.assertIn("unexpected", str(ctx_unexp.exception).lower())
 
+    def test_downloadable_exporter_parity_with_authoritative_source(self) -> None:
+        """N2.1: Downloadable exporter copy must remain byte-for-byte identical to lab/export_campaign_evidence.py."""
+        auth_path = Path(__file__).resolve().parent / "export_campaign_evidence.py"
+        dl_path = Path(__file__).resolve().parent.parent / "setup" / "webtester" / "public" / "downloads" / "export_campaign_evidence.py"
+        self.assertTrue(dl_path.is_file(), f"Missing downloadable exporter at {dl_path}")
+        self.assertEqual(
+            auth_path.read_bytes(),
+            dl_path.read_bytes(),
+            "Downloadable export_campaign_evidence.py drifted from authoritative lab/export_campaign_evidence.py",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

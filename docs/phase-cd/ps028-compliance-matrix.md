@@ -9,7 +9,7 @@
 - **Protected P0 Baseline**: `176f688bacb5858fcc0daedb454200918e427f3f` on `fix/phase-e-bundle-timeline-mapping` (tag: `ps028-p0-accepted-2026-11-14`)
 - **Historical Derivation Branch**: `regional/ps028-phase-cd`
 - **Category**: Internet Measurement (AIORI-3 PS-028)
-- **Status**: **18/18 MET (100% Met; 15/15 Core Problem Statement Requirements Met; Partner Replication & Comparative R1–R5 Publication Completed)**
+- **Internal Checklist Status**: **18/18 MET** (Repository internal 18-point implementation checklist; distinct from the official 2-page PS-028 PDF's 10 Key Requirements, 9 Expected Outcomes, and 3 Principal Deliverables mapped in [`docs/national-round/protocol-traceability.md`](../national-round/protocol-traceability.md#3-official-aiori-ps-028-problem-statement-traceability)).
 
 ---
 
@@ -43,7 +43,7 @@
 | **MET** | 18 | 100.0% | All 18 requirements fulfilled and verified with cryptographic evidence (#1–#18; 15/15 core PS requirements + partner replication & comparative research). |
 | **PARTIAL** | 0 | 0.0% | None remaining; Amendments A6 and A11 permanently retired from active delivery plan. |
 | **OWNER-ONLY** | 0 | 0.0% | None remaining; Requirement #16 verified transferred to `aiori-hackathon` organisation on 14 November 2026. |
-| **PENDING** | 1 | 5.6% | #18 (Phase A.6 partner replication multi-host evidence; scheduled as final separate milestone). |
+| **PENDING** | 0 | 0.0% | Requirement #18 (Partner Replication & Comparative R1–R5 Publication) completed and verified on 2026-12-03. *(Direct cross-check against the owner-supplied PS-028 PDF remains pending external PDF availability; see `docs/national-round/protocol-traceability.md`.)* |
 | **Total Tracked** | **18** | **100.0%** | Comprehensive problem statement and active amendment tracking. |
 
 ### 1.2 Specification Notes on Timing Metrics and Test Count Evolution
@@ -69,9 +69,9 @@
 ## 2. Conclusion
 
 Of the eighteen tracked requirements across the problem statement and active amendments:
-- **17 are MET (94.4%)**, including all 15 core binding problem statement requirements (#1–#15), repository ownership transfer (#16), and continuous integration verification (#17).
+- **18 are MET (100.0%)**, including all 15 core binding problem statement requirements (#1–#15), repository ownership transfer (#16), continuous integration verification (#17), and partner replication & comparative R1–R5 publication (#18).
 - **0 are PARTIAL (0.0%)**: Amendments A6 (uniform netem live sweep) and A11 (additional internal live S5 validation) have been permanently retired from the active plan by owner decision.
 - **0 are OWNER-ONLY (0.0%)**: Requirement #16 verified transferred to `aiori-hackathon` on 14 November 2026 via GitHub repository metadata.
-- **1 is PENDING (5.6%)**: Requirement #18 (Phase A.6 partner replication package authored; multi-host execution scheduled as final separate milestone).
+- **0 are PENDING (0.0%)**: Partner campaign `ps028-jarvis-fa673da-20261203T075250Z` and comparative publication completed. *(Note: Legacy #7 `0 indeterminate streams` reflects `connection_attempts.csv` schema `1.1.0`; subsequent N1.2-C evidence-aware dissection under `ps028-tcp-stream-evidence-v1` identifies `989` verified handshakes, `219` directional `RST`/`FIN` without verified handshake, and `326` unresolved at the observation boundary across `1,534` streams.)*
 
 Blanket 100% compliance is not claimed; all requirements are honestly and transparently accounted for with verifiable evidence.

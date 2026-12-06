@@ -7,6 +7,7 @@ interface RetransmissionChartProps {
   trials: HistoricalTrial[];
   globalScenarios: string[];
   globalBrowser: BrowserFilterId;
+  n12cStreamCells?: Array<Record<string, unknown>> | undefined;
 }
 
 interface SelectedRetransmissionEntry {
@@ -25,6 +26,7 @@ export const RetransmissionChart: React.FC<RetransmissionChartProps> = ({
   trials,
   globalScenarios,
   globalBrowser,
+  n12cStreamCells,
 }) => {
   const [localBrowser, setLocalBrowser] = useState<BrowserFilterId | 'INHERIT'>('INHERIT');
   const [displayMode, setDisplayMode] = useState<'total' | 'mean'>('total');
@@ -59,6 +61,16 @@ export const RetransmissionChart: React.FC<RetransmissionChartProps> = ({
       if (typeof t.metrics?.retransmitted_syn_count_ipv6 === 'number') {
         v6Total += t.metrics.retransmitted_syn_count_ipv6;
       }
+    }
+
+    if (n12cStreamCells && v4Total === 0 && v6Total === 0) {
+      const cells = n12cStreamCells.filter(
+        (c) =>
+          String(c.scenario_id) === scId &&
+          (effectiveBrowser === 'ALL' || String(c.browser) === effectiveBrowser)
+      );
+      const streamRetrans = cells.reduce((s, c) => s + (Number(c.syn_retransmission_streams ?? 0) || 0), 0);
+      v6Total = streamRetrans;
     }
 
     const n = scTrials.length;

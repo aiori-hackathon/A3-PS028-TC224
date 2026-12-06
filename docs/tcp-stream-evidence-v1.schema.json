@@ -1,0 +1,476 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PS-028 recorded TCP stream evidence v1",
+  "description": "One record from stream_evidence.jsonl or trial_capture_windows.jsonl. Join records by campaign and trial. Fields describe observations at the client capture vantage.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/stream_record"
+    },
+    {
+      "$ref": "#/$defs/trial_record"
+    }
+  ],
+  "$defs": {
+    "packet_point": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "capture_offset_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "frame",
+        "capture_offset_ms"
+      ],
+      "additionalProperties": false
+    },
+    "termination_packet": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "capture_offset_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "RST",
+            "FIN"
+          ]
+        },
+        "direction": {
+          "enum": [
+            "CLIENT_TO_SERVER",
+            "SERVER_TO_CLIENT"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "BEFORE_ESTABLISHMENT",
+            "ON_FINAL_ACK",
+            "AFTER_ESTABLISHMENT",
+            "NO_VERIFIED_ESTABLISHMENT",
+            "UNKNOWN"
+          ]
+        },
+        "packet_complete": {
+          "type": "boolean"
+        },
+        "server_rst_sequence_validated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preceding_matched_synack_frame": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "client_rst_sequence_matches_synack_ack": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "frame",
+        "capture_offset_ms",
+        "kind",
+        "direction",
+        "phase",
+        "packet_complete",
+        "server_rst_sequence_validated",
+        "preceding_matched_synack_frame",
+        "client_rst_sequence_matches_synack_ack"
+      ],
+      "additionalProperties": false
+    },
+    "capture_window": {
+      "type": "object",
+      "properties": {
+        "capture_clock": {
+          "const": "PCAP_FRAME_TIME_EPOCH"
+        },
+        "harness_clock": {
+          "const": "HOST_WALL_CLOCK_UTC"
+        },
+        "first_packet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_packet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packet_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_packet_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pcap_span_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "harness_start_epoch_ns": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "harness_stop_epoch_ns": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "harness_markers_bracket_packets": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "last_packet_to_harness_stop_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "readiness": {
+          "enum": [
+            "MESSAGE_WITHOUT_TIMESTAMP",
+            "UNAVAILABLE"
+          ]
+        },
+        "readiness_epoch_ns": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "recorder_cutoff_epoch_ns": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "capture_loss_reported": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "capture_clock",
+        "harness_clock",
+        "first_packet",
+        "last_packet",
+        "packet_count",
+        "incomplete_packet_count",
+        "pcap_span_ms",
+        "harness_start_epoch_ns",
+        "harness_stop_epoch_ns",
+        "harness_markers_bracket_packets",
+        "last_packet_to_harness_stop_ms",
+        "readiness",
+        "readiness_epoch_ns",
+        "recorder_cutoff_epoch_ns",
+        "capture_loss_reported",
+        "limitations"
+      ],
+      "additionalProperties": false
+    },
+    "trial_record": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "ps028-tcp-stream-evidence-v1"
+        },
+        "campaign": {
+          "type": "string"
+        },
+        "trial": {
+          "type": "string"
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "browser": {
+          "type": "string"
+        },
+        "repetition": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "capture_window": {
+          "$ref": "#/$defs/capture_window"
+        }
+      },
+      "required": [
+        "schema_version",
+        "campaign",
+        "trial",
+        "scenario",
+        "browser",
+        "repetition",
+        "capture_window"
+      ],
+      "additionalProperties": false
+    },
+    "stream_record": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "ps028-tcp-stream-evidence-v1"
+        },
+        "campaign": {
+          "type": "string"
+        },
+        "trial": {
+          "type": "string"
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "browser": {
+          "type": "string"
+        },
+        "repetition": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stream_id": {
+          "type": "string"
+        },
+        "address_family": {
+          "enum": [
+            "IPv4",
+            "IPv6"
+          ]
+        },
+        "role": {
+          "enum": [
+            "PRIMARY_HTTP",
+            "ANCILLARY_ESTABLISHED",
+            "UNRESOLVED"
+          ]
+        },
+        "legacy_classification": {
+          "enum": [
+            "ESTABLISHED_PRIMARY",
+            "ESTABLISHED_ANCILLARY",
+            "RESET",
+            "NO_SYNACK_TIMEOUT",
+            "ABANDONED",
+            "INDETERMINATE"
+          ]
+        },
+        "availability": {
+          "enum": [
+            "PARTIAL_OR_AMBIGUOUS",
+            "PACKET_WINDOW_OBSERVED"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "anomaly_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "initial_syn_observed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "initial_syn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matching_synack_observed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "matching_synack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matching_final_ack_observed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "matching_final_ack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handshake": {
+          "enum": [
+            "VERIFIED",
+            "INDETERMINATE",
+            "NOT_OBSERVED"
+          ]
+        },
+        "server_synack_packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_point"
+          }
+        },
+        "termination_packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/termination_packet"
+          }
+        },
+        "observed_syn_retransmission_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "syn_retransmission_packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_point"
+          }
+        },
+        "first_stream_packet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_stream_packet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/packet_point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream_packet_span_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pre_establishment_followup": {
+          "enum": [
+            "HANDSHAKE_OBSERVED",
+            "DIRECTIONAL_RST_OR_FIN_OBSERVED",
+            "UNRESOLVED_AT_OBSERVATION_BOUNDARY"
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "campaign",
+        "trial",
+        "scenario",
+        "browser",
+        "repetition",
+        "stream_id",
+        "address_family",
+        "role",
+        "legacy_classification",
+        "availability",
+        "reasons",
+        "anomaly_codes",
+        "initial_syn_observed",
+        "initial_syn",
+        "matching_synack_observed",
+        "matching_synack",
+        "matching_final_ack_observed",
+        "matching_final_ack",
+        "handshake",
+        "server_synack_packets",
+        "termination_packets",
+        "observed_syn_retransmission_count",
+        "syn_retransmission_packets",
+        "first_stream_packet",
+        "last_stream_packet",
+        "stream_packet_span_ms",
+        "pre_establishment_followup"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

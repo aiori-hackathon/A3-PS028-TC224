@@ -1,0 +1,79 @@
+{
+  "schema_version": "ps028-n2-campaign-registry-v1",
+  "original_v1_manifest_sha256": "49da4668dc157fb2b20959a1ec1a50f66ba40614b6778216bfc8cff8c81812eb",
+  "predecessor_manifest_sha256": "6c23e46dd1072ab5a92f0d88d71d3e80911be432abc75b7d0aeb200e929d5b70",
+  "comparative_research_path": "comparative_research.json",
+  "campaigns": [
+    {
+      "campaign_id": "october",
+      "label": "October Campaign",
+      "acquisition_period_utc": "2026-10-29 UTC",
+      "evidence_class": "SANITIZED_LIVE_CAMPAIGN_DERIVATIVE",
+      "schema_version": "ps028-n2-sanitized-trial-bundle-v1.2",
+      "valid_trial_count": 280,
+      "recorded_attempt_count": 282,
+      "incomplete_attempt_count": 2,
+      "browsers": {},
+      "scenarios": [
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6"
+      ],
+      "stream_count": 765,
+      "packet_event_count": 28330,
+      "bundle_summary_path": "campaigns/october/summary_bundle.json",
+      "analytics_path": "campaigns/october/analytics.json",
+      "capabilities": {
+        "evidence_explorer": true,
+        "scenario_analytics": true,
+        "n11_correlated_dns": true,
+        "n12c_stream_evidence": true,
+        "b3_distributional": true
+      },
+      "provenance_limitations": [
+        "Physical-host identity and acquisition release SHA unresolved from schema 1.0.0 raw records.",
+        "Exact recorder cutoff timestamp unavailable (EXACT_RECORDER_CUTOFF_UNAVAILABLE).",
+        "Matching browser version strings do not prove identical executable binaries."
+      ]
+    },
+    {
+      "campaign_id": "december",
+      "label": "December Campaign",
+      "acquisition_period_utc": "2026-12-03 UTC",
+      "evidence_class": "SANITIZED_LIVE_CAMPAIGN_DERIVATIVE",
+      "schema_version": "ps028-n2-sanitized-trial-bundle-v1.2",
+      "valid_trial_count": 280,
+      "recorded_attempt_count": 280,
+      "incomplete_attempt_count": 0,
+      "browsers": {},
+      "scenarios": [
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6"
+      ],
+      "stream_count": 769,
+      "packet_event_count": 28840,
+      "bundle_summary_path": "campaigns/december/summary_bundle.json",
+      "analytics_path": "campaigns/december/analytics.json",
+      "capabilities": {
+        "evidence_explorer": true,
+        "scenario_analytics": true,
+        "n11_correlated_dns": true,
+        "n12c_stream_evidence": true,
+        "b3_distributional": true
+      },
+      "provenance_limitations": [
+        "Exact recorder cutoff timestamp unavailable (EXACT_RECORDER_CUTOFF_UNAVAILABLE).",
+        "Matching browser version strings do not prove identical executable binaries."
+      ]
+    }
+  ]
+}

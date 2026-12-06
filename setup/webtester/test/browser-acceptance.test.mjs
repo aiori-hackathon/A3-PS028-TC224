@@ -177,7 +177,10 @@ async function runBrowserAcceptanceTests() {
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const location = msg.location();
-
+        const isLegacyMode = !process.env.PS028_RELEASE_BUILD && !process.env.PS028_N2_DATA_DIR;
+        if (isLegacyMode && location?.url?.endsWith('/data/n2/campaign_registry.json')) {
+          return;
+        }
         consoleErrors.push(
           `${msg.text()} | Source: ${location.url}:${location.lineNumber}`
         );
@@ -197,6 +200,14 @@ async function runBrowserAcceptanceTests() {
       failedRequests.push(`${req.method()} ${req.url()}: ${req.failure()?.errorText}`);
     });
 
+    const ensureLegacyMounted = async (p) => {
+      const legacyBtn = p.getByRole('button', { name: /Open Legacy October Explorer/i });
+      if (await legacyBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+        await legacyBtn.click();
+      }
+      await p.waitForSelector('[data-testid="evidence-explorer-mounted"]', { timeout: 15000 });
+    };
+
     // -------------------------------------------------------------------------
     // TEST STAGE 1: Real Navigation and Hydration Verification
     // -------------------------------------------------------------------------
@@ -204,7 +215,7 @@ async function runBrowserAcceptanceTests() {
     await page.goto(`${baseUrl}/evidence`, { waitUntil: 'networkidle', timeout: 30000 });
 
     // Wait for Evidence Explorer to mount
-    await page.waitForSelector('[data-testid="evidence-explorer-mounted"]', { timeout: 15000 });
+    await ensureLegacyMounted(page);
     const titleText = await page.textContent('h1');
     assert(titleText.includes('Historical Evidence'), 'Page title must include Historical Evidence');
     console.log('  [PASS] Page mounted and hydrated successfully');
@@ -591,7 +602,7 @@ assert(
     });
 
     await mismatchPage.goto(`${baseUrl}/evidence`, { waitUntil: 'networkidle', timeout: 30000 });
-    await mismatchPage.waitForSelector('[data-testid="evidence-explorer-mounted"]', { timeout: 15000 });
+    await ensureLegacyMounted(mismatchPage);
 
     // Verify prominent persistent warning banner appears
     await mismatchPage.waitForSelector('[data-testid="integrity-mismatch-banner"]', { timeout: 5000 });
@@ -685,7 +696,7 @@ assert(
     });
 
     await s5Page.goto(`${baseUrl}/evidence`, { waitUntil: 'networkidle', timeout: 30000 });
-    await s5Page.waitForSelector('[data-testid="evidence-explorer-mounted"]', { timeout: 15000 });
+    await ensureLegacyMounted(s5Page);
 
     // Invariant card should show failure
     const invariantsBadge = await s5Page.waitForSelector('[data-testid="invariants-status-badge"]', { timeout: 5000 });

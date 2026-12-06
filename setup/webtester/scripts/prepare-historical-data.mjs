@@ -36,7 +36,39 @@ function resolveRepoRoot(startDir) {
   );
 }
 
-export function prepareHistoricalData() {
+export function prepareHistoricalData(options = {}) {
+  const {
+    n2DataDir = process.env.PS028_N2_DATA_DIR,
+    releaseBuild = process.env.PS028_RELEASE_BUILD === '1',
+    targetDir: customTargetDir,
+  } = options;
+  const targetDir = customTargetDir
+    ? path.resolve(customTargetDir)
+    : path.resolve(__dirname, '..', 'public', 'data');
+  const targetBundlePath = path.join(targetDir, 'demo_bundle.json');
+  const targetProvPath = path.join(targetDir, 'demo_bundle.json.provenance.json');
+
+  if (n2DataDir || releaseBuild) {
+    for (const p of [targetBundlePath, targetProvPath]) {
+      if (fs.existsSync(p)) {
+        const stat = fs.lstatSync(p);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Refusing to remove symlinked legacy asset: ${p}`);
+        }
+        fs.rmSync(p, { force: true });
+      }
+    }
+    console.log(
+      '[INFO] Integrated/Release N2 mode active; excluded legacy demo_bundle.json and provenance sidecar from public/data/.',
+    );
+    return {
+      staged: false,
+      excludedForIntegratedN2: true,
+      targetBundlePath,
+      targetProvPath,
+    };
+  }
+
   const repoRoot = resolveRepoRoot(__dirname);
   const sourceBundlePath = path.join(repoRoot, 'lab', 'derived', 'phase-e', 'demo_bundle.json');
   const sourceProvPath = path.join(repoRoot, 'lab', 'derived', 'phase-e', 'demo_bundle.json.provenance.json');
@@ -78,11 +110,7 @@ export function prepareHistoricalData() {
     throw new Error(`Unexpected evidence_type: ${bundle.evidence_type} (expected HISTORICAL_LIVE)`);
   }
 
-  const targetDir = path.resolve(__dirname, '..', 'public', 'data');
   fs.mkdirSync(targetDir, { recursive: true });
-
-  const targetBundlePath = path.join(targetDir, 'demo_bundle.json');
-  const targetProvPath = path.join(targetDir, 'demo_bundle.json.provenance.json');
 
   fs.writeFileSync(targetBundlePath, rawBundleBytes);
   fs.writeFileSync(targetProvPath, rawProvText, 'utf8');

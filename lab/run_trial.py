@@ -2422,7 +2422,10 @@ def _build_primary_flow_obj(
     }
 
 
-def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_sha256: Optional[str] = None) -> Dict[str, Any]:
+def dissect_pcap(
+    pcap_path: Path, target_hostname: str = "trial.he.test", pcap_sha256: Optional[str] = None,
+    *, include_dns_evidence: bool = False, include_stream_evidence: bool = False,
+) -> Dict[str, Any]:
     """
     Dissects a PCAP capture using tshark, extracting:
     - DNS queries and answers for target_hostname
@@ -2511,6 +2514,8 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
     }
 
     tshark = shutil.which("tshark")
+    if include_stream_evidence and (not tshark or not pcap_path.is_file()):
+        raise ValueError("Stream evidence requires TShark and an available capture")
     if not tshark or not pcap_path.is_file():
         # Fallback binary inspection if tshark is absent (diagnostic only)
         if pcap_path.is_file():
@@ -2548,14 +2553,28 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
         "dns.count.answers",
         "dns.resp.name",
     ]
+    if include_dns_evidence:
+        from lab.dns_correlation import EXTRA_FIELDS, correlate_dns, dns_packet, epoch_ns, primary_http_events
+
+        fields.extend(EXTRA_FIELDS)
+    if include_stream_evidence:
+        from lab.tcp_stream_evidence import FRAME_FIELDS, epoch_ns as stream_epoch_ns, interpret_stream
+
+        fields.extend(field for field in FRAME_FIELDS if field not in fields)
     cmd = [tshark, "-2", "-r", str(pcap_path), "-T", "fields"]
     for f in fields:
         cmd.extend(["-e", f])
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10.0, check=False)
+        if include_dns_evidence and proc.returncode != 0:
+            raise RuntimeError("TShark failed during strict DNS evidence dissection")
+        if include_stream_evidence and proc.returncode != 0:
+            raise RuntimeError("TShark failed during stream evidence dissection")
         lines = proc.stdout.splitlines()
     except Exception:
+        if include_dns_evidence or include_stream_evidence:
+            raise
         return result
 
     hostname_clean = target_hostname.lower().rstrip(".")
@@ -2566,6 +2585,10 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
     dns_transactions: List[Dict[str, Any]] = []
     https_svcb_queries: List[Dict[str, Any]] = []
 
+    dns_packets = []
+    tcp_packets = {}
+    capture_frames = []
+    evidence_stream_packets = {}
     for line in lines:
         parts = line.split("\t")
         if len(parts) < len(fields):
@@ -2630,6 +2653,40 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
             client_port = dport
             server_port = sport
 
+        if include_stream_evidence or include_dns_evidence:
+            extras = dict(zip(fields[29:], parts[29:]))
+        if include_stream_evidence:
+            frame_cap_len, frame_len, frame_malformed = (extras[field] for field in FRAME_FIELDS)
+            packet_ns = stream_epoch_ns(t_epoch_str)
+            packet_complete = (frame_cap_len.isdecimal() and frame_cap_len == frame_len
+                               and not frame_malformed)
+            capture_frames.append((frame_num, packet_ns, packet_complete))
+
+        if include_dns_evidence:
+            count, qclass, truncated, caplen, wirelen, payload, malformed, reassembled_in = (
+                extras[field] for field in EXTRA_FIELDS
+            )
+            time_ns = epoch_ns(t_epoch_str)
+            qnames = {name.strip().lower().rstrip(".") for name in (dns_qname or dns_resp_name).split(",")}
+            if hostname_clean in qnames:
+                dns_packets.append(dns_packet(
+                    frame=frame_num, time_ns=time_ns, qname=dns_qname.strip().lower().rstrip("."),
+                    qtype=_canonicalize_qtype(dns_qtype) if "," not in dns_qtype else "",
+                    dns_id=_parse_dns_id(dns_id_str) if "," not in dns_id_str else None,
+                    qr=dns_resp_flag, src=ip6_src or ip_src, dst=ip6_dst or ip_dst,
+                    udp_ports=(udp_sport_str, udp_dport_str), tcp_ports=(tcp_sport_str, tcp_dport_str),
+                    tcp_stream=tcp_stream, query_count=count, query_class=qclass,
+                    truncated=truncated, caplen=caplen, wirelen=wirelen, malformed=malformed,
+                    rcode=dns_rcode_str, answer_text=dns_a if dns_qtype == "1" else dns_aaaa,
+                ))
+            if pkt_family and frame_num is not None:
+                tcp_packets[frame_num] = {
+                    "time_ns": time_ns, "client": dir_to_server, "seq": raw_seq,
+                    "payload": payload.replace(":", "").lower(),
+                    "reassembled_in": _parse_int_safe(reassembled_in) if "," not in reassembled_in else None,
+                    "full": caplen.isdecimal() and caplen == wirelen and not malformed and "," not in payload,
+                }
+
         # Stream-level tracking for HTTP flow correlation and handshake validation
         if pkt_family:
             sid = tcp_stream.strip() if tcp_stream else f"{pkt_family}:{client_ip}:{client_port}->{server_ip}:{server_port}"
@@ -2685,6 +2742,17 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
                     "first_payload_frame": None,
                     "retransmitted_syn_count": 0,
                 }
+            if include_stream_evidence:
+                try:
+                    packet_flags = int(tcp_flags_str, 16)
+                except ValueError:
+                    packet_flags = None
+                evidence_packet = {
+                    "frame": frame_num, "ns": packet_ns, "complete": packet_complete,
+                    "flags": packet_flags, "client": dir_to_server, "seq": raw_seq,
+                    "ack": raw_ack, "payload": tcp_len,
+                }
+                evidence_stream_packets.setdefault(sid, []).append(evidence_packet)
             sinfo = streams[sid]
             if not sinfo["family"]:
                 sinfo["family"] = pkt_family
@@ -3125,6 +3193,8 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
                     sinfo["server_rst_received"] = True
                     sinfo["rst_received"] = True
                     sinfo["server_rst_validated"] = rst_valid
+                    if include_stream_evidence:
+                        evidence_packet["server_rst_valid"] = rst_valid
                     result[fam_key]["server_rst_received"] = True
                     result[fam_key]["rst_received"] = True
 
@@ -3447,6 +3517,24 @@ def dissect_pcap(pcap_path: Path, target_hostname: str = "trial.he.test", pcap_s
     result["dns_transactions"] = dns_transactions
     result["https_svcb_queries"] = https_svcb_queries
     result["primary_flow"] = primary_flow_obj
+
+    if include_dns_evidence:
+        application, application_reason = primary_http_events(msinfo, tcp_packets)
+        result["dns_correlation_evidence"] = {
+            "transactions": correlate_dns(dns_packets),
+            "application": application,
+            "application_reason": application_reason,
+        }
+
+    if include_stream_evidence:
+        origin = capture_frames[0][1] if capture_frames else None
+        result["stream_evidence"] = {
+            "capture_frames": capture_frames,
+            "streams": {
+                sid: interpret_stream(stream, evidence_stream_packets.get(sid, []), origin, main_stream_id)
+                for sid, stream in streams.items()
+            },
+        }
 
     # Legacy fields preservation
     result["connection_attempt_delay_ms"] = metrics.get("connection_attempt_delay_ms")
