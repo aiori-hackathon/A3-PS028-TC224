@@ -13,6 +13,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import shutil
 import statistics
 import subprocess
@@ -147,14 +148,17 @@ def _load_calibrated_hrefs(prosp_dir: Path) -> Dict[str, HandshakeReference]:
     return out
 
 
-def _probe_tshark() -> Tuple[Optional[str], Optional[str]]:
+def _probe_tshark() -> Tuple[Optional[str], Optional[str], Optional[str]]:
     tshark = shutil.which("tshark")
     if not tshark:
-        return None, "tshark binary not found in PATH"
-    proc = subprocess.run([tshark, "--version"], capture_output=True, text=True, check=False)
+        return None, None, "tshark binary not found in PATH"
+    tp = Path(tshark).resolve()
+    if not tp.is_file() or not os.access(tp, os.X_OK):
+        return None, None, f"tshark resolved path is not executable file: {tp}"
+    proc = subprocess.run([str(tp), "--version"], capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():
-        return None, f"tshark --version failed (rc={proc.returncode}): {proc.stderr.strip()}"
-    return proc.stdout.splitlines()[0].strip(), None
+        return None, None, f"tshark --version failed (rc={proc.returncode}): {proc.stderr.strip()}"
+    return str(tp), proc.stdout.splitlines()[0].strip(), None
 
 
 def _write_csv_atomic(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
@@ -208,7 +212,7 @@ def run_explicit_empirical_regression(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     blocked_reasons: List[str] = []
-    tshark_ver, tshark_err = _probe_tshark()
+    tshark_realpath, tshark_ver, tshark_err = _probe_tshark()
     if tshark_err:
         blocked_reasons.append(tshark_err)
 
@@ -284,7 +288,7 @@ def run_explicit_empirical_regression(
     # Derive calibration references anew from genuine 1,120 calibration captures and cross-check CSV
     cal_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for cent in cal_m["entries"]:
-        crow = extract_forced_family_probe(cent, calibration_dir.resolve(), extract_tcp_evidence)
+        crow = extract_forced_family_probe(cent, calibration_dir.resolve(), extract_tcp_evidence, tshark_bin=tshark_realpath)
         cal_groups.setdefault((crow["condition_id"], crow["family"]), []).append(crow)
     cal_summaries: Dict[Tuple[str, str], Any] = {}
     for c_spec in expanded["calibration_cells"]:
@@ -335,8 +339,8 @@ def run_explicit_empirical_regression(
         ent_copy = {**ent, "_rvc_data": rvc_data}
         resp_events = _load_responder_events((confirmatory_dir / ent["responder_log_path"]).resolve()) if ent.get("responder_log_path") else []
 
-        dsum = extract_dns_readiness(pcap_abs, tid, psha, hostname)
-        tsum = extract_tcp_evidence(pcap_abs, hostname)
+        dsum = extract_dns_readiness(pcap_abs, tid, psha, hostname, tshark_bin=tshark_realpath)
+        tsum = extract_tcp_evidence(pcap_abs, hostname, tshark_bin=tshark_realpath)
         href = hrefs[cond_id]
 
         if exp_id == "E6":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -86,10 +87,16 @@ def _compute_rcv_nxt(sdata: Dict[str, Any]) -> Optional[int]:
     return (base + cur_end) & 0xFFFFFFFF
 
 
-def run_tshark_tcp_fields(pcap_path: Path) -> List[Dict[str, str]]:
-    tshark = shutil.which("tshark")
-    if not tshark:
-        raise RuntimeError("tshark executable not found in PATH")
+def run_tshark_tcp_fields(pcap_path: Path, tshark_bin: Optional[str] = None) -> List[Dict[str, str]]:
+    if tshark_bin is not None:
+        tp = Path(tshark_bin)
+        if not tp.is_file() or tp.is_symlink() or not os.access(tp, os.X_OK):
+            raise RuntimeError(f"Pinned tshark executable is invalid or not executable: {tshark_bin}")
+        tshark = str(tp)
+    else:
+        tshark = shutil.which("tshark")
+        if not tshark:
+            raise RuntimeError("tshark executable not found in PATH")
     if not pcap_path.is_file():
         raise FileNotFoundError(f"PCAP file not found: {pcap_path}")
 
@@ -575,8 +582,9 @@ def extract_tcp_evidence(
     target_ipv4: str = "10.0.2.10",
     target_ipv6: str = "2001:db8:2::10",
     target_port: int = 80,
+    tshark_bin: Optional[str] = None,
 ) -> TcpEvidenceSummary:
-    rows = run_tshark_tcp_fields(pcap_path)
+    rows = run_tshark_tcp_fields(pcap_path, tshark_bin=tshark_bin)
     return extract_tcp_evidence_from_rows(
         rows=rows,
         target_hostname=target_hostname,

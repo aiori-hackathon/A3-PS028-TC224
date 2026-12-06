@@ -476,6 +476,8 @@ def extract_forced_family_probe(
     entry: Dict[str, Any],
     pool_dir: Path,
     tcp_extractor_fn: Callable[..., Any],
+    *,
+    tshark_bin: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Extracts wire H = C - S0, explicit RST duration, and observed SYN / capture-complete flags."""
     pid = str(entry.get("probe_id") or entry.get("trial_id"))
@@ -499,7 +501,7 @@ def extract_forced_family_probe(
             "reason": "Capture incomplete or non-zero packet drops",
         }
 
-    tcp_sum = tcp_extractor_fn(pcap_path, hostname)
+    tcp_sum = tcp_extractor_fn(pcap_path, hostname, tshark_bin=tshark_bin) if tshark_bin is not None else tcp_extractor_fn(pcap_path, hostname)
     syn_t = tcp_sum.first_syn_ipv6_s if fam == "IPv6" else tcp_sum.first_syn_ipv4_s
     syn_observed = syn_t is not None
 

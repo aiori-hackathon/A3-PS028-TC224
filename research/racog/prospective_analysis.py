@@ -18,9 +18,11 @@ import csv
 import dataclasses
 import json
 import math
+import os
 import shutil
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -40,6 +42,7 @@ from research.racog.compute_racog import evaluate_trial_racog
 from research.racog.dns_extractor import extract_dns_readiness
 from research.racog.prospective_common import (
     DEFAULT_INVENTORY_PATH,
+    HEX64_RE,
     atomic_write_json,
     atomic_write_text,
     authenticate_frozen_contract,
@@ -443,9 +446,112 @@ def _format_verdict(kind: str, synthetic_fixture_mode: bool, verdict_namespace: 
     return "RACOG_V0_3_VALIDATION_FAILED"
 
 
+EXPECTED_MANDATORY_CRITERION_IDS = frozenset({
+    "GATE_FROZEN_CONTRACT_AUTH",
+    "GATE_MANIFEST_SCHEMA_AND_HASH_AUTH",
+    "GATE_D_CALIBRATION_COMPLETENESS",
+    "GATE_EXACT_CONFIRMATORY_INVENTORY_COUNTS",
+    "E1_REFERENCE_MATCHING",
+    "E2_RECOVERY_AND_LEAKAGE",
+    "E3_RECOVERY_AND_LEAKAGE",
+    "E4_RECOVERY_AND_LEAKAGE",
+    "E5_SERVICE_RECORD_AND_SVCB_CONTROL",
+    "E6_EXPLICIT_REJECTION_FT_FR",
+    "E7_COMMON_MODE_DNS_INVARIANCE",
+    "E8_BOUNDARY_NEAR_RD50",
+})
+
+
+def _validate_post_confirmatory_provenance(
+    provenance_payload: Any,
+    *,
+    synthetic_fixture_mode: bool,
+    bootstrap_iters: int,
+    seed: int,
+    tshark_bin: Optional[str],
+) -> None:
+    """Validates mandatory cryptographic & preservation provenance before core post-confirmatory execution."""
+    if not isinstance(provenance_payload, dict):
+        raise ValueError("POST_CONFIRMATORY_REANALYSIS requires verified provenance_payload")
+    if provenance_payload.get("schema_version") != "racog-post-confirmatory-reanalysis-provenance/v1":
+        raise ValueError("Invalid post-confirmatory provenance schema_version")
+    auth_sha = provenance_payload.get("authorization_sha256")
+    if not isinstance(auth_sha, str) or not HEX64_RE.match(auth_sha):
+        raise ValueError("Missing or malformed authorization_sha256 in provenance_payload")
+    t1 = provenance_payload.get("tier1_original_authentication")
+    t2 = provenance_payload.get("tier2_corrected_closure")
+    summary = provenance_payload.get("authorization_document_summary")
+    if not isinstance(t1, dict) or not isinstance(t2, dict) or not isinstance(summary, dict):
+        raise ValueError("Incomplete Tier1/Tier2/authorization summary in provenance_payload")
+    for k in ("original_source", "frozen_contract_sha256", "inventory_sha256", "original_manifests_sha256", "original_pool_sha256sums_sha256", "original_scientific_outputs"):
+        if k not in t1:
+            raise ValueError(f"Missing tier1.{k} in provenance_payload")
+    orig_out = t1["original_scientific_outputs"]
+    if orig_out.get("exit_code") != 1 or not isinstance(orig_out.get("recovery_exit_code_sha256"), str) or not HEX64_RE.match(orig_out["recovery_exit_code_sha256"]):
+        raise ValueError("Missing verified original exit_code=1 / recovery_exit_code_sha256 in provenance_payload")
+    tshark_meta = t2.get("tshark")
+    if not isinstance(tshark_meta, dict) or not tshark_meta.get("tshark_realpath") or not HEX64_RE.match(str(tshark_meta.get("tshark_sha256", ""))):
+        raise ValueError("Missing pinned Tier2 TShark identity in provenance_payload")
+    if not synthetic_fixture_mode:
+        if summary.get("approval_status") != "APPROVED_FOR_POST_CONFIRMATORY_REANALYSIS":
+            raise ValueError("Post-confirmatory execution requires APPROVED_FOR_POST_CONFIRMATORY_REANALYSIS in provenance_payload")
+        if bootstrap_iters != 2000 or seed != 20261205:
+            raise ValueError("Authoritative post-confirmatory execution requires bootstrap_iters=2000 and seed=20261205")
+        if tshark_bin != tshark_meta.get("tshark_realpath"):
+            raise ValueError("Pinned state.tshark_bin must match verified Tier2 tshark_realpath")
+
+
+def _verify_staged_package(stage_dir: Path, *, require_provenance: bool) -> None:
+    """Independently verifies complete staged output directory and its internal SHA256SUMS manifest."""
+    sums_path = stage_dir / "SHA256SUMS"
+    if not sums_path.is_file() or sums_path.is_symlink():
+        raise RuntimeError("Staged output missing regular SHA256SUMS file")
+    recorded: Dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2 or not HEX64_RE.match(parts[0]):
+            raise RuntimeError(f"Malformed staged SHA256SUMS entry: {line!r}")
+        rel = parts[1]
+        if rel in recorded:
+            raise RuntimeError(f"Duplicate staged SHA256SUMS entry: {rel}")
+        fpath = (stage_dir / rel).resolve()
+        if not fpath.is_file() or (stage_dir / rel).is_symlink() or not fpath.is_relative_to(stage_dir.resolve()):
+            raise RuntimeError(f"Invalid staged file referenced in SHA256SUMS: {rel}")
+        actual = compute_sha256(fpath)
+        if actual != parts[0]:
+            raise RuntimeError(f"Staged file checksum mismatch for {rel}: {actual} != {parts[0]}")
+        recorded[rel] = actual
+
+    on_disk = {
+        p.relative_to(stage_dir).as_posix()
+        for p in stage_dir.rglob("*")
+        if p.is_file() and p.name != "SHA256SUMS"
+    }
+    if on_disk != set(recorded):
+        raise RuntimeError(f"Staged file set does not match SHA256SUMS: diff={sorted(on_disk ^ set(recorded))}")
+
+    required_files = {
+        "racog_validation_acceptance.json",
+        "racog_calibration_trials.csv",
+        "racog_calibration_summary.csv",
+        "racog_validation_trials.csv",
+        "racog_cell_accounting.csv",
+        "racog_deviation_recovery.csv",
+        "racog_component_leakage.csv",
+        "racog_mandatory_acceptance_matrix.csv",
+    }
+    if require_provenance:
+        required_files.add("racog_reanalysis_provenance.json")
+    missing_req = sorted(required_files - set(recorded))
+    if missing_req:
+        raise RuntimeError(f"Staged output missing mandatory result artifacts: {missing_req}")
+
+
 @dataclasses.dataclass(frozen=True)
 class _AuthenticatedProspectiveState:
-    """Narrow internal handoff created only by authenticated prospective or gateway verification."""
+    """Internal handoff carrying verified contracts, manifests, extractors, and pinned runtime parameters."""
 
     out_dir: Path
     pilot_dir: Path
@@ -468,7 +574,7 @@ class _AuthenticatedProspectiveState:
     required_experiments: Optional[Sequence[str]]
     dns_extractor_fn: Callable[..., Any]
     tcp_extractor_fn: Callable[..., Any]
-    _gateway_issuer: str
+    tshark_bin: Optional[str] = None
 
 
 def run_prospective_validation_pipeline(
@@ -641,7 +747,7 @@ def run_prospective_validation_pipeline(
         required_experiments=required_experiments,
         dns_extractor_fn=dns_extractor_fn,
         tcp_extractor_fn=tcp_extractor_fn,
-        _gateway_issuer="DEFAULT_PROSPECTIVE_PIPELINE",
+        tshark_bin=None,
     )
     return _execute_authenticated_scientific_core(state)
 
@@ -651,34 +757,71 @@ def _execute_authenticated_scientific_core(
     *,
     pre_publish_hook: Optional[Callable[[Path, Dict[str, Any]], Tuple[bool, List[str]]]] = None,
     provenance_payload: Optional[Dict[str, Any]] = None,
+    _stage_test_hook: Optional[Callable[[str, Path], None]] = None,
 ) -> Dict[str, Any]:
     """
     Executes the complete Gate D calibration + E1-E8 confirmatory scientific evaluation
-    strictly over an authenticated `_AuthenticatedProspectiveState` handoff.
+    over `_AuthenticatedProspectiveState`, staging all outputs on the same filesystem
+    and publishing the verified directory through a single atomic rename.
     """
-    if not isinstance(state, _AuthenticatedProspectiveState) or state._gateway_issuer not in (
-        "DEFAULT_PROSPECTIVE_PIPELINE",
-        "AUTHENTICATED_REANALYSIS_GATEWAY",
-    ):
-        raise ValueError("Refusing execution without valid authenticated prospective state")
+    if not isinstance(state, _AuthenticatedProspectiveState):
+        raise ValueError("Refusing execution without _AuthenticatedProspectiveState")
+    if state.verdict_namespace not in ("PROSPECTIVE_DEFAULT", "POST_CONFIRMATORY_REANALYSIS"):
+        raise ValueError(f"Unsupported verdict_namespace: {state.verdict_namespace!r}")
 
     if not state.synthetic_fixture_mode and (
         state.min_cell_trials_override is not None
         or state.required_experiments is not None
         or state.dns_extractor_fn is not extract_dns_readiness
         or state.tcp_extractor_fn is not extract_tcp_evidence
+        or _stage_test_hook is not None
     ):
-        raise ValueError("Overrides and injected extractors are forbidden in non-synthetic empirical or reanalysis execution")
+        raise ValueError("Overrides, stage test hooks, and injected extractors are forbidden outside synthetic_fixture_mode=True")
 
-    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and state._gateway_issuer != "AUTHENTICATED_REANALYSIS_GATEWAY":
-        raise ValueError("POST_CONFIRMATORY_REANALYSIS namespace requires authenticated reanalysis gateway issuer")
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS":
+        if pre_publish_hook is None or not callable(pre_publish_hook):
+            raise ValueError("POST_CONFIRMATORY_REANALYSIS requires an active pre_publish_hook for preservation verification")
+        _validate_post_confirmatory_provenance(
+            provenance_payload,
+            synthetic_fixture_mode=state.synthetic_fixture_mode,
+            bootstrap_iters=state.bootstrap_iters,
+            seed=state.seed,
+            tshark_bin=state.tshark_bin,
+        )
 
     final_dir = state.out_dir
-    stage_dir = final_dir / ".staging"
-    shutil.rmtree(stage_dir, ignore_errors=True)
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    out_dir = stage_dir
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and (final_dir.exists() or final_dir.is_symlink()):
+        raise FileExistsError(f"Authoritative output destination already exists: {final_dir}")
 
+    if not final_dir.parent.exists() or final_dir.parent.is_symlink():
+        raise FileNotFoundError(f"Output parent directory missing or symlinked: {final_dir.parent}")
+
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".staging-{final_dir.name}-", dir=str(final_dir.parent)))
+    os.chmod(stage_dir, 0o700)
+    try:
+        return _compute_and_publish_staged(
+            state,
+            stage_dir=stage_dir,
+            final_dir=final_dir,
+            pre_publish_hook=pre_publish_hook,
+            provenance_payload=provenance_payload,
+            _stage_test_hook=_stage_test_hook,
+        )
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _compute_and_publish_staged(
+    state: _AuthenticatedProspectiveState,
+    *,
+    stage_dir: Path,
+    final_dir: Path,
+    pre_publish_hook: Optional[Callable[[Path, Dict[str, Any]], Tuple[bool, List[str]]]],
+    provenance_payload: Optional[Dict[str, Any]],
+    _stage_test_hook: Optional[Callable[[str, Path], None]],
+) -> Dict[str, Any]:
+    out_dir = stage_dir
     contract = state.contract
     frozen_contract_sha = state.frozen_contract_sha
     inventory = state.inventory
@@ -702,7 +845,9 @@ def _execute_authenticated_scientific_core(
     cal_trial_rows: List[Dict[str, Any]] = []
     cal_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for ent in cal_m["entries"]:
-        row = extract_forced_family_probe(ent, calibration_dir, tcp_extractor_fn)
+        row = extract_forced_family_probe(
+            ent, calibration_dir, tcp_extractor_fn, tshark_bin=state.tshark_bin if tcp_extractor_fn is extract_tcp_evidence else None,
+        )
         cal_trial_rows.append(row)
         cal_groups.setdefault((row["condition_id"], row["family"]), []).append(row)
 
@@ -833,8 +978,16 @@ def _execute_authenticated_scientific_core(
             by_exp.setdefault(exp_id, []).append({**ent, "_row": row})
             continue
 
-        dsum = dns_extractor_fn(pcap_abs, tid, psha, hostname)
-        tsum = tcp_extractor_fn(pcap_abs, hostname)
+        dsum = (
+            dns_extractor_fn(pcap_abs, tid, psha, hostname, tshark_bin=state.tshark_bin)
+            if (state.tshark_bin is not None and dns_extractor_fn is extract_dns_readiness)
+            else dns_extractor_fn(pcap_abs, tid, psha, hostname)
+        )
+        tsum = (
+            tcp_extractor_fn(pcap_abs, hostname, tshark_bin=state.tshark_bin)
+            if (state.tshark_bin is not None and tcp_extractor_fn is extract_tcp_evidence)
+            else tcp_extractor_fn(pcap_abs, hostname)
+        )
 
         if exp_id == "E6":
             pol = POLICY_FR_D10_SERVICE_AWARE if var_id == "RVC-FR-D10" else (POLICY_FR_D100_SERVICE_AWARE if var_id == "RVC-FR-D100" else POLICY_FT_SERVICE_AWARE)
@@ -1272,7 +1425,14 @@ def _execute_authenticated_scientific_core(
 
     _write_csv_atomic(out_dir / "racog_mandatory_acceptance_matrix.csv", acceptance_matrix)
 
-    all_passed = all(c["passed"] for c in acceptance_matrix) and len(acceptance_matrix) >= 4
+    crit_ids = [str(c.get("criterion_id", "")) for c in acceptance_matrix]
+    has_dup_criteria = len(crit_ids) != len(set(crit_ids))
+    exact_12_ok = (len(crit_ids) == 12) and not has_dup_criteria and (frozenset(crit_ids) == EXPECTED_MANDATORY_CRITERION_IDS)
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and not synthetic_fixture_mode and not exact_12_ok:
+        all_passed = False
+    else:
+        all_passed = all(c["passed"] for c in acceptance_matrix) and len(acceptance_matrix) >= 4 and not has_dup_criteria
+
     verdict = _format_verdict("VALIDATED" if all_passed else "FAILED", synthetic_fixture_mode, state.verdict_namespace)
     if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and verdict == "RACOG_V0_3_VALIDATED_WITHIN_DECLARED_SCOPE":
         raise RuntimeError("Segregation invariant violated: post-confirmatory path attempted to emit original prospective pass verdict")
@@ -1298,14 +1458,30 @@ def _execute_authenticated_scientific_core(
         acceptance_payload["bootstrap_iters"] = bootstrap_iters
         acceptance_payload["seed"] = seed
 
+    if provenance_payload is not None:
+        atomic_write_json(out_dir / "racog_reanalysis_provenance.json", provenance_payload)
+
+    atomic_write_json(out_dir / "racog_validation_acceptance.json", acceptance_payload)
+
+    if _stage_test_hook is not None:
+        _stage_test_hook("before_checksums", stage_dir)
+
+    manifest_lines = [
+        f"{compute_sha256(p)}  {p.relative_to(stage_dir).as_posix()}"
+        for p in sorted(stage_dir.rglob("*"))
+        if p.is_file() and p.name != "SHA256SUMS"
+    ]
+    atomic_write_text(stage_dir / "SHA256SUMS", "\n".join(manifest_lines) + "\n")
+    _verify_staged_package(stage_dir, require_provenance=(provenance_payload is not None))
+
     if pre_publish_hook is not None:
         hook_ok, hook_errs = pre_publish_hook(stage_dir, acceptance_payload)
         if not hook_ok:
-            shutil.rmtree(stage_dir, ignore_errors=True)
             blocked_payload = {
                 "verdict": _format_verdict("BLOCKED", synthetic_fixture_mode, state.verdict_namespace),
                 "evidence_class": evidence_class,
                 "is_synthetic_software_verification": synthetic_fixture_mode,
+                "verdict_namespace": state.verdict_namespace,
                 "calibration_executed": False,
                 "confirmatory_validation_executed": False,
                 "frozen_contract_authenticated": True,
@@ -1321,25 +1497,20 @@ def _execute_authenticated_scientific_core(
                     }
                 ],
             }
-            atomic_write_json(final_dir / "racog_validation_acceptance.json", blocked_payload)
+            if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS":
+                diag_path = final_dir.parent / f".{final_dir.name}.blocked.json"
+                atomic_write_json(diag_path, blocked_payload)
+            else:
+                atomic_write_json(final_dir / "racog_validation_acceptance.json", blocked_payload)
             return blocked_payload
 
-    for staged_file in sorted(stage_dir.iterdir()):
-        if staged_file.is_file():
-            staged_file.replace(final_dir / staged_file.name)
-    stage_dir.rmdir()
+    if _stage_test_hook is not None:
+        _stage_test_hook("before_rename", stage_dir)
 
-    if provenance_payload is not None:
-        atomic_write_json(final_dir / "racog_reanalysis_provenance.json", provenance_payload)
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and (final_dir.exists() or final_dir.is_symlink()):
+        raise FileExistsError(f"Refusing atomic rename over existing destination: {final_dir}")
 
-    atomic_write_json(final_dir / "racog_validation_acceptance.json", acceptance_payload)
-
-    manifest_lines = [
-        f"{compute_sha256(p)}  {p.relative_to(final_dir).as_posix()}"
-        for p in sorted(final_dir.rglob("*"))
-        if p.is_file() and p.name != "SHA256SUMS"
-    ]
-    atomic_write_text(final_dir / "SHA256SUMS", "\n".join(manifest_lines) + "\n")
+    os.rename(str(stage_dir), str(final_dir))
     return acceptance_payload
 
 

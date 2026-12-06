@@ -31,13 +31,16 @@ from research.racog.reanalysis_gateway import (
     AUTHORITATIVE_BOOTSTRAP_ITERS,
     AUTHORITATIVE_SEED,
     FORBIDDEN_ORIGINAL_PASS_VERDICT,
-    ORIGINAL_ACQUISITION_COMMIT,
-    ORIGINAL_ACQUISITION_TREE,
     PROPOSAL_STATUS,
     REANALYSIS_BLOCKED,
     REANALYSIS_PASSED,
     build_unapproved_authorization_proposal,
     run_post_confirmatory_reanalysis_gateway,
+    run_software_verification_gateway,
+    validate_safe_proposal_output_path,
+    verify_checksum_inventory,
+    verify_git_checkout_integrity,
+    verify_original_outputs_preservation,
 )
 from research.racog.tests.test_prospective_validation import (
     _build_synthetic_prospective_pools,
@@ -162,6 +165,16 @@ def _build_gateway_fixture(base: Path) -> Dict[str, Any]:
         mdata["frozen_contract_sha256"] = fc_sha
         mp.write_text(json.dumps(mdata, indent=2) + "\n", encoding="utf-8")
 
+    # Populate complete SHA256SUMS inventories for pilot, calibration, and confirmatory fixture pools
+    for pname in ("pilot_dir", "cal_dir", "conf_dir"):
+        pdir = pools[pname]
+        lines = [
+            f"{compute_sha256(f)}  {f.relative_to(pdir).as_posix()}"
+            for f in sorted(pdir.rglob("*"))
+            if f.is_file() and f.name != "SHA256SUMS"
+        ]
+        (pdir / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     # Original scientific output directory (preserving failed verdict + exit code 1)
     orig_res_dir = base / "orig_prospective_results"
     orig_res_dir.mkdir()
@@ -248,6 +261,7 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
                 expected_confirmatory_count=fx["counts"]["conf"],
                 expected_confirmatory_cells=38,
                 allowed_runtime_root=REPO_ROOT,
+                allow_fixture_expectations=True,
             )
         self.assertEqual(errs, [], errs)
         assert prop is not None
@@ -273,6 +287,21 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
         fx = override_fx or self._fx
         d_fn, t_fn = _make_synthetic_extractors(fx["spec_map"])
         out_dir = extra.pop("output_dir", fx["out_parent"] / f"{work.name}_{out_name}")
+        if not software_mode:
+            return run_post_confirmatory_reanalysis_gateway(
+                repo_root=fx["repo"],
+                pilot_dir=fx["pilot_dir"],
+                calibration_dir=fx["cal_dir"],
+                confirmatory_dir=fx["conf_dir"],
+                frozen_contract_path=fx["fc_path"],
+                orig_results_dir=fx["orig_res_dir"],
+                orig_recovery_dir=fx["orig_rec_dir"],
+                inventory_path=fx["inv_path"],
+                output_dir=out_dir,
+                authorization_path=auth_path,
+                expected_auth_sha256=auth_sha,
+                **extra,
+            )
         kw: Dict[str, Any] = dict(
             repo_root=fx["repo"],
             pilot_dir=fx["pilot_dir"],
@@ -289,27 +318,18 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
             orig_tree=fx["orig_tree"],
             corr_commit=fx["corr_commit"],
             corr_tree=fx["corr_tree"],
-            expected_contract_sha256=None,
-            expected_inventory_sha256=None,
-            expected_manifest_sha256s={},
-            expected_acceptance_sha256=None,
-            expected_sums_sha256=None,
             expected_pilot_count=fx["counts"]["pilot"],
             expected_calibration_count=fx["counts"]["cal"],
             expected_confirmatory_count=fx["counts"]["conf"],
             expected_confirmatory_cells=38,
             tshark_bin=str(fx["fake_tshark"]),
-            software_verification_mode=software_mode,
+            min_cell_trials_override=2,
+            dns_extractor_fn=d_fn,
+            tcp_extractor_fn=t_fn,
+            allowed_runtime_root=REPO_ROOT,
         )
-        if software_mode:
-            kw.update(
-                min_cell_trials_override=2,
-                dns_extractor_fn=d_fn,
-                tcp_extractor_fn=t_fn,
-                allowed_runtime_root=REPO_ROOT,
-            )
         kw.update(extra)
-        return run_post_confirmatory_reanalysis_gateway(**kw)
+        return run_software_verification_gateway(**kw)
 
     def test_01_positive_software_gateway_and_unapproved_proposal_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -325,6 +345,7 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
                     expected_pilot_count=self._fx["counts"]["pilot"], expected_calibration_count=self._fx["counts"]["cal"],
                     expected_confirmatory_count=self._fx["counts"]["conf"], expected_confirmatory_cells=38,
                     allowed_runtime_root=REPO_ROOT,
+                    allow_fixture_expectations=True,
                 )
             prop_p = work / "proposal.json"
             prop_p.write_text(json.dumps(prop, indent=2) + "\n", encoding="utf-8")
@@ -480,8 +501,8 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
             bad_orig_co.mkdir()
             self.assertEqual(self._run_gateway(work, out_name="bad_t1_co", auth_path=ap, auth_sha=asha, original_checkout_dir=bad_orig_co)["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
 
-            # Attempted synthetic-mode bypass when software_verification_mode=False
-            with self.assertRaises(ValueError):
+            # Authoritative entry point rejects synthetic overrides / test hooks at API boundary
+            with self.assertRaises((TypeError, ValueError)):
                 self._run_gateway(work, out_name="bypass_syn", auth_path=ap, auth_sha=asha, software_mode=False, min_cell_trials_override=2)
 
             # Unauthorized acquisition invocation with post-confirmatory authorization
@@ -505,6 +526,7 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
                     expected_pilot_count=fx_mut["counts"]["pilot"], expected_calibration_count=fx_mut["counts"]["cal"],
                     expected_confirmatory_count=fx_mut["counts"]["conf"], expected_confirmatory_cells=38,
                     allowed_runtime_root=REPO_ROOT,
+                    allow_fixture_expectations=True,
                 )
             p_mut["approval_status"] = APPROVED_STATUS
             ap_mut = work / "auth_mut.json"
@@ -518,10 +540,12 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
                 override_fx=fx_mut, pre_publish_test_hook=_tamper_after,
             )
             self.assertEqual(res_post_fail["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
-            acc_disk = json.loads((self._fx["out_parent"] / f"{work.name}_post_fail" / "racog_validation_acceptance.json").read_text())
-            self.assertEqual(acc_disk["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
+            post_fail_dir = self._fx["out_parent"] / f"{work.name}_post_fail"
+            self.assertFalse(post_fail_dir.exists())
+            blocked_diag = json.loads((self._fx["out_parent"] / f".{work.name}_post_fail.blocked.json").read_text(encoding="utf-8"))
+            self.assertEqual(blocked_diag["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
 
-            # Interrupted execution leaves NO authoritative acceptance PASS file
+            # Interrupted execution leaves NO final destination directory or authoritative acceptance PASS file
             def _interrupt_mid_run() -> None:
                 raise RuntimeError("Simulated SIGINT interruption before publication")
 
@@ -531,6 +555,7 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
                     pre_publish_test_hook=_interrupt_mid_run,
                 )
             int_dir = self._fx["out_parent"] / f"{work.name}_interrupted"
+            self.assertFalse(int_dir.exists())
             self.assertFalse((int_dir / "racog_validation_acceptance.json").exists())
 
     def test_05_default_prospective_rejects_source_drift_and_namespace_enforced(self) -> None:
@@ -555,20 +580,291 @@ class TestReanalysisGatewaySecurity(unittest.TestCase):
             self.assertFalse(res_def["frozen_contract_authenticated"])
             self.assertTrue(any("Candidate source hashes changed" in m["details"] for m in res_def["mandatory_acceptance_matrix"]))
 
-            # Direct call to _execute_authenticated_scientific_core with POST_CONFIRMATORY_REANALYSIS but wrong issuer rejected
+            # Standalone _execute_authenticated_scientific_core for POST_CONFIRMATORY_REANALYSIS without provenance + hook rejected
             bad_state = _AuthenticatedProspectiveState(
                 out_dir=work / "bad_ns",
                 pilot_dir=self._fx["pilot_dir"], calibration_dir=self._fx["cal_dir"], confirmatory_dir=self._fx["conf_dir"],
                 contract=json.loads(self._fx["fc_path"].read_text()), frozen_contract_sha=compute_sha256(self._fx["fc_path"]),
                 inventory=json.loads(self._fx["inv_path"].read_text()), expanded={}, cal_m={}, conf_m={},
                 acceptance_matrix=[], auth_errors=[], evidence_class="POST_CONFIRMATORY_REANALYSIS",
-                synthetic_fixture_mode=True, verdict_namespace="POST_CONFIRMATORY_REANALYSIS",
-                bootstrap_iters=2000, seed=20261205, min_cell_trials_override=2, required_experiments=None,
-                dns_extractor_fn=lambda *a, **k: None, tcp_extractor_fn=lambda *a, **k: None,
-                _gateway_issuer="DEFAULT_PROSPECTIVE_PIPELINE",
+                synthetic_fixture_mode=False, verdict_namespace="POST_CONFIRMATORY_REANALYSIS",
+                bootstrap_iters=2000, seed=20261205, min_cell_trials_override=None, required_experiments=None,
+                dns_extractor_fn=self._fx["repo"] and (lambda *a, **k: None), tcp_extractor_fn=lambda *a, **k: None,
             )
             with self.assertRaises(ValueError):
                 _execute_authenticated_scientific_core(bad_state)
+
+    def test_06_g1_tracked_tree_content_and_index_concealment(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            repo_g1 = work / "repo_g1"
+            shutil.copytree(self._fx["repo"], repo_g1)
+            link_target = repo_g1 / "research" / "__init__.py"
+            (repo_g1 / "link_ref").symlink_to("research/__init__.py")
+            (repo_g1 / "research" / "exec_script.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            (repo_g1 / "research" / "exec_script.sh").chmod(0o755)
+            subprocess.run(["git", "-C", str(repo_g1), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(repo_g1), "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-m", "symlink_and_exec"],
+                check=True, capture_output=True,
+            )
+            c_sha = subprocess.check_output(["git", "-C", str(repo_g1), "rev-parse", "HEAD"], text=True).strip()
+            t_sha = subprocess.check_output(["git", "-C", str(repo_g1), "rev-parse", "HEAD^{tree}"], text=True).strip()
+            ok_clean, errs_clean, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertTrue(ok_clean, errs_clean)
+
+            # Conceal tracked content change with --assume-unchanged
+            (repo_g1 / "research" / "stats_utils.py").write_text("# concealed assume-unchanged tamper\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_g1), "update-index", "--assume-unchanged", "research/stats_utils.py"], check=True)
+            self.assertEqual(subprocess.check_output(["git", "-C", str(repo_g1), "status", "--porcelain=v1"], text=True).strip(), "")
+            ok_au, errs_au, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertFalse(ok_au)
+            self.assertTrue(any("tracked content mismatch" in e for e in errs_au), errs_au)
+            subprocess.run(["git", "-C", str(repo_g1), "update-index", "--no-assume-unchanged", "research/stats_utils.py"], check=True)
+            subprocess.run(["git", "-C", str(repo_g1), "checkout", "--", "research/stats_utils.py"], check=True)
+
+            # Conceal tracked content change with --skip-worktree
+            (repo_g1 / "research" / "stats_utils.py").write_text("# concealed skip-worktree tamper\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_g1), "update-index", "--skip-worktree", "research/stats_utils.py"], check=True)
+            self.assertEqual(subprocess.check_output(["git", "-C", str(repo_g1), "status", "--porcelain=v1"], text=True).strip(), "")
+            ok_sw, errs_sw, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertFalse(ok_sw)
+            self.assertTrue(any("tracked content mismatch" in e for e in errs_sw), errs_sw)
+            subprocess.run(["git", "-C", str(repo_g1), "update-index", "--no-skip-worktree", "research/stats_utils.py"], check=True)
+            subprocess.run(["git", "-C", str(repo_g1), "checkout", "--", "research/stats_utils.py"], check=True)
+
+            # Mode mismatch: unexpected +x on 100644 file, missing +x on 100755 file
+            link_target.chmod(0o755)
+            ok_mx, errs_mx, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertFalse(ok_mx)
+            self.assertTrue(any("unexpected executable bit" in e for e in errs_mx), errs_mx)
+            link_target.chmod(0o644)
+
+            (repo_g1 / "research" / "exec_script.sh").chmod(0o644)
+            ok_no_x, errs_nx, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertFalse(ok_no_x)
+            self.assertTrue(any("expected executable bit" in e for e in errs_nx), errs_nx)
+            (repo_g1 / "research" / "exec_script.sh").chmod(0o755)
+
+            # Symlink target modification detected even against 120000 mode
+            (repo_g1 / "link_ref").unlink()
+            (repo_g1 / "link_ref").symlink_to("research/stats_utils.py")
+            ok_sl, errs_sl, _ = verify_git_checkout_integrity(repo_g1, expected_commit=c_sha, expected_tree=t_sha)
+            self.assertFalse(ok_sl)
+            self.assertTrue(any("symlink target mismatch" in e for e in errs_sl), errs_sl)
+
+    def test_07_g2_mandatory_recovery_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            ap, asha = self._make_approved_auth(work)
+
+            # orig_recovery_dir=None MUST fail (never return exit_code=1 silently)
+            ok_none, errs_none, _ = verify_original_outputs_preservation(
+                orig_results_dir=self._fx["orig_res_dir"],
+                orig_recovery_dir=None,
+                expected_acceptance_sha256=None,
+                expected_sums_sha256=None,
+                expected_recovery_exit_code_sha256=None,
+            )
+            self.assertFalse(ok_none)
+            self.assertTrue(any("orig_recovery_dir" in e for e in errs_none), errs_none)
+
+            # Missing exit-code file inside valid recovery dir fails
+            rec_empty = work / "rec_empty"
+            rec_empty.mkdir()
+            ok_me, errs_me, _ = verify_original_outputs_preservation(
+                orig_results_dir=self._fx["orig_res_dir"],
+                orig_recovery_dir=rec_empty,
+                expected_acceptance_sha256=None,
+                expected_sums_sha256=None,
+                expected_recovery_exit_code_sha256=None,
+            )
+            self.assertFalse(ok_me)
+            self.assertTrue(any("prospective-analysis-exit-code.txt" in e for e in errs_me), errs_me)
+
+            # Altered digest / malformed / symlinked recovery exit-code fails
+            ec_sha = compute_sha256(self._fx["orig_rec_dir"] / "prospective-analysis-exit-code.txt")
+            rec_ws = work / "rec_ws"
+            rec_ws.mkdir()
+            (rec_ws / "prospective-analysis-exit-code.txt").write_text("1 \n", encoding="utf-8")
+            ok_ws, errs_ws, _ = verify_original_outputs_preservation(
+                orig_results_dir=self._fx["orig_res_dir"],
+                orig_recovery_dir=rec_ws,
+                expected_acceptance_sha256=None,
+                expected_sums_sha256=None,
+                expected_recovery_exit_code_sha256=ec_sha,
+            )
+            self.assertFalse(ok_ws)
+
+            rec_sym = work / "rec_sym"
+            rec_sym.mkdir()
+            (rec_sym / "prospective-analysis-exit-code.txt").symlink_to(self._fx["orig_rec_dir"] / "prospective-analysis-exit-code.txt")
+            ok_sy, _, _ = verify_original_outputs_preservation(
+                orig_results_dir=self._fx["orig_res_dir"],
+                orig_recovery_dir=rec_sym,
+                expected_acceptance_sha256=None,
+                expected_sums_sha256=None,
+                expected_recovery_exit_code_sha256=None,
+            )
+            self.assertFalse(ok_sy)
+
+            # Gateway blocks cleanly when recovery dir or exit-code file is absent
+            fx_missing_rec = copy.deepcopy(self._fx)
+            fx_missing_rec["orig_rec_dir"] = rec_empty
+            self.assertEqual(self._run_gateway(work, out_name="g2_missing", auth_path=ap, auth_sha=asha, override_fx=fx_missing_rec)["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
+            fx_none_rec = copy.deepcopy(self._fx)
+            fx_none_rec["orig_rec_dir"] = None
+            self.assertEqual(self._run_gateway(work, out_name="g2_none", auth_path=ap, auth_sha=asha, override_fx=fx_none_rec)["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
+
+    def test_08_g3_underlying_evidence_tamper_and_inventory_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            # Malformed inventory entries, escapes, duplicates, symlinks rejected
+            bad_inv = work / "bad_inv"
+            bad_inv.mkdir()
+            (bad_inv / "ok.txt").write_text("x\n", encoding="utf-8")
+            d_ok = compute_sha256(bad_inv / "ok.txt")
+            for label, content in (
+                ("escape", f"{d_ok}  ../ok.txt\n"),
+                ("abs", f"{d_ok}  /etc/passwd\n"),
+                ("dup", f"{d_ok}  ok.txt\n{d_ok}  ok.txt\n"),
+                ("badline", f"{d_ok} ok.txt\n"),
+                ("empty", ""),
+            ):
+                (bad_inv / "SHA256SUMS").write_text(content, encoding="utf-8")
+                ok_i, _, _ = verify_checksum_inventory(bad_inv, bad_inv / "SHA256SUMS", label=label)
+                self.assertFalse(ok_i, label)
+
+            # Post-execution tamper of an underlying PCAP inside confirmatory pool while manifest.json is untouched
+            mut_conf = work / "mut_conf"
+            shutil.copytree(self._fx["conf_dir"], mut_conf)
+            mut_rec = work / "mut_rec"
+            shutil.copytree(self._fx["orig_rec_dir"], mut_rec)
+            fx_m = copy.deepcopy(self._fx)
+            fx_m["conf_dir"] = mut_conf
+            fx_m["orig_rec_dir"] = mut_rec
+            fx_m["spec_map"] = {
+                (mut_conf / k.relative_to(self._fx["conf_dir"]) if k.is_relative_to(self._fx["conf_dir"]) else k): v
+                for k, v in self._fx["spec_map"].items()
+            }
+            with unittest.mock.patch("research.racog.reanalysis_gateway.shutil.which", return_value=str(self._fx["fake_tshark"])):
+                p_m, errs_m = build_unapproved_authorization_proposal(
+                    repo_root=fx_m["repo"], orig_commit=fx_m["orig_commit"], orig_tree=fx_m["orig_tree"],
+                    frozen_contract_path=fx_m["fc_path"], pilot_dir=fx_m["pilot_dir"],
+                    calibration_dir=fx_m["cal_dir"], confirmatory_dir=mut_conf,
+                    orig_results_dir=fx_m["orig_res_dir"], orig_recovery_dir=mut_rec,
+                    authorized_output_parent=fx_m["out_parent"], inventory_path=fx_m["inv_path"],
+                    expected_pilot_count=fx_m["counts"]["pilot"], expected_calibration_count=fx_m["counts"]["cal"],
+                    expected_confirmatory_count=fx_m["counts"]["conf"], expected_confirmatory_cells=38,
+                    allowed_runtime_root=REPO_ROOT, allow_fixture_expectations=True,
+                )
+            self.assertEqual(errs_m, [], errs_m)
+            assert p_m is not None
+            p_m["approval_status"] = APPROVED_STATUS
+            ap_m = work / "auth_m.json"
+            ap_m.write_text(json.dumps(p_m), encoding="utf-8")
+            cm_first_pcap = mut_conf / json.loads((mut_conf / "manifest.json").read_text())["entries"][0]["pcap_path"]
+
+            def _tamper_pcap_only() -> None:
+                cm_first_pcap.write_bytes(b"TAMPERED_PCAP_BYTES_MANIFEST_UNCHANGED")
+
+            res_tp = self._run_gateway(
+                work, out_name="tamper_pcap", auth_path=ap_m, auth_sha=compute_sha256(ap_m),
+                override_fx=fx_m, pre_publish_test_hook=_tamper_pcap_only,
+            )
+            self.assertEqual(res_tp["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
+            self.assertFalse((self._fx["out_parent"] / f"{work.name}_tamper_pcap").exists())
+
+            # Post-execution tamper of recovery exit-code file
+            (cm_first_pcap).write_bytes(b"PCAP_STILL_TAMPERED")  # use clean conf for recovery test
+            fx_r = copy.deepcopy(self._fx)
+            mut_rec2 = work / "mut_rec2"
+            shutil.copytree(self._fx["orig_rec_dir"], mut_rec2)
+            fx_r["orig_rec_dir"] = mut_rec2
+            ap_r, asha_r = self._make_approved_auth(work)
+
+            def _tamper_recovery_ec() -> None:
+                (mut_rec2 / "prospective-analysis-exit-code.txt").write_text("0\n", encoding="utf-8")
+
+            res_tr = self._run_gateway(
+                work, out_name="tamper_ec", auth_path=ap_r, auth_sha=asha_r,
+                override_fx=fx_r, pre_publish_test_hook=_tamper_recovery_ec,
+            )
+            self.assertEqual(res_tr["verdict"], "SOFTWARE_VERIFICATION_BLOCKED")
+            self.assertFalse((self._fx["out_parent"] / f"{work.name}_tamper_ec").exists())
+
+    def test_09_g4_atomic_publication_confinement_and_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            ap, asha = self._make_approved_auth(work)
+
+            # Interruption during checksum generation AND right before atomic rename -> no final output directory
+            for stage_name in ("before_checksums", "before_rename"):
+                def _abort_stage(phase: str, _sdir: Path, target: str = stage_name) -> None:
+                    if phase == target:
+                        raise RuntimeError(f"Simulated abort at {target}")
+
+                with self.assertRaises(RuntimeError):
+                    self._run_gateway(work, out_name=f"abort_{stage_name}", auth_path=ap, auth_sha=asha, stage_test_hook=_abort_stage)
+                dest = self._fx["out_parent"] / f"{work.name}_abort_{stage_name}"
+                self.assertFalse(dest.exists())
+                # Verify no leftover staging directories remain under out_parent
+                self.assertEqual([p.name for p in self._fx["out_parent"].glob(".staging-*")], [])
+
+            # Existing output directory rejected before modifying
+            existing_out = self._fx["out_parent"] / f"{work.name}_existing"
+            existing_out.mkdir()
+            (existing_out / "sentinel.txt").write_text("keep", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                self._run_gateway(work, out_name="existing", auth_path=ap, auth_sha=asha, output_dir=existing_out)
+            self.assertEqual((existing_out / "sentinel.txt").read_text(), "keep")
+
+            # Equal to authorized_output_parent (not strict subdirectory) rejected
+            with self.assertRaises(FileExistsError):
+                self._run_gateway(work, out_name="eq_parent", auth_path=ap, auth_sha=asha, output_dir=self._fx["out_parent"])
+
+            # Proposal write into repo / original results / pilot blocked
+            for bad_prop in (self._fx["repo"] / "prop.json", self._fx["orig_res_dir"] / "prop.json", self._fx["pilot_dir"] / "prop.json"):
+                with self.assertRaises(ValueError):
+                    validate_safe_proposal_output_path(
+                        bad_prop,
+                        protected_paths=[self._fx["repo"], self._fx["orig_res_dir"], self._fx["pilot_dir"]],
+                    )
+
+            # Authoritative bootstrap/seed enforcement on software-free gateway entry
+            self.assertEqual(
+                self._run_gateway(work, out_name="bad_boot", auth_path=ap, auth_sha=asha, software_mode=False, bootstrap_iters=100)["verdict"],
+                REANALYSIS_BLOCKED,
+            )
+
+    def test_10_pinned_tshark_execution_and_reject_symlinks(self) -> None:
+        from research.racog.dns_extractor import run_tshark_dns_fields
+        from research.racog.tcp_extractor import run_tshark_tcp_fields
+
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            dummy_pcap = work / "sample.pcap"
+            dummy_pcap.write_bytes(b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00")
+            pinned_bin = work / "pinned_tshark"
+            pinned_bin.write_text("#!/bin/sh\necho ''\n", encoding="utf-8")
+            pinned_bin.chmod(0o755)
+            sym_bin = work / "sym_tshark"
+            sym_bin.symlink_to(pinned_bin)
+
+            with (
+                unittest.mock.patch("research.racog.dns_extractor.shutil.which", return_value="/nonexistent/tshark"),
+                unittest.mock.patch("research.racog.tcp_extractor.shutil.which", return_value="/nonexistent/tshark"),
+                unittest.mock.patch("subprocess.run", return_value=unittest.mock.Mock(returncode=0, stdout="", stderr="")) as mock_run,
+            ):
+                self.assertEqual(run_tshark_dns_fields(dummy_pcap, tshark_bin=str(pinned_bin)), [])
+                self.assertEqual(mock_run.call_args_list[0].args[0][0], str(pinned_bin))
+                self.assertEqual(run_tshark_tcp_fields(dummy_pcap, tshark_bin=str(pinned_bin)), [])
+                self.assertEqual(mock_run.call_args_list[1].args[0][0], str(pinned_bin))
+
+            with self.assertRaises(RuntimeError):
+                run_tshark_dns_fields(dummy_pcap, tshark_bin=str(sym_bin))
+            with self.assertRaises(RuntimeError):
+                run_tshark_tcp_fields(dummy_pcap, tshark_bin=str(sym_bin))
 
 
 if __name__ == "__main__":

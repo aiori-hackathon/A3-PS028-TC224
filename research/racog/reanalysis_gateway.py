@@ -21,6 +21,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -44,6 +45,7 @@ from research.racog.prospective_common import (
     atomic_write_json,
     collect_racog_source_hashes,
     compute_sha256,
+    resolve_confined_path,
     validate_safe_output_dir,
 )
 from research.racog.tcp_extractor import extract_tcp_evidence
@@ -66,6 +68,10 @@ ORIGINAL_CALIBRATION_MANIFEST_SHA256 = "63b11c4c27aed5a01dfa862569864e36e78f6d53
 ORIGINAL_CONFIRMATORY_MANIFEST_SHA256 = "31b6e001d051fb7ff2f9da7358a81378c8b775e99c278c96cef3e673c7d70372"
 ORIGINAL_ACCEPTANCE_JSON_SHA256 = "38a18068b8c7efbf5665de427d6502d6da52a7dc2c5265ee8f0fa6a6eba0e27a"
 ORIGINAL_PROSP_SHA256SUMS_SHA256 = "27be90d22578bc2705e4694de16ab833be9cd7e577c82d3e26893b6804693e2b"
+ORIGINAL_PILOT_SHA256SUMS_SHA256 = "20fb20328e2b38b3450a6a8900d1ef1cb9dd1162a771c491c213a65372a65248"
+ORIGINAL_CALIBRATION_SHA256SUMS_SHA256 = "04d93210bd0bcae1d307c02910d929b874ad60989af4c3c05d37faaa06b95c92"
+ORIGINAL_CONFIRMATORY_SHA256SUMS_SHA256 = "d8af2a87f0be1b2501d6f49a1c7605fb034191fedf3052bf6a5c5e4b1c17cddb"
+ORIGINAL_RECOVERY_EXIT_CODE_SHA256 = "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
 
 AUTHORITATIVE_BOOTSTRAP_ITERS = 2000
 AUTHORITATIVE_SEED = 20261205
@@ -77,10 +83,43 @@ AUTHORITATIVE_PER_ANALYSIS_CAPS: Dict[str, int] = {
 }
 
 RUNTIME_TRUST_ASSUMPTIONS: Tuple[str, ...] = (
+    "Trusted-operator boundary: all in-process Python checks verify repository trees, inputs, outputs, and authorization bindings against accidental drift, tampering outside the runtime, or bypass calls, and do not defend against arbitrary code execution by an already trusted operating-system user account.",
     "OS kernel, libc, shared dynamic libraries loaded by Python and TShark (e.g. libwireshark, libpcap), and root-owned system interpreter paths rely on host OS package integrity rather than in-repo SHA-256 digests.",
-    "Pure-Python runtime dependency modules (dnspython, PyYAML) have version strings plus resolved module file SHA-256s recorded, which still assumes transitive OS/stdlib integrity.",
+    "Pure-Python runtime dependency modules (dnspython, PyYAML) have version strings plus resolved module file SHA-256s recorded, assuming transitive OS/stdlib integrity.",
     "Mechanism B provides tamper-evident binding to an out-of-band reviewed authorization SHA-256 supplied by the invoking maintainer; its strength depends on trusting the invocation channel rather than an asymmetric PKI key.",
 )
+
+_SHA256_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\x00]+)$")
+
+
+def _has_symlink_ancestor(path: Path, stop_at: Optional[Path] = None) -> bool:
+    """Returns True if `path` or any ancestor (down to `stop_at` or filesystem root) is a symlink."""
+    cur = path
+    stop_res = stop_at.resolve() if stop_at is not None else None
+    while True:
+        if cur.is_symlink():
+            return True
+        if stop_res is not None and cur.resolve() == stop_res:
+            return False
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _compute_git_blob_oid(path: Path, *, is_symlink: bool) -> str:
+    """Computes Git blob SHA-1 directly from filesystem contents or symlink target."""
+    if is_symlink:
+        raw = os.readlink(path).encode("utf-8", errors="surrogateescape")
+        h = hashlib.sha1(f"blob {len(raw)}\x00".encode("ascii"))
+        h.update(raw)
+        return h.hexdigest()
+    size = os.lstat(path).st_size
+    h = hashlib.sha1(f"blob {size}\x00".encode("ascii"))
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 _TIER1_SUBPROCESS_SCRIPT = r"""
 import importlib
@@ -243,22 +282,38 @@ def verify_git_checkout_integrity(
             if not rec:
                 continue
             meta, rel = rec.split("\t", 1)
-            mode_str, obj_type, _blob = meta.split(" ", 2)
+            mode_str, obj_type, blob_oid = meta.split(" ", 2)
             fpath = checkout_dir / rel
+            if obj_type != "blob" or mode_str not in ("100644", "100755", "120000"):
+                errors.append(f"{label}: unsupported tracked object type/mode {obj_type}/{mode_str} at {rel}")
+                continue
             if not fpath.exists() and not fpath.is_symlink():
                 errors.append(f"{label}: missing tracked path {rel}")
+                continue
+            # Check intermediate directory components between checkout_dir and rel are never symlinks
+            if _has_symlink_ancestor(fpath.parent, stop_at=checkout_dir):
+                errors.append(f"{label}: symlinked parent directory under tracked path {rel}")
                 continue
             st = os.lstat(fpath)
             if mode_str == "120000":
                 if not stat.S_ISLNK(st.st_mode):
                     errors.append(f"{label}: expected symlink at {rel}")
+                    continue
+                actual_oid = _compute_git_blob_oid(fpath, is_symlink=True)
+                if actual_oid != blob_oid:
+                    errors.append(f"{label}: symlink target mismatch at {rel} ({actual_oid} != {blob_oid})")
             else:
                 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                     errors.append(f"{label}: expected regular file at {rel}")
-                if mode_str == "100755" and not (st.st_mode & 0o111):
+                    continue
+                is_exec = bool(st.st_mode & 0o111)
+                if mode_str == "100755" and not is_exec:
                     errors.append(f"{label}: expected executable bit at {rel}")
-                if obj_type != "blob":
-                    errors.append(f"{label}: unexpected object type {obj_type} for {rel}")
+                elif mode_str == "100644" and is_exec:
+                    errors.append(f"{label}: unexpected executable bit on 100644 file {rel}")
+                actual_oid = _compute_git_blob_oid(fpath, is_symlink=False)
+                if actual_oid != blob_oid:
+                    errors.append(f"{label}: tracked content mismatch against committed blob at {rel} ({actual_oid} != {blob_oid})")
 
     # Verify zero bytecode or import-shadowing files under executable python trees
     bytecode_dirs = ("research", "lab", "tests") if strict_ignored else ("research", "tests")
@@ -451,77 +506,237 @@ def collect_executable_closure(
     return closure, []
 
 
+def verify_checksum_inventory(
+    root_dir: Path,
+    sums_path: Path,
+    *,
+    label: str,
+    expected_sums_sha256: Optional[str] = None,
+) -> Tuple[bool, List[str], Dict[str, Any]]:
+    """
+    Strictly verifies every entry of a `SHA256SUMS` inventory inside `root_dir`.
+    Rejects symlinked roots/ancestors/files, path escapes, backslashes, NULs,
+    duplicate paths, malformed lines, missing files, and digest mismatches.
+    """
+    errors: List[str] = []
+    if not root_dir.exists() or not root_dir.is_dir() or _has_symlink_ancestor(root_dir):
+        return False, [f"{label}: missing, non-directory, or symlinked root/ancestor: {root_dir}"], {}
+    if not sums_path.exists() or not sums_path.is_file() or _has_symlink_ancestor(sums_path):
+        return False, [f"{label}: missing or symlinked SHA256SUMS inventory: {sums_path}"], {}
+
+    root_res = root_dir.resolve()
+    sums_res = sums_path.resolve()
+    if not sums_res.is_relative_to(root_res):
+        return False, [f"{label}: SHA256SUMS inventory resides outside root_dir: {sums_res}"], {}
+
+    actual_sums_sha = compute_sha256(sums_res)
+    if expected_sums_sha256 is not None and actual_sums_sha != expected_sums_sha256:
+        errors.append(f"{label}: SHA256SUMS inventory digest mismatch ({actual_sums_sha} != {expected_sums_sha256})")
+
+    file_hashes: Dict[str, str] = {}
+    lines = sums_res.read_text(encoding="utf-8").splitlines()
+    for lineno, line in enumerate(lines, start=1):
+        if not line:
+            errors.append(f"{label}: blank line {lineno} in {sums_path.name}")
+            continue
+        m = _SHA256_LINE_RE.match(line)
+        if not m:
+            errors.append(f"{label}: malformed SHA256SUMS line {lineno}: {line!r}")
+            continue
+        digest, rel = m.group(1), m.group(2)
+        if "\\" in rel or rel.startswith("/") or rel.startswith("./"):
+            errors.append(f"{label}: unsafe path formatting at line {lineno}: {rel!r}")
+            continue
+        if rel in file_hashes:
+            errors.append(f"{label}: duplicate SHA256SUMS entry at line {lineno}: {rel}")
+            continue
+        target, p_err = resolve_confined_path(root_res, rel, label=f"{label}:{rel}")
+        if p_err or target is None:
+            errors.append(p_err or f"{label}: invalid path {rel}")
+            continue
+        if not target.is_file() or (root_res / rel).is_symlink():
+            errors.append(f"{label}: missing regular file for inventory entry {rel}")
+            continue
+        actual_f = compute_sha256(target)
+        if actual_f != digest:
+            errors.append(f"{label}: file digest mismatch for {rel} ({actual_f} != {digest})")
+        file_hashes[rel] = actual_f
+
+    if not file_hashes and not errors:
+        errors.append(f"{label}: SHA256SUMS inventory is empty: {sums_path}")
+
+    return len(errors) == 0, errors, {
+        "sums_sha256": actual_sums_sha,
+        "entry_count": len(file_hashes),
+        "file_sha256s": file_hashes,
+    }
+
+
 def verify_original_outputs_preservation(
     *,
     orig_results_dir: Path,
     orig_recovery_dir: Optional[Path],
     expected_acceptance_sha256: Optional[str],
     expected_sums_sha256: Optional[str],
+    expected_recovery_exit_code_sha256: Optional[str] = ORIGINAL_RECOVERY_EXIT_CODE_SHA256,
     expected_verdict: str = "RACOG_V0_3_VALIDATION_FAILED",
     expected_exit_code: int = 1,
 ) -> Tuple[bool, List[str], Dict[str, Any]]:
-    """Verifies preserved original scientific outputs, SHA256SUMS, verdict, and exit code 1."""
+    """
+    Verifies preserved original scientific outputs, SHA256SUMS inventory, verdict,
+    mandatory recovery directory, and actual recorded exit code 1 (never substituting defaults).
+    """
     errors: List[str] = []
-    if not orig_results_dir.is_dir() or orig_results_dir.is_symlink():
-        return False, [f"Missing or symlinked orig_results_dir: {orig_results_dir}"], {}
+    if not orig_results_dir.is_dir() or _has_symlink_ancestor(orig_results_dir):
+        return False, [f"Missing or symlinked orig_results_dir/ancestor: {orig_results_dir}"], {}
 
     sums_path = orig_results_dir / "SHA256SUMS"
     acc_path = orig_results_dir / "racog_validation_acceptance.json"
-    if not sums_path.is_file() or sums_path.is_symlink():
-        errors.append(f"Missing or symlinked SHA256SUMS: {sums_path}")
-    if not acc_path.is_file() or acc_path.is_symlink():
+    ok_inv, inv_errs, inv_info = verify_checksum_inventory(
+        orig_results_dir,
+        sums_path,
+        label="orig_results",
+        expected_sums_sha256=expected_sums_sha256,
+    )
+    if not ok_inv:
+        errors.extend(inv_errs)
+
+    actual_acc_sha = ""
+    if not acc_path.is_file() or _has_symlink_ancestor(acc_path):
         errors.append(f"Missing or symlinked racog_validation_acceptance.json: {acc_path}")
+    else:
+        actual_acc_sha = compute_sha256(acc_path)
+        if expected_acceptance_sha256 is not None and actual_acc_sha != expected_acceptance_sha256:
+            errors.append(f"Original acceptance JSON digest mismatch ({actual_acc_sha} != {expected_acceptance_sha256})")
+        if "racog_validation_acceptance.json" not in inv_info.get("file_sha256s", {}):
+            errors.append("Original SHA256SUMS missing racog_validation_acceptance.json entry")
+        try:
+            acc_obj = json.loads(acc_path.read_text(encoding="utf-8"))
+            if acc_obj.get("verdict") != expected_verdict:
+                errors.append(f"Original verdict mismatch ({acc_obj.get('verdict')!r} != {expected_verdict!r})")
+        except Exception as exc:
+            errors.append(f"Corrupt original acceptance JSON: {exc}")
+
+    parsed_exit_code: Optional[int] = None
+    actual_ec_sha = ""
+    if orig_recovery_dir is None:
+        errors.append("Missing mandatory orig_recovery_dir for empirical exit-code authentication")
+    elif not orig_recovery_dir.is_dir() or _has_symlink_ancestor(orig_recovery_dir):
+        errors.append(f"Missing, non-directory, or symlinked orig_recovery_dir/ancestor: {orig_recovery_dir}")
+    else:
+        ec_path = orig_recovery_dir / "prospective-analysis-exit-code.txt"
+        if not ec_path.is_file() or _has_symlink_ancestor(ec_path):
+            errors.append(f"Missing or symlinked original exit-code file: {ec_path}")
+        else:
+            actual_ec_sha = compute_sha256(ec_path)
+            if expected_recovery_exit_code_sha256 is not None and actual_ec_sha != expected_recovery_exit_code_sha256:
+                errors.append(
+                    f"Original recovery exit-code SHA-256 mismatch ({actual_ec_sha} != {expected_recovery_exit_code_sha256})"
+                )
+            ec_raw = ec_path.read_text(encoding="utf-8").strip()
+            if not re.match(r"^-?[0-9]+$", ec_raw):
+                errors.append(f"Malformed original exit-code text: {ec_raw!r}")
+            else:
+                parsed_exit_code = int(ec_raw)
+                if parsed_exit_code != expected_exit_code:
+                    errors.append(f"Original exit code mismatch ({parsed_exit_code} != {expected_exit_code})")
+
+    if errors or parsed_exit_code is None:
+        return False, errors, {}
+
+    return True, [], {
+        "verdict": expected_verdict,
+        "exit_code": parsed_exit_code,
+        "acceptance_json_sha256": actual_acc_sha,
+        "sha256sums_sha256": inv_info["sums_sha256"],
+        "recovery_exit_code_sha256": actual_ec_sha,
+        "file_sha256s": inv_info["file_sha256s"],
+    }
+
+
+def verify_complete_evidence_preservation(
+    *,
+    pilot_dir: Path,
+    calibration_dir: Path,
+    confirmatory_dir: Path,
+    frozen_contract_path: Path,
+    inventory_path: Path,
+    orig_results_dir: Path,
+    orig_recovery_dir: Optional[Path],
+    expected_contract_sha256: Optional[str],
+    expected_inventory_sha256: Optional[str],
+    expected_manifest_sha256s: Optional[Dict[str, str]],
+    expected_pool_sums_sha256s: Optional[Dict[str, str]],
+    expected_acceptance_sha256: Optional[str],
+    expected_sums_sha256: Optional[str],
+    expected_recovery_exit_code_sha256: Optional[str],
+) -> Tuple[bool, List[str], Dict[str, Any]]:
+    """
+    Re-verifies every original input and output evidence file:
+      - Pilot, Calibration, Confirmatory SHA256SUMS (every entry)
+      - Original scientific output SHA256SUMS + acceptance JSON + verdict
+      - Original recovery exit-code file & actual code 1
+      - Frozen contract, original inventory, and all three pool manifests
+    """
+    errors: List[str] = []
+    manifest_exp = expected_manifest_sha256s or {}
+    pool_sums_exp = expected_pool_sums_sha256s or {}
+
+    for lbl, fp, exp in (
+        ("frozen_contract_path", frozen_contract_path, expected_contract_sha256),
+        ("inventory_path", inventory_path, expected_inventory_sha256),
+    ):
+        if not fp.is_file() or _has_symlink_ancestor(fp):
+            errors.append(f"Missing or symlinked {lbl}: {fp}")
+        elif exp is not None:
+            actual = compute_sha256(fp.resolve())
+            if actual != exp:
+                errors.append(f"{lbl} SHA-256 mismatch ({actual} != {exp})")
+
+    pool_sums_shas: Dict[str, str] = {}
+    actual_manifests: Dict[str, str] = {}
+    for pname, pdir in (("pilot", pilot_dir), ("calibration", calibration_dir), ("confirmatory", confirmatory_dir)):
+        mp = pdir / "manifest.json"
+        if not mp.is_file() or _has_symlink_ancestor(mp):
+            errors.append(f"{pname}: missing or symlinked manifest.json")
+        else:
+            msha = compute_sha256(mp.resolve())
+            actual_manifests[pname] = msha
+            if manifest_exp.get(pname) is not None and msha != manifest_exp[pname]:
+                errors.append(f"{pname} manifest SHA-256 mismatch ({msha} != {manifest_exp[pname]})")
+
+        ok_ps, ps_errs, ps_info = verify_checksum_inventory(
+            pdir,
+            pdir / "SHA256SUMS",
+            label=f"{pname}_pool",
+            expected_sums_sha256=pool_sums_exp.get(pname),
+        )
+        if not ok_ps:
+            errors.extend(ps_errs)
+        else:
+            pool_sums_shas[pname] = ps_info["sums_sha256"]
+            if "manifest.json" not in ps_info["file_sha256s"]:
+                errors.append(f"{pname}_pool: SHA256SUMS missing manifest.json entry")
+
+    ok_out, out_errs, out_info = verify_original_outputs_preservation(
+        orig_results_dir=orig_results_dir,
+        orig_recovery_dir=orig_recovery_dir,
+        expected_acceptance_sha256=expected_acceptance_sha256,
+        expected_sums_sha256=expected_sums_sha256,
+        expected_recovery_exit_code_sha256=expected_recovery_exit_code_sha256,
+    )
+    if not ok_out:
+        errors.extend(out_errs)
+
     if errors:
         return False, errors, {}
 
-    actual_sums_sha = compute_sha256(sums_path)
-    actual_acc_sha = compute_sha256(acc_path)
-    if expected_sums_sha256 is not None and actual_sums_sha != expected_sums_sha256:
-        errors.append(f"Original SHA256SUMS digest mismatch ({actual_sums_sha} != {expected_sums_sha256})")
-    if expected_acceptance_sha256 is not None and actual_acc_sha != expected_acceptance_sha256:
-        errors.append(f"Original acceptance JSON digest mismatch ({actual_acc_sha} != {expected_acceptance_sha256})")
-
-    file_hashes: Dict[str, str] = {}
-    for line in sums_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        parts = line.split(None, 1)
-        if len(parts) != 2:
-            errors.append(f"Malformed SHA256SUMS entry: {line!r}")
-            continue
-        digest, rel = parts[0].strip(), parts[1].strip()
-        target = (orig_results_dir / rel).resolve()
-        if not target.is_file() or (orig_results_dir / rel).is_symlink() or not target.is_relative_to(orig_results_dir.resolve()):
-            errors.append(f"Invalid original output path in SHA256SUMS: {rel}")
-            continue
-        actual_f = compute_sha256(target)
-        if actual_f != digest:
-            errors.append(f"Original scientific output altered ({rel}: {actual_f} != {digest})")
-        file_hashes[rel] = actual_f
-
-    try:
-        acc_obj = json.loads(acc_path.read_text(encoding="utf-8"))
-        if acc_obj.get("verdict") != expected_verdict:
-            errors.append(f"Original verdict mismatch ({acc_obj.get('verdict')!r} != {expected_verdict!r})")
-    except Exception as exc:
-        errors.append(f"Corrupt original acceptance JSON: {exc}")
-
-    exit_code_val: Optional[str] = None
-    if orig_recovery_dir is not None:
-        ec_path = orig_recovery_dir / "prospective-analysis-exit-code.txt"
-        if not ec_path.is_file() or ec_path.is_symlink():
-            errors.append(f"Missing or symlinked original exit-code file: {ec_path}")
-        else:
-            exit_code_val = ec_path.read_text(encoding="utf-8").strip()
-            if exit_code_val != str(expected_exit_code):
-                errors.append(f"Original exit code mismatch ({exit_code_val!r} != {str(expected_exit_code)!r})")
-
-    return len(errors) == 0, errors, {
-        "verdict": expected_verdict,
-        "exit_code": int(exit_code_val) if (exit_code_val and exit_code_val.isdigit()) else expected_exit_code,
-        "acceptance_json_sha256": actual_acc_sha,
-        "sha256sums_sha256": actual_sums_sha,
-        "file_sha256s": file_hashes,
+    return True, [], {
+        "frozen_contract_sha256": compute_sha256(frozen_contract_path.resolve()),
+        "inventory_sha256": compute_sha256(inventory_path.resolve()),
+        "original_manifests_sha256": actual_manifests,
+        "original_pool_sha256sums_sha256": pool_sums_shas,
+        "original_scientific_outputs": out_info,
     }
 
 
@@ -568,8 +783,10 @@ def authenticate_original_tier1(
     expected_contract_sha256: Optional[str] = ORIGINAL_CONTRACT_SHA256,
     expected_inventory_sha256: Optional[str] = ORIGINAL_INVENTORY_SHA256,
     expected_manifest_sha256s: Optional[Dict[str, str]] = None,
+    expected_pool_sums_sha256s: Optional[Dict[str, str]] = None,
     expected_acceptance_sha256: Optional[str] = ORIGINAL_ACCEPTANCE_JSON_SHA256,
     expected_sums_sha256: Optional[str] = ORIGINAL_PROSP_SHA256SUMS_SHA256,
+    expected_recovery_exit_code_sha256: Optional[str] = ORIGINAL_RECOVERY_EXIT_CODE_SHA256,
     expected_pilot_count: int = 270,
     expected_calibration_count: int = 1120,
     expected_confirmatory_count: int = 960,
@@ -579,13 +796,19 @@ def authenticate_original_tier1(
 ) -> Tuple[bool, List[str], Dict[str, Any]]:
     """
     Runs Tier 1 original-source authentication in an isolated `python3 -I -B` subprocess
-    against a verified checkout of `orig_commit` using `synthetic_fixture_mode=False`.
+    against a verified checkout of `orig_commit` using `synthetic_fixture_mode=False`,
+    paired with complete pre-execution evidence and recovery exit-code preservation checks.
     """
     errors: List[str] = []
     manifest_shas_expected = expected_manifest_sha256s if expected_manifest_sha256s is not None else {
         "pilot": ORIGINAL_PILOT_MANIFEST_SHA256,
         "calibration": ORIGINAL_CALIBRATION_MANIFEST_SHA256,
         "confirmatory": ORIGINAL_CONFIRMATORY_MANIFEST_SHA256,
+    }
+    pool_sums_shas_expected = expected_pool_sums_sha256s if expected_pool_sums_sha256s is not None else {
+        "pilot": ORIGINAL_PILOT_SHA256SUMS_SHA256,
+        "calibration": ORIGINAL_CALIBRATION_SHA256SUMS_SHA256,
+        "confirmatory": ORIGINAL_CONFIRMATORY_SHA256SUMS_SHA256,
     }
 
     for lbl, dp, is_dir in (
@@ -595,40 +818,39 @@ def authenticate_original_tier1(
         ("frozen_contract_path", frozen_contract_path, False),
         ("inventory_path", inventory_path, False),
     ):
-        if dp.is_symlink() or (is_dir and not dp.is_dir()) or (not is_dir and not dp.is_file()):
+        if _has_symlink_ancestor(dp) or (is_dir and not dp.is_dir()) or (not is_dir and not dp.is_file()):
             errors.append(f"Tier1 missing or symlinked {lbl}: {dp}")
 
     if len({pilot_dir.resolve(), calibration_dir.resolve(), confirmatory_dir.resolve()}) != 3:
         errors.append("Tier1 pilot, calibration, and confirmatory directories must be distinct")
 
-    ok_orig_out, orig_out_errs, orig_out_info = verify_original_outputs_preservation(
+    ok_pres, pres_errs, pres_info = verify_complete_evidence_preservation(
+        pilot_dir=pilot_dir,
+        calibration_dir=calibration_dir,
+        confirmatory_dir=confirmatory_dir,
+        frozen_contract_path=frozen_contract_path,
+        inventory_path=inventory_path,
         orig_results_dir=orig_results_dir,
         orig_recovery_dir=orig_recovery_dir,
+        expected_contract_sha256=expected_contract_sha256,
+        expected_inventory_sha256=expected_inventory_sha256,
+        expected_manifest_sha256s=manifest_shas_expected,
+        expected_pool_sums_sha256s=pool_sums_shas_expected,
         expected_acceptance_sha256=expected_acceptance_sha256,
         expected_sums_sha256=expected_sums_sha256,
+        expected_recovery_exit_code_sha256=expected_recovery_exit_code_sha256,
     )
-    if not ok_orig_out:
-        errors.extend(orig_out_errs)
+    if not ok_pres:
+        errors.extend(pres_errs)
 
     if errors:
         return False, errors, {}
 
-    fc_sha = compute_sha256(frozen_contract_path.resolve())
-    inv_sha = compute_sha256(inventory_path.resolve())
-    actual_manifests = {
-        "pilot": compute_sha256((pilot_dir / "manifest.json").resolve()),
-        "calibration": compute_sha256((calibration_dir / "manifest.json").resolve()),
-        "confirmatory": compute_sha256((confirmatory_dir / "manifest.json").resolve()),
-    }
-    if expected_contract_sha256 is not None and fc_sha != expected_contract_sha256:
-        errors.append(f"Frozen contract SHA-256 mismatch ({fc_sha} != {expected_contract_sha256})")
-    if expected_inventory_sha256 is not None and inv_sha != expected_inventory_sha256:
-        errors.append(f"Inventory SHA-256 mismatch ({inv_sha} != {expected_inventory_sha256})")
-    for k, exp_sha in manifest_shas_expected.items():
-        if exp_sha is not None and actual_manifests[k] != exp_sha:
-            errors.append(f"{k} manifest SHA-256 mismatch ({actual_manifests[k]} != {exp_sha})")
-    if errors:
-        return False, errors, {}
+    fc_sha = pres_info["frozen_contract_sha256"]
+    inv_sha = pres_info["inventory_sha256"]
+    actual_manifests = pres_info["original_manifests_sha256"]
+    pool_sums_shas = pres_info["original_pool_sha256sums_sha256"]
+    orig_out_info = pres_info["original_scientific_outputs"]
 
     with tempfile.TemporaryDirectory(prefix="racog_tier1_") as td:
         if original_checkout_dir is not None:
@@ -701,6 +923,7 @@ def authenticate_original_tier1(
         "frozen_contract_sha256": fc_sha,
         "inventory_sha256": inv_sha,
         "original_manifests_sha256": actual_manifests,
+        "original_pool_sha256sums_sha256": pool_sums_shas,
         "original_scientific_outputs": orig_out_info,
         "original_executable_closure": {
             "racog_source_sha256s": orig_closure["racog_source_sha256s"],
@@ -734,6 +957,33 @@ def _compute_delta_info(repo_root: Path, orig_commit: str, corr_commit: str) -> 
     }, []
 
 
+def _path_overlaps(candidate: Path, protected: Sequence[Optional[Path]]) -> Optional[Path]:
+    c_res = candidate.resolve()
+    for p in protected:
+        if p is None:
+            continue
+        p_res = Path(p).resolve()
+        if c_res == p_res or c_res.is_relative_to(p_res) or p_res.is_relative_to(c_res):
+            return p_res
+    return None
+
+
+def validate_safe_proposal_output_path(
+    output_proposal: Path,
+    *,
+    protected_paths: Sequence[Optional[Path]],
+) -> Path:
+    """Prevents proposal writes from overwriting repository, original evidence, or outputs."""
+    if _has_symlink_ancestor(output_proposal):
+        raise ValueError(f"Proposal output path and ancestors must not be symlinks: {output_proposal}")
+    if output_proposal.is_dir():
+        raise IsADirectoryError(f"Proposal output path points to a directory: {output_proposal}")
+    overlap = _path_overlaps(output_proposal, protected_paths)
+    if overlap is not None:
+        raise ValueError(f"Proposal output path {output_proposal.resolve()} overlaps protected path {overlap}")
+    return output_proposal.resolve()
+
+
 def build_unapproved_authorization_proposal(
     *,
     repo_root: Path = REPO_ROOT,
@@ -756,12 +1006,28 @@ def build_unapproved_authorization_proposal(
     expected_confirmatory_count: int = 960,
     expected_confirmatory_cells: int = 38,
     allowed_runtime_root: Optional[Path] = None,
+    allow_fixture_expectations: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     """
     Constructs an explicitly unapproved, unsigned authorization proposal reflecting the
     actual current repository HEAD/tree and verified Tier 1 & Tier 2 closures.
     Never supplies or writes an independent approved SHA-256 digest.
     """
+    if not allow_fixture_expectations and (
+        int(bootstrap_iters) != AUTHORITATIVE_BOOTSTRAP_ITERS or int(seed) != AUTHORITATIVE_SEED
+    ):
+        return None, [
+            f"Authoritative proposal requires bootstrap_iters={AUTHORITATIVE_BOOTSTRAP_ITERS} and seed={AUTHORITATIVE_SEED}"
+        ]
+    if _has_symlink_ancestor(authorized_output_parent):
+        return None, [f"authorized_output_parent and ancestors must not be symlinks: {authorized_output_parent}"]
+    overlap = _path_overlaps(
+        authorized_output_parent,
+        [repo_root, pilot_dir, calibration_dir, confirmatory_dir, frozen_contract_path, orig_results_dir, orig_recovery_dir, inventory_path],
+    )
+    if overlap is not None:
+        return None, [f"authorized_output_parent overlaps protected path: {overlap}"]
+
     tier1_ok, t1_errs, t1_info = authenticate_original_tier1(
         repo_root=repo_root,
         pilot_dir=pilot_dir,
@@ -773,11 +1039,13 @@ def build_unapproved_authorization_proposal(
         inventory_path=inventory_path,
         orig_commit=orig_commit,
         orig_tree=orig_tree,
-        expected_contract_sha256=None,
-        expected_inventory_sha256=None,
-        expected_manifest_sha256s={},
-        expected_acceptance_sha256=None,
-        expected_sums_sha256=None,
+        expected_contract_sha256=None if allow_fixture_expectations else ORIGINAL_CONTRACT_SHA256,
+        expected_inventory_sha256=None if allow_fixture_expectations else ORIGINAL_INVENTORY_SHA256,
+        expected_manifest_sha256s={} if allow_fixture_expectations else None,
+        expected_pool_sums_sha256s={} if allow_fixture_expectations else None,
+        expected_acceptance_sha256=None if allow_fixture_expectations else ORIGINAL_ACCEPTANCE_JSON_SHA256,
+        expected_sums_sha256=None if allow_fixture_expectations else ORIGINAL_PROSP_SHA256SUMS_SHA256,
+        expected_recovery_exit_code_sha256=None if allow_fixture_expectations else ORIGINAL_RECOVERY_EXIT_CODE_SHA256,
         expected_pilot_count=expected_pilot_count,
         expected_calibration_count=expected_calibration_count,
         expected_confirmatory_count=expected_confirmatory_count,
@@ -787,7 +1055,9 @@ def build_unapproved_authorization_proposal(
     if not tier1_ok:
         return None, t1_errs
 
-    t2_closure, t2_errs = collect_executable_closure(repo_root, allowed_runtime_root=allowed_runtime_root)
+    t2_closure, t2_errs = collect_executable_closure(
+        repo_root, allowed_runtime_root=allowed_runtime_root if allow_fixture_expectations else None,
+    )
     if t2_errs or t2_closure is None:
         return None, t2_errs
 
@@ -808,11 +1078,13 @@ def build_unapproved_authorization_proposal(
         "frozen_contract_sha256": t1_info["frozen_contract_sha256"],
         "inventory_sha256": t1_info["inventory_sha256"],
         "original_manifests_sha256": t1_info["original_manifests_sha256"],
+        "original_pool_sha256sums_sha256": t1_info["original_pool_sha256sums_sha256"],
         "original_scientific_outputs": {
             "verdict": t1_info["original_scientific_outputs"]["verdict"],
             "exit_code": t1_info["original_scientific_outputs"]["exit_code"],
             "acceptance_json_sha256": t1_info["original_scientific_outputs"]["acceptance_json_sha256"],
             "sha256sums_sha256": t1_info["original_scientific_outputs"]["sha256sums_sha256"],
+            "recovery_exit_code_sha256": t1_info["original_scientific_outputs"]["recovery_exit_code_sha256"],
         },
         "original_executable_closure": t1_info["original_executable_closure"],
         "corrected_executable_closure": t2_closure,
@@ -832,18 +1104,24 @@ def verify_authorization_document(
     auth_path: Optional[Path],
     expected_auth_sha256: Optional[str],
     repo_root: Path,
+    protected_paths: Sequence[Optional[Path]],
     tier1_info: Dict[str, Any],
     tier2_closure: Dict[str, Any],
     output_dir: Path,
     bootstrap_iters: int,
     seed: int,
+    software_verification_mode: bool = False,
 ) -> Tuple[bool, List[str], Optional[Dict[str, Any]]]:
-    """Enforces Mechanism B independently reviewed digest and strict versioned schema binding."""
+    """Enforces Mechanism B independently reviewed digest, path isolation, and strict schema binding."""
     errors: List[str] = []
     if not expected_auth_sha256 or not isinstance(expected_auth_sha256, str) or not HEX64_RE.match(expected_auth_sha256):
         return False, ["Missing or malformed --expected-auth-sha256 (must be 64-hex digest supplied externally)"], None
-    if auth_path is None or not auth_path.is_file() or auth_path.is_symlink():
-        return False, [f"Missing or symlinked authorization document: {auth_path}"], None
+    if auth_path is None or not auth_path.is_file() or _has_symlink_ancestor(auth_path):
+        return False, [f"Missing or symlinked authorization document/ancestor: {auth_path}"], None
+
+    overlap_a = _path_overlaps(auth_path, protected_paths)
+    if overlap_a is not None:
+        return False, [f"Authorization file must reside outside repository and evidence pools ({auth_path} overlaps {overlap_a})"], None
 
     actual_auth_sha = compute_sha256(auth_path.resolve())
     if actual_auth_sha != expected_auth_sha256:
@@ -889,12 +1167,15 @@ def verify_authorization_document(
         errors.append("Authorization inventory_sha256 mismatch")
     if doc.get("original_manifests_sha256") != tier1_info["original_manifests_sha256"]:
         errors.append("Authorization original_manifests_sha256 mismatch")
+    if doc.get("original_pool_sha256sums_sha256") != tier1_info["original_pool_sha256sums_sha256"]:
+        errors.append("Authorization original_pool_sha256sums_sha256 mismatch")
 
     exp_orig_out = {
         "verdict": tier1_info["original_scientific_outputs"]["verdict"],
         "exit_code": tier1_info["original_scientific_outputs"]["exit_code"],
         "acceptance_json_sha256": tier1_info["original_scientific_outputs"]["acceptance_json_sha256"],
         "sha256sums_sha256": tier1_info["original_scientific_outputs"]["sha256sums_sha256"],
+        "recovery_exit_code_sha256": tier1_info["original_scientific_outputs"]["recovery_exit_code_sha256"],
     }
     if doc.get("original_scientific_outputs") != exp_orig_out:
         errors.append("Authorization original_scientific_outputs mismatch")
@@ -917,6 +1198,13 @@ def verify_authorization_document(
     if not isinstance(purpose, str) or not purpose.strip():
         errors.append("Authorization missing non-empty analysis_purpose")
 
+    if not software_verification_mode and (
+        int(bootstrap_iters) != AUTHORITATIVE_BOOTSTRAP_ITERS or int(seed) != AUTHORITATIVE_SEED
+    ):
+        errors.append(
+            f"Authoritative reanalysis requires bootstrap_iters={AUTHORITATIVE_BOOTSTRAP_ITERS} and seed={AUTHORITATIVE_SEED}"
+        )
+
     exp_boot = {
         "bootstrap_iters": int(bootstrap_iters),
         "seed": int(seed),
@@ -929,80 +1217,82 @@ def verify_authorization_document(
     if not isinstance(out_parent_raw, str) or not out_parent_raw.strip():
         errors.append("Authorization missing authorized_output_parent")
     else:
-        auth_parent = Path(out_parent_raw).resolve()
-        out_res = output_dir.resolve()
-        if not (out_res == auth_parent or out_res.is_relative_to(auth_parent)):
-            errors.append(f"output_dir={out_res} outside authorized_output_parent={auth_parent}")
+        auth_parent_p = Path(out_parent_raw)
+        if _has_symlink_ancestor(auth_parent_p):
+            errors.append(f"authorized_output_parent and ancestors must not be symlinks: {out_parent_raw}")
+        else:
+            auth_parent = auth_parent_p.resolve()
+            out_res = output_dir.resolve()
+            if out_res == auth_parent or not out_res.is_relative_to(auth_parent):
+                errors.append(f"output_dir={out_res} must be a fresh subdirectory strictly inside authorized_output_parent={auth_parent}")
+            if _path_overlaps(auth_parent, protected_paths) is not None:
+                errors.append(f"authorized_output_parent={auth_parent} overlaps protected repository/evidence path")
 
     if errors:
         return False, errors, None
     return True, [], {"authorization_sha256": actual_auth_sha, "authorization_document": doc}
 
 
-def run_post_confirmatory_reanalysis_gateway(
+def _execute_gateway_workflow(
     *,
-    repo_root: Path = REPO_ROOT,
+    repo_root: Path,
     pilot_dir: Path,
     calibration_dir: Path,
     confirmatory_dir: Path,
     frozen_contract_path: Path,
     orig_results_dir: Path,
+    orig_recovery_dir: Optional[Path],
     output_dir: Path,
     authorization_path: Optional[Path],
     expected_auth_sha256: Optional[str],
-    orig_recovery_dir: Optional[Path] = None,
-    inventory_path: Path = DEFAULT_INVENTORY_PATH,
-    bootstrap_iters: int = AUTHORITATIVE_BOOTSTRAP_ITERS,
-    seed: int = AUTHORITATIVE_SEED,
-    orig_commit: str = ORIGINAL_ACQUISITION_COMMIT,
-    orig_tree: str = ORIGINAL_ACQUISITION_TREE,
-    corr_commit: Optional[str] = None,
-    corr_tree: Optional[str] = None,
-    expected_contract_sha256: Optional[str] = ORIGINAL_CONTRACT_SHA256,
-    expected_inventory_sha256: Optional[str] = ORIGINAL_INVENTORY_SHA256,
-    expected_manifest_sha256s: Optional[Dict[str, str]] = None,
-    expected_acceptance_sha256: Optional[str] = ORIGINAL_ACCEPTANCE_JSON_SHA256,
-    expected_sums_sha256: Optional[str] = ORIGINAL_PROSP_SHA256SUMS_SHA256,
-    expected_pilot_count: int = 270,
-    expected_calibration_count: int = 1120,
-    expected_confirmatory_count: int = 960,
-    expected_confirmatory_cells: int = 38,
-    original_checkout_dir: Optional[Path] = None,
-    tshark_bin: Optional[str] = None,
-    sys_path_entries: Optional[Sequence[str]] = None,
-    software_verification_mode: bool = False,
-    allowed_runtime_root: Optional[Path] = None,
-    min_cell_trials_override: Optional[int] = None,
-    required_experiments: Optional[Sequence[str]] = None,
-    dns_extractor_fn: Optional[Callable[..., Any]] = None,
-    tcp_extractor_fn: Optional[Callable[..., Any]] = None,
-    pre_publish_test_hook: Optional[Callable[[], None]] = None,
+    inventory_path: Path,
+    bootstrap_iters: int,
+    seed: int,
+    orig_commit: str,
+    orig_tree: str,
+    corr_commit: Optional[str],
+    corr_tree: Optional[str],
+    expected_contract_sha256: Optional[str],
+    expected_inventory_sha256: Optional[str],
+    expected_manifest_sha256s: Optional[Dict[str, str]],
+    expected_pool_sums_sha256s: Optional[Dict[str, str]],
+    expected_acceptance_sha256: Optional[str],
+    expected_sums_sha256: Optional[str],
+    expected_recovery_exit_code_sha256: Optional[str],
+    expected_pilot_count: int,
+    expected_calibration_count: int,
+    expected_confirmatory_count: int,
+    expected_confirmatory_cells: int,
+    original_checkout_dir: Optional[Path],
+    tshark_bin: Optional[str],
+    sys_path_entries: Optional[Sequence[str]],
+    software_verification_mode: bool,
+    allowed_runtime_root: Optional[Path],
+    min_cell_trials_override: Optional[int],
+    required_experiments: Optional[Sequence[str]],
+    dns_extractor_fn: Optional[Callable[..., Any]],
+    tcp_extractor_fn: Optional[Callable[..., Any]],
+    pre_publish_test_hook: Optional[Callable[[], None]],
+    stage_test_hook: Optional[Callable[[str, Path], None]],
 ) -> Dict[str, Any]:
-    """
-    Executes the authenticated two-tier Post-Confirmatory Reanalysis Gateway.
-
-    Never executes or emits PASSED unless Tier 1, Tier 2, Mechanism B authorization,
-    safe output isolation, and pre+post preservation verification all succeed.
-    """
+    """Shared internal orchestrator enforcing strict Tier 1 + Tier 2 + Mechanism B + atomic publication."""
     repo_root = Path(repo_root).resolve()
     raw_out = Path(output_dir)
-    if raw_out.is_symlink() or any(p.is_symlink() for p in raw_out.parents if str(p) not in ("/", ".")):
+    if _has_symlink_ancestor(raw_out):
         raise FileExistsError(f"Output directory and ancestors must not be symlinks: {output_dir}")
-    out_dir = validate_safe_output_dir(
-        output_dir,
-        [
-            repo_root,
-            pilot_dir,
-            calibration_dir,
-            confirmatory_dir,
-            frozen_contract_path,
-            orig_results_dir,
-            orig_recovery_dir,
-            inventory_path,
-            authorization_path,
-        ],
-    )
-    out_dir.mkdir(parents=True, exist_ok=True)
+    protected = [
+        repo_root,
+        pilot_dir,
+        calibration_dir,
+        confirmatory_dir,
+        frozen_contract_path,
+        orig_results_dir,
+        orig_recovery_dir,
+        inventory_path,
+    ]
+    out_dir = validate_safe_output_dir(output_dir, [*protected, authorization_path])
+    if raw_out.exists():
+        raise FileExistsError(f"Output destination must be fresh and non-existent before execution: {raw_out}")
 
     verdict_blocked = "SOFTWARE_VERIFICATION_BLOCKED" if software_verification_mode else REANALYSIS_BLOCKED
     ev_class = "SOFTWARE_VERIFICATION_SYNTHETIC" if software_verification_mode else "POST_CONFIRMATORY_REANALYSIS"
@@ -1013,8 +1303,13 @@ def run_post_confirmatory_reanalysis_gateway(
         or dns_extractor_fn is not None
         or tcp_extractor_fn is not None
         or allowed_runtime_root is not None
+        or pre_publish_test_hook is not None
+        or stage_test_hook is not None
+        or original_checkout_dir is not None
+        or tshark_bin is not None
+        or sys_path_entries is not None
     ):
-        raise ValueError("Synthetic overrides and extractor mocks are forbidden outside software_verification_mode=True")
+        raise ValueError("Synthetic overrides, extractors, and test hooks are forbidden outside software verification mode")
 
     def _emit_blocked(reasons: Sequence[str], gate_id: str) -> Dict[str, Any]:
         payload = {
@@ -1036,10 +1331,19 @@ def run_post_confirmatory_reanalysis_gateway(
                 }
             ],
         }
-        atomic_write_json(out_dir / "racog_validation_acceptance.json", payload)
+        if out_dir.parent.is_dir() and not _has_symlink_ancestor(out_dir.parent):
+            atomic_write_json(out_dir.parent / f".{out_dir.name}.blocked.json", payload)
         return payload
 
-    # Tier 1: Isolated original-source authentication
+    if not software_verification_mode and (
+        int(bootstrap_iters) != AUTHORITATIVE_BOOTSTRAP_ITERS or int(seed) != AUTHORITATIVE_SEED
+    ):
+        return _emit_blocked(
+            [f"Authoritative reanalysis requires bootstrap_iters={AUTHORITATIVE_BOOTSTRAP_ITERS} and seed={AUTHORITATIVE_SEED}"],
+            "GATE_BOOTSTRAP_POLICY",
+        )
+
+    # Tier 1: Isolated original-source authentication + complete pre-execution preservation
     t1_ok, t1_errs, t1_info = authenticate_original_tier1(
         repo_root=repo_root,
         pilot_dir=pilot_dir,
@@ -1054,8 +1358,10 @@ def run_post_confirmatory_reanalysis_gateway(
         expected_contract_sha256=expected_contract_sha256,
         expected_inventory_sha256=expected_inventory_sha256,
         expected_manifest_sha256s=expected_manifest_sha256s,
+        expected_pool_sums_sha256s=expected_pool_sums_sha256s,
         expected_acceptance_sha256=expected_acceptance_sha256,
         expected_sums_sha256=expected_sums_sha256,
+        expected_recovery_exit_code_sha256=expected_recovery_exit_code_sha256,
         expected_pilot_count=expected_pilot_count,
         expected_calibration_count=expected_calibration_count,
         expected_confirmatory_count=expected_confirmatory_count,
@@ -1082,14 +1388,19 @@ def run_post_confirmatory_reanalysis_gateway(
         auth_path=authorization_path,
         expected_auth_sha256=expected_auth_sha256,
         repo_root=repo_root,
+        protected_paths=protected,
         tier1_info=t1_info,
         tier2_closure=t2_closure,
         output_dir=out_dir,
         bootstrap_iters=bootstrap_iters,
         seed=seed,
+        software_verification_mode=software_verification_mode,
     )
     if not auth_ok or auth_meta is None:
         return _emit_blocked(auth_errs, "GATE_MECHANISM_B_AUTHORIZATION")
+
+    if not out_dir.parent.exists():
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
 
     # Load validated JSON artifacts for internal core execution
     from research.racog.prospective_common import expand_planned_inventory
@@ -1112,10 +1423,11 @@ def run_post_confirmatory_reanalysis_gateway(
             "criterion_id": "GATE_MANIFEST_SCHEMA_AND_HASH_AUTH",
             "passed": True,
             "status": "PASS",
-            "details": "All pilot/calibration/confirmatory manifests, hashes, slots, provenance, and paths authenticated",
+            "details": "All pilot/calibration/confirmatory manifests, inventories, hashes, slots, provenance, and paths authenticated",
         },
     ]
 
+    pinned_tshark = str(t2_closure["tshark"]["tshark_realpath"])
     state = _AuthenticatedProspectiveState(
         out_dir=out_dir,
         pilot_dir=pilot_dir.resolve(),
@@ -1138,7 +1450,7 @@ def run_post_confirmatory_reanalysis_gateway(
         required_experiments=required_experiments,
         dns_extractor_fn=dns_extractor_fn or extract_dns_readiness,
         tcp_extractor_fn=tcp_extractor_fn or extract_tcp_evidence,
-        _gateway_issuer="AUTHENTICATED_REANALYSIS_GATEWAY",
+        tshark_bin=pinned_tshark if (dns_extractor_fn is None and tcp_extractor_fn is None) else None,
     )
 
     provenance_payload = {
@@ -1159,31 +1471,185 @@ def run_post_confirmatory_reanalysis_gateway(
     def _post_execution_preservation_check(_stage_dir: Path, _acc_preview: Dict[str, Any]) -> Tuple[bool, List[str]]:
         if pre_publish_test_hook is not None:
             pre_publish_test_hook()
-        post_errs: List[str] = []
-        ok_o, errs_o, _ = verify_original_outputs_preservation(
+        ok_post, post_errs, _ = verify_complete_evidence_preservation(
+            pilot_dir=pilot_dir,
+            calibration_dir=calibration_dir,
+            confirmatory_dir=confirmatory_dir,
+            frozen_contract_path=frozen_contract_path,
+            inventory_path=inventory_path,
             orig_results_dir=orig_results_dir,
             orig_recovery_dir=orig_recovery_dir,
-            expected_acceptance_sha256=expected_acceptance_sha256,
-            expected_sums_sha256=expected_sums_sha256,
+            expected_contract_sha256=t1_info["frozen_contract_sha256"],
+            expected_inventory_sha256=t1_info["inventory_sha256"],
+            expected_manifest_sha256s=t1_info["original_manifests_sha256"],
+            expected_pool_sums_sha256s=t1_info["original_pool_sha256sums_sha256"],
+            expected_acceptance_sha256=t1_info["original_scientific_outputs"]["acceptance_json_sha256"],
+            expected_sums_sha256=t1_info["original_scientific_outputs"]["sha256sums_sha256"],
+            expected_recovery_exit_code_sha256=t1_info["original_scientific_outputs"]["recovery_exit_code_sha256"],
         )
-        if not ok_o:
-            post_errs.extend(errs_o)
-        if compute_sha256(frozen_contract_path.resolve()) != t1_info["frozen_contract_sha256"]:
-            post_errs.append("Post-execution frozen contract SHA-256 changed")
-        for lbl in ("pilot", "calibration", "confirmatory"):
-            pdir = {"pilot": pilot_dir, "calibration": calibration_dir, "confirmatory": confirmatory_dir}[lbl]
-            if compute_sha256((pdir / "manifest.json").resolve()) != t1_info["original_manifests_sha256"][lbl]:
-                post_errs.append(f"Post-execution {lbl} manifest SHA-256 changed")
-        return len(post_errs) == 0, post_errs
+        return ok_post, post_errs
 
     res = _execute_authenticated_scientific_core(
         state,
         pre_publish_hook=_post_execution_preservation_check,
         provenance_payload=provenance_payload,
+        _stage_test_hook=stage_test_hook,
     )
     if res.get("verdict") == FORBIDDEN_ORIGINAL_PASS_VERDICT:
         raise RuntimeError("Segregation invariant failure: forbidden original pass verdict emitted")
     return res
+
+
+def run_post_confirmatory_reanalysis_gateway(
+    *,
+    repo_root: Path = REPO_ROOT,
+    pilot_dir: Path,
+    calibration_dir: Path,
+    confirmatory_dir: Path,
+    frozen_contract_path: Path,
+    orig_results_dir: Path,
+    orig_recovery_dir: Path,
+    output_dir: Path,
+    authorization_path: Optional[Path],
+    expected_auth_sha256: Optional[str],
+    inventory_path: Path = DEFAULT_INVENTORY_PATH,
+    bootstrap_iters: int = AUTHORITATIVE_BOOTSTRAP_ITERS,
+    seed: int = AUTHORITATIVE_SEED,
+) -> Dict[str, Any]:
+    """
+    Authoritative entry point for the two-tier Post-Confirmatory Reanalysis Gateway.
+
+    Strictly forbids synthetic mode, mock extractors, relaxed counts, or custom overrides.
+    Never publishes an output directory unless Tier 1, Tier 2, Mechanism B authorization,
+    staged output verification, and complete pre+post preservation checks all succeed.
+    """
+    return _execute_gateway_workflow(
+        repo_root=repo_root,
+        pilot_dir=pilot_dir,
+        calibration_dir=calibration_dir,
+        confirmatory_dir=confirmatory_dir,
+        frozen_contract_path=frozen_contract_path,
+        orig_results_dir=orig_results_dir,
+        orig_recovery_dir=orig_recovery_dir,
+        output_dir=output_dir,
+        authorization_path=authorization_path,
+        expected_auth_sha256=expected_auth_sha256,
+        inventory_path=inventory_path,
+        bootstrap_iters=bootstrap_iters,
+        seed=seed,
+        orig_commit=ORIGINAL_ACQUISITION_COMMIT,
+        orig_tree=ORIGINAL_ACQUISITION_TREE,
+        corr_commit=None,
+        corr_tree=None,
+        expected_contract_sha256=ORIGINAL_CONTRACT_SHA256,
+        expected_inventory_sha256=ORIGINAL_INVENTORY_SHA256,
+        expected_manifest_sha256s={
+            "pilot": ORIGINAL_PILOT_MANIFEST_SHA256,
+            "calibration": ORIGINAL_CALIBRATION_MANIFEST_SHA256,
+            "confirmatory": ORIGINAL_CONFIRMATORY_MANIFEST_SHA256,
+        },
+        expected_pool_sums_sha256s={
+            "pilot": ORIGINAL_PILOT_SHA256SUMS_SHA256,
+            "calibration": ORIGINAL_CALIBRATION_SHA256SUMS_SHA256,
+            "confirmatory": ORIGINAL_CONFIRMATORY_SHA256SUMS_SHA256,
+        },
+        expected_acceptance_sha256=ORIGINAL_ACCEPTANCE_JSON_SHA256,
+        expected_sums_sha256=ORIGINAL_PROSP_SHA256SUMS_SHA256,
+        expected_recovery_exit_code_sha256=ORIGINAL_RECOVERY_EXIT_CODE_SHA256,
+        expected_pilot_count=270,
+        expected_calibration_count=1120,
+        expected_confirmatory_count=960,
+        expected_confirmatory_cells=38,
+        original_checkout_dir=None,
+        tshark_bin=None,
+        sys_path_entries=None,
+        software_verification_mode=False,
+        allowed_runtime_root=None,
+        min_cell_trials_override=None,
+        required_experiments=None,
+        dns_extractor_fn=None,
+        tcp_extractor_fn=None,
+        pre_publish_test_hook=None,
+        stage_test_hook=None,
+    )
+
+
+def run_software_verification_gateway(
+    *,
+    repo_root: Path,
+    pilot_dir: Path,
+    calibration_dir: Path,
+    confirmatory_dir: Path,
+    frozen_contract_path: Path,
+    orig_results_dir: Path,
+    orig_recovery_dir: Optional[Path],
+    output_dir: Path,
+    authorization_path: Optional[Path],
+    expected_auth_sha256: Optional[str],
+    inventory_path: Path,
+    orig_commit: str,
+    orig_tree: str,
+    corr_commit: Optional[str] = None,
+    corr_tree: Optional[str] = None,
+    bootstrap_iters: int = AUTHORITATIVE_BOOTSTRAP_ITERS,
+    seed: int = AUTHORITATIVE_SEED,
+    expected_pilot_count: int = 270,
+    expected_calibration_count: int = 1120,
+    expected_confirmatory_count: int = 960,
+    expected_confirmatory_cells: int = 38,
+    original_checkout_dir: Optional[Path] = None,
+    tshark_bin: Optional[str] = None,
+    sys_path_entries: Optional[Sequence[str]] = None,
+    allowed_runtime_root: Optional[Path] = None,
+    min_cell_trials_override: Optional[int] = None,
+    required_experiments: Optional[Sequence[str]] = None,
+    dns_extractor_fn: Optional[Callable[..., Any]] = None,
+    tcp_extractor_fn: Optional[Callable[..., Any]] = None,
+    pre_publish_test_hook: Optional[Callable[[], None]] = None,
+    stage_test_hook: Optional[Callable[[str, Path], None]] = None,
+) -> Dict[str, Any]:
+    """Isolated software-verification gateway entry point for disposable fixture security testing."""
+    return _execute_gateway_workflow(
+        repo_root=repo_root,
+        pilot_dir=pilot_dir,
+        calibration_dir=calibration_dir,
+        confirmatory_dir=confirmatory_dir,
+        frozen_contract_path=frozen_contract_path,
+        orig_results_dir=orig_results_dir,
+        orig_recovery_dir=orig_recovery_dir,
+        output_dir=output_dir,
+        authorization_path=authorization_path,
+        expected_auth_sha256=expected_auth_sha256,
+        inventory_path=inventory_path,
+        bootstrap_iters=bootstrap_iters,
+        seed=seed,
+        orig_commit=orig_commit,
+        orig_tree=orig_tree,
+        corr_commit=corr_commit,
+        corr_tree=corr_tree,
+        expected_contract_sha256=None,
+        expected_inventory_sha256=None,
+        expected_manifest_sha256s={},
+        expected_pool_sums_sha256s={},
+        expected_acceptance_sha256=None,
+        expected_sums_sha256=None,
+        expected_recovery_exit_code_sha256=None,
+        expected_pilot_count=expected_pilot_count,
+        expected_calibration_count=expected_calibration_count,
+        expected_confirmatory_count=expected_confirmatory_count,
+        expected_confirmatory_cells=expected_confirmatory_cells,
+        original_checkout_dir=original_checkout_dir,
+        tshark_bin=tshark_bin,
+        sys_path_entries=sys_path_entries,
+        software_verification_mode=True,
+        allowed_runtime_root=allowed_runtime_root,
+        min_cell_trials_override=min_cell_trials_override,
+        required_experiments=required_experiments,
+        dns_extractor_fn=dns_extractor_fn,
+        tcp_extractor_fn=tcp_extractor_fn,
+        pre_publish_test_hook=pre_publish_test_hook,
+        stage_test_hook=stage_test_hook,
+    )
 
 
 def main() -> int:
@@ -1196,7 +1662,7 @@ def main() -> int:
         sp.add_argument("--confirmatory-dir", type=Path, required=True)
         sp.add_argument("--frozen-contract", type=Path, required=True)
         sp.add_argument("--orig-results-dir", type=Path, required=True)
-        sp.add_argument("--orig-recovery-dir", type=Path, default=None)
+        sp.add_argument("--orig-recovery-dir", type=Path, required=True)
         sp.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY_PATH)
         sp.add_argument("--bootstrap-iters", type=int, default=AUTHORITATIVE_BOOTSTRAP_ITERS)
         sp.add_argument("--seed", type=int, default=AUTHORITATIVE_SEED)
@@ -1215,6 +1681,20 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "propose-authorization":
+        safe_prop = validate_safe_proposal_output_path(
+            args.output_proposal,
+            protected_paths=[
+                REPO_ROOT,
+                args.pilot_dir,
+                args.calibration_dir,
+                args.confirmatory_dir,
+                args.frozen_contract,
+                args.orig_results_dir,
+                args.orig_recovery_dir,
+                args.inventory,
+                args.authorized_output_parent,
+            ],
+        )
         prop, errs = build_unapproved_authorization_proposal(
             repo_root=REPO_ROOT,
             pilot_dir=args.pilot_dir,
@@ -1232,8 +1712,8 @@ def main() -> int:
         if errs or prop is None:
             print(json.dumps({"status": "PROPOSAL_GENERATION_BLOCKED", "errors": errs}, indent=2))
             return 2
-        atomic_write_json(args.output_proposal, prop)
-        print(json.dumps({"status": "UNAPPROVED_PROPOSAL_WRITTEN", "proposal_path": str(args.output_proposal.resolve()), "approval_status": prop["approval_status"]}, indent=2))
+        atomic_write_json(safe_prop, prop)
+        print(json.dumps({"status": "UNAPPROVED_PROPOSAL_WRITTEN", "proposal_path": str(safe_prop), "approval_status": prop["approval_status"]}, indent=2))
         return 0
 
     res = run_post_confirmatory_reanalysis_gateway(

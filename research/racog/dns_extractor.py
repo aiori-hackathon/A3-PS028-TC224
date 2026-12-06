@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -148,10 +149,16 @@ def _inspect_svcb_records(row: Dict[str, str]) -> Tuple[Tuple[Dict[str, Any], ..
     return tuple(records), sorted(set(reasons))
 
 
-def run_tshark_dns_fields(pcap_path: Path) -> List[Dict[str, str]]:
-    tshark = shutil.which("tshark")
-    if not tshark:
-        raise RuntimeError("tshark executable not found in PATH")
+def run_tshark_dns_fields(pcap_path: Path, tshark_bin: Optional[str] = None) -> List[Dict[str, str]]:
+    if tshark_bin is not None:
+        tp = Path(tshark_bin)
+        if not tp.is_file() or tp.is_symlink() or not os.access(tp, os.X_OK):
+            raise RuntimeError(f"Pinned tshark executable is invalid or not executable: {tshark_bin}")
+        tshark = str(tp)
+    else:
+        tshark = shutil.which("tshark")
+        if not tshark:
+            raise RuntimeError("tshark executable not found in PATH")
     if not pcap_path.is_file():
         raise FileNotFoundError(f"PCAP file not found: {pcap_path}")
 
@@ -558,8 +565,9 @@ def extract_dns_readiness(
     target_hostname: str,
     expected_ipv4: Optional[str] = "10.0.2.10",
     expected_ipv6: Optional[str] = "2001:db8:2::10",
+    tshark_bin: Optional[str] = None,
 ) -> DnsReadinessSummary:
-    rows = run_tshark_dns_fields(pcap_path)
+    rows = run_tshark_dns_fields(pcap_path, tshark_bin=tshark_bin)
     return extract_dns_readiness_from_rows(
         rows=rows,
         trial_id=trial_id,
