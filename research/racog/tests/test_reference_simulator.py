@@ -228,3 +228,35 @@ class TestReferenceSimulator(unittest.TestCase):
         dns_past_dl = _make_dns(a4_ms=30050.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.3)
         sim_dl = simulate_reference_policy(dns_past_dl, POLICY_FR_D10_SERVICE_AWARE, href_cal, 0.0, expects_explicit_failure_ipv6=True)
         self.assertEqual(sim_dl.eligibility, EligibilityStatus.CONNECTION_FAILED)
+
+    def test_f4_2_cad_timer_identity_and_deadline_state_transitions(self) -> None:
+        # 1. Slow failure (fail_dur=260ms > CAD=250ms) must NOT arm a redundant duplicate CAD timer (outer active_cad_deadline_ms=251.2)
+        href_slow = HandshakeReference(EstimationProfile.CALIBRATED, 20.0, None, True, False, fail_duration_ipv6_ms=260.0)
+        sim_slow = simulate_reference_policy(_make_dns(a4_ms=5.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.0), POLICY_FR_D10_SERVICE_AWARE, href_slow, 0.0, expects_explicit_failure_ipv6=True)
+        cad_evs_slow = [ev for ev in sim_slow.events if ev.event_type == "CAD_EXPIRATION"]
+        self.assertEqual(len(cad_evs_slow), 1)
+        self.assertEqual(cad_evs_slow[0].details.get("timer_id"), 1)
+        self.assertFalse(cad_evs_slow[0].details.get("accelerated", False))
+        self.assertAlmostEqual(sim_slow.l_ipv4_ms, 251.2, places=6)
+        self.assertEqual(sim_slow.launched_families, ["IPv6", "IPv4"])
+
+        # 2. Fast failure (fail_dur=5ms < CAD) with late A4=2.0 (before F6) and A4=7.0 (after F6): stale timer_id=1 invalidated, timer_id=2 accelerated fires
+        href_5 = HandshakeReference(EstimationProfile.CALIBRATED, 20.0, None, True, False, fail_duration_ipv6_ms=5.0)
+        for a4_ms, pol, exp_l4 in (
+            (2.0, POLICY_FR_D10_SERVICE_AWARE, 11.2),
+            (7.0, POLICY_FR_D10_SERVICE_AWARE, 11.2),
+            (7.0, POLICY_FR_D100_SERVICE_AWARE, 101.2),
+        ):
+            sim = simulate_reference_policy(_make_dns(a4_ms=a4_ms, a6_ms=1.2, b6_ms=1.2, bh_ms=1.0), pol, href_5, 0.0, expects_explicit_failure_ipv6=True)
+            cad_evs = [ev for ev in sim.events if ev.event_type == "CAD_EXPIRATION"]
+            self.assertEqual(len(cad_evs), 1)
+            self.assertEqual(cad_evs[0].details.get("timer_id"), 2)
+            self.assertTrue(cad_evs[0].details.get("accelerated"))
+            self.assertAlmostEqual(sim.l_ipv4_ms, exp_l4, places=6)
+            self.assertEqual(sim.launched_families, ["IPv6", "IPv4"])
+
+        # 3. Late A4 arriving AFTER accelerated threshold (fail_dur=5ms, FR-D10 -> t_min=11.2, a4=15.0): clears active CAD timer, no duplicate launch
+        sim_immed = simulate_reference_policy(_make_dns(a4_ms=15.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.0), POLICY_FR_D10_SERVICE_AWARE, href_5, 0.0, expects_explicit_failure_ipv6=True)
+        self.assertEqual([ev for ev in sim_immed.events if ev.event_type == "CAD_EXPIRATION"], [])
+        self.assertAlmostEqual(sim_immed.l_ipv4_ms, 15.0, places=6)
+        self.assertEqual(sim_immed.launched_families, ["IPv6", "IPv4"])
