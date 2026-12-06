@@ -1,0 +1,680 @@
+{
+  "schema_version": "ps028-n2-sanitized-trial-bundle-v1.2",
+  "public_trial_id": "ps028-oct-S2-firefox-r19",
+  "campaign_id": "october",
+  "scenario_id": "S2",
+  "browser": "firefox",
+  "browser_version": "recorded",
+  "repetition": 19,
+  "validity_category": "VALID_LIVE",
+  "classification": "IPV6_TO_IPV4_FALLBACK",
+  "http_status_code": 200,
+  "time_origin": "TRIAL_FIRST_EVENT",
+  "relative_ms_unit": "ms",
+  "metrics": {
+    "t_connect_ms": 20.65,
+    "t_setup_total_ms": 196.29,
+    "syn_to_synack_ms": 20.58,
+    "cad_ms": 175.64,
+    "primary_tcp_handshake_ms": 20.647048950195312,
+    "dns_a_latency_ms": 0.7750988006591797,
+    "dns_aaaa_latency_ms": 1.2078285217285156,
+    "dns_resolution_window_ms": 1.2729167938232422,
+    "dns_query_to_first_payload_ms": 219.59614753723145,
+    "dns_resp_to_first_payload_ms": 218.3232307434082,
+    "browser_harness_duration_ms": 1306.7829608917236,
+    "dns_a_transaction_latency_ms": 0.775,
+    "dns_aaaa_transaction_latency_ms": 1.208,
+    "dns_aaaa_minus_a_response_gap_ms": 0.498,
+    "dns_matched_observation_window_ms": 1.273,
+    "dns_answer_to_primary_syn_ms": 177.025,
+    "dns_answer_to_primary_request_ms": 198.055,
+    "dns_answer_to_primary_response_first_byte_ms": 218.821,
+    "dns_query_to_primary_response_first_byte_ms": 219.596
+  },
+  "null_reasons": {},
+  "observation_window": {
+    "pcap_span_ms": 852.665,
+    "packet_count": 82,
+    "recorder_cutoff_known": false,
+    "limitations": [
+      "EXACT_RECORDER_CUTOFF_UNAVAILABLE"
+    ]
+  },
+  "streams": [
+    {
+      "stream_id": "0",
+      "family": "IPv6",
+      "role": "UNRESOLVED",
+      "is_primary": false,
+      "handshake": "NOT_OBSERVED",
+      "matching_synack_observed": false,
+      "pre_establishment_followup": "DIRECTIONAL_RST_OR_FIN_OBSERVED",
+      "observed_syn_retransmission_count": 0,
+      "termination_kinds": [
+        "RST"
+      ],
+      "legacy_classification": "RESET",
+      "initial_syn_offset_ms": 513.15,
+      "stream_packet_span_ms": 0.042
+    },
+    {
+      "stream_id": "1",
+      "family": "IPv4",
+      "role": "PRIMARY_HTTP",
+      "is_primary": true,
+      "handshake": "VERIFIED",
+      "matching_synack_observed": true,
+      "pre_establishment_followup": "HANDSHAKE_OBSERVED",
+      "observed_syn_retransmission_count": 0,
+      "termination_kinds": [
+        "FIN"
+      ],
+      "legacy_classification": "ESTABLISHED_PRIMARY",
+      "initial_syn_offset_ms": 688.792,
+      "stream_packet_span_ms": 65.322
+    }
+  ],
+  "timeline_events": [
+    {
+      "event_index": 0,
+      "relative_ms": 0.0,
+      "source": "HARNESS",
+      "event_type": "TRIAL_START",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Harness initiates trial setup"
+    },
+    {
+      "event_index": 1,
+      "relative_ms": 4537.044,
+      "source": "HARNESS",
+      "event_type": "SCENARIO_APPLIED",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Impairment rules applied"
+    },
+    {
+      "event_index": 2,
+      "relative_ms": 4537.057,
+      "source": "HARNESS",
+      "event_type": "CAPTURE_START",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Packet capture started"
+    },
+    {
+      "event_index": 3,
+      "relative_ms": 4660.121,
+      "source": "HARNESS",
+      "event_type": "BROWSER_LAUNCH",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Browser process spawned"
+    },
+    {
+      "event_index": 4,
+      "relative_ms": 4699.692,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "STS_THREAD_INIT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Socket thread initialized"
+    },
+    {
+      "event_index": 5,
+      "relative_ms": 4888.144,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpHandler::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP handler initialized"
+    },
+    {
+      "event_index": 6,
+      "relative_ms": 4896.617,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnectionMgr::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection manager initialized"
+    },
+    {
+      "event_index": 7,
+      "relative_ms": 4940.026,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 8,
+      "relative_ms": 5000.74,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 9,
+      "relative_ms": 5089.775,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 10,
+      "relative_ms": 5267.185,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 11,
+      "relative_ms": 5269.42,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 12,
+      "relative_ms": 5275.008,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 13,
+      "relative_ms": 5288.745,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 14,
+      "relative_ms": 5289.239,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 15,
+      "relative_ms": 5289.69,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 16,
+      "relative_ms": 5290.915,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 17,
+      "relative_ms": 5291.017,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 18,
+      "relative_ms": 5291.088,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 19,
+      "relative_ms": 5308.944,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 20,
+      "relative_ms": 5309.064,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 21,
+      "relative_ms": 5309.154,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 22,
+      "relative_ms": 5508.534,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 23,
+      "relative_ms": 5508.955,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 24,
+      "relative_ms": 5509.228,
+      "source": "PCAP",
+      "event_type": "DNS_QUERY",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 25,
+      "details": "DNS query (A) for ps028-oct-S2-firefox-r19.he.test via UDP"
+    },
+    {
+      "event_index": 25,
+      "relative_ms": 5509.293,
+      "source": "PCAP",
+      "event_type": "DNS_QUERY",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 26,
+      "details": "DNS query (AAAA) for ps028-oct-S2-firefox-r19.he.test via UDP"
+    },
+    {
+      "event_index": 26,
+      "relative_ms": 5510.003,
+      "source": "PCAP",
+      "event_type": "DNS_RESPONSE",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 27,
+      "details": "DNS response NOERROR for ps028-oct-S2-firefox-r19.he.test (1 answer(s))"
+    },
+    {
+      "event_index": 27,
+      "relative_ms": 5510.501,
+      "source": "PCAP",
+      "event_type": "DNS_RESPONSE",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 28,
+      "details": "DNS response NOERROR for ps028-oct-S2-firefox-r19.he.test (1 answer(s))"
+    },
+    {
+      "event_index": 28,
+      "relative_ms": 5511.386,
+      "source": "PCAP",
+      "event_type": "TCP_SYN",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 29,
+      "details": "TCP SYN observed on stream 0 (IPv6)"
+    },
+    {
+      "event_index": 29,
+      "relative_ms": 5511.428,
+      "source": "PCAP",
+      "event_type": "TCP_RST",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 30,
+      "details": "TCP RST observed on stream 0 (IPv6)"
+    },
+    {
+      "event_index": 30,
+      "relative_ms": 5511.673,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 31,
+      "relative_ms": 5670.357,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 32,
+      "relative_ms": 5687.028,
+      "source": "PCAP",
+      "event_type": "TCP_SYN",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 33,
+      "details": "TCP SYN observed on stream 1 (IPv4)"
+    },
+    {
+      "event_index": 33,
+      "relative_ms": 5699.132,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 34,
+      "relative_ms": 5702.66,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 35,
+      "relative_ms": 5705.892,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 36,
+      "relative_ms": 5707.612,
+      "source": "PCAP",
+      "event_type": "TCP_SYNACK",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 40,
+      "details": "TCP SYN/ACK observed on stream 1 (IPv4)"
+    },
+    {
+      "event_index": 37,
+      "relative_ms": 5707.675,
+      "source": "PCAP",
+      "event_type": "TCP_FINAL_ACK",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 41,
+      "details": "TCP final ACK observed on stream 1 (IPv4) [ESTABLISHED]"
+    },
+    {
+      "event_index": 38,
+      "relative_ms": 5707.863,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 39,
+      "relative_ms": 5708.058,
+      "source": "PCAP",
+      "event_type": "HTTP_GET",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 42,
+      "details": "HTTP GET /[redacted] on stream 1"
+    },
+    {
+      "event_index": 40,
+      "relative_ms": 5709.701,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 41,
+      "relative_ms": 5712.159,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 42,
+      "relative_ms": 5728.824,
+      "source": "PCAP",
+      "event_type": "TCP_FIRST_PAYLOAD",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 50,
+      "details": "First server data payload observed on stream 1 (IPv4)"
+    },
+    {
+      "event_index": 43,
+      "relative_ms": 5728.966,
+      "source": "PCAP",
+      "event_type": "HTTP_RESPONSE_HEADERS",
+      "family": "IPv4",
+      "stream_id": "1",
+      "frame_number": 52,
+      "details": "HTTP response 200 on stream 1"
+    },
+    {
+      "event_index": 44,
+      "relative_ms": 5732.992,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 45,
+      "relative_ms": 5735.745,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 46,
+      "relative_ms": 5739.335,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 47,
+      "relative_ms": 5748.721,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 48,
+      "relative_ms": 5810.49,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 49,
+      "relative_ms": 5812.543,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 50,
+      "relative_ms": 5814.711,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 51,
+      "relative_ms": 5829.555,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 52,
+      "relative_ms": 5832.186,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 53,
+      "relative_ms": 5836.259,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 54,
+      "relative_ms": 5851.048,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpConnection::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP connection initialized"
+    },
+    {
+      "event_index": 55,
+      "relative_ms": 5883.22,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "nsHttpChannel::Init",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "HTTP channel initialized"
+    },
+    {
+      "event_index": 56,
+      "relative_ms": 5966.904,
+      "source": "HARNESS",
+      "event_type": "BROWSER_EXIT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Browser process exited"
+    },
+    {
+      "event_index": 57,
+      "relative_ms": 6192.336,
+      "source": "HARNESS",
+      "event_type": "CAPTURE_STOP",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Packet capture terminated"
+    },
+    {
+      "event_index": 58,
+      "relative_ms": 6288.942,
+      "source": "HARNESS",
+      "event_type": "BASELINE_RESTORED",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Network baseline restored"
+    },
+    {
+      "event_index": 59,
+      "relative_ms": 10712.774,
+      "source": "HARNESS",
+      "event_type": "TRIAL_END",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Trial execution complete"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ This directory consolidates the accepted **N0–N1.4** scientific, statistical, 
 | [`research-limitations.md`](./research-limitations.md) | Explicit scientific, statistical, instrumentation, and external-validity limitations. |
 | [`future-acquisition-instrumentation.md`](./future-acquisition-instrumentation.md) | Future recorder & capture instrumentation specification required prior to N3/N4 live acquisitions (design specification only; not implemented). |
 | [`frontend-data-dictionary.md`](./frontend-data-dictionary.md) | Data dictionary for future N2 Comparative Research Dashboard integration, sanitization exclusions, and outstanding N2 stale downloadable exporter task. |
+| [`RELEASE_NOTES_N2.5.md`](./RELEASE_NOTES_N2.5.md) | Frozen N2.5 production release notes: approved `v1.2` dataset (`research/release-data/n2-v1.2/`), recorded browser versions, release build/CI contract, and deferred N3–N9 roadmap. |
 
 ---
 

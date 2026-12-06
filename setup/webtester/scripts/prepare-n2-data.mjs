@@ -47,6 +47,20 @@ export const APPROVED_PUBLIC_RELEASE_SCHEMAS = new Set([
   'ps028-n2-sanitized-trial-bundle-v1.2',
 ]);
 
+export function clearStaleReleaseOutputs(dataRoot, distDataRoot) {
+  for (const root of [dataRoot, distDataRoot].filter(Boolean)) {
+    for (const rel of ['demo_bundle.json', 'demo_bundle.json.provenance.json', 'n2']) {
+      const p = path.join(root, rel);
+      if (fs.existsSync(p)) {
+        const st = fs.lstatSync(p);
+        if (!st.isSymbolicLink()) {
+          fs.rmSync(p, { recursive: true, force: true });
+        }
+      }
+    }
+  }
+}
+
 export function prepareN2Data(
   sourceDir = process.env.PS028_N2_DATA_DIR,
   options = {},
@@ -55,15 +69,26 @@ export function prepareN2Data(
     expectedManifestSha256 = TRUSTED_V12_MANIFEST_SHA256,
     releaseMode = process.env.PS028_RELEASE_BUILD === '1',
     dataRoot: customDataRoot,
+    distDataRoot: customDistDataRoot,
   } = options;
   const dataRoot = customDataRoot
     ? path.resolve(customDataRoot)
     : path.resolve(__dirname, '..', 'public', 'data');
+  const distDataRoot = customDistDataRoot
+    ? path.resolve(customDistDataRoot)
+    : path.resolve(__dirname, '..', 'dist', 'data');
   const targetDir = path.join(dataRoot, 'n2');
+
+  const failRelease = (msg) => {
+    if (releaseMode) {
+      clearStaleReleaseOutputs(dataRoot, distDataRoot);
+    }
+    throw new Error(msg);
+  };
 
   if (!sourceDir) {
     if (releaseMode) {
-      throw new Error(
+      failRelease(
         'Fail-closed release admission error: PS028_N2_DATA_DIR is required when PS028_RELEASE_BUILD=1.',
       );
     }
@@ -97,27 +122,27 @@ export function prepareN2Data(
   const registryPath = path.join(srcRoot, 'campaign_registry.json');
 
   if (!fs.existsSync(manifestPath) || !fs.existsSync(registryPath)) {
-    throw new Error(`Missing SHA256SUMS or campaign_registry.json in ${srcRoot}`);
+    failRelease(`Missing SHA256SUMS or campaign_registry.json in ${srcRoot}`);
   }
 
   const manifestBytes = fs.readFileSync(manifestPath);
   const actualManifestSha256 = crypto.createHash('sha256').update(manifestBytes).digest('hex');
   if (expectedManifestSha256 && actualManifestSha256 !== expectedManifestSha256.toLowerCase()) {
-    throw new Error(
+    failRelease(
       `Untrusted N2 candidate SHA256SUMS manifest digest: expected ${expectedManifestSha256}, got ${actualManifestSha256}`,
     );
   }
 
   const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
   if (registry.schema_version !== 'ps028-n2-campaign-registry-v1') {
-    throw new Error(`Unsupported N2 registry schema_version: ${registry.schema_version}`);
+    failRelease(`Unsupported N2 registry schema_version: ${registry.schema_version}`);
   }
   for (const camp of registry.campaigns || []) {
     const sbPath = path.join(srcRoot, camp.bundle_summary_path || '');
     if (fs.existsSync(sbPath)) {
       const sb = JSON.parse(fs.readFileSync(sbPath, 'utf8'));
       if (!APPROVED_PUBLIC_RELEASE_SCHEMAS.has(sb.schema_version)) {
-        throw new Error(
+        failRelease(
           `Rejected unapproved/privacy-defective N2 summary schema_version in ${camp.campaign_id}: ${sb.schema_version}`,
         );
       }

@@ -162,9 +162,11 @@ test('N2.3-P packaging excludes stale legacy demo_bundle.json in integrated/rele
     assert.equal(fs.existsSync(path.join(tmpData, 'demo_bundle.json.provenance.json')), false);
 
     assert.throws(
-      () => prepareN2Data(undefined, { releaseMode: true, dataRoot: tmpData }),
+      () => prepareN2Data(undefined, { releaseMode: true, dataRoot: tmpData, distDataRoot: tmpData }),
       /Fail-closed release admission error: PS028_N2_DATA_DIR is required/,
     );
+    assert.equal(fs.existsSync(path.join(tmpData, 'demo_bundle.json')), false);
+    assert.equal(fs.existsSync(path.join(tmpData, 'n2')), false);
   } finally {
     fs.rmSync(tmpData, { recursive: true, force: true });
   }

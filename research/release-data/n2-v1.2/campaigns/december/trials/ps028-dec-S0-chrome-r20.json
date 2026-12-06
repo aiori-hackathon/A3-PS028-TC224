@@ -1,0 +1,1403 @@
+{
+  "schema_version": "ps028-n2-sanitized-trial-bundle-v1.2",
+  "public_trial_id": "ps028-dec-S0-chrome-r20",
+  "campaign_id": "december",
+  "scenario_id": "S0",
+  "browser": "google-chrome",
+  "browser_version": "recorded",
+  "repetition": 20,
+  "validity_category": "VALID_LIVE",
+  "classification": "DIRECT_IPV6",
+  "http_status_code": 200,
+  "time_origin": "TRIAL_FIRST_EVENT",
+  "relative_ms_unit": "ms",
+  "metrics": {
+    "t_connect_ms": 20.37,
+    "t_setup_total_ms": 20.37,
+    "syn_to_synack_ms": 20.31,
+    "cad_ms": null,
+    "primary_tcp_handshake_ms": 20.374059677124023,
+    "dns_a_latency_ms": 2.7420520782470703,
+    "dns_aaaa_latency_ms": 2.234935760498047,
+    "dns_resolution_window_ms": 2.875089645385742,
+    "dns_query_to_first_payload_ms": 44.49105262756348,
+    "dns_resp_to_first_payload_ms": 41.615962982177734,
+    "browser_harness_duration_ms": 2609.5478534698486,
+    "dns_a_transaction_latency_ms": 2.742,
+    "dns_aaaa_transaction_latency_ms": 2.235,
+    "dns_aaaa_minus_a_response_gap_ms": -0.64,
+    "dns_matched_observation_window_ms": 2.875,
+    "dns_answer_to_primary_syn_ms": 1.125,
+    "dns_answer_to_primary_request_ms": 22.014,
+    "dns_answer_to_primary_response_first_byte_ms": 42.256,
+    "dns_query_to_primary_response_first_byte_ms": 44.491
+  },
+  "null_reasons": {
+    "cad_ms": "STRUCTURALLY_INAPPLICABLE"
+  },
+  "observation_window": {
+    "pcap_span_ms": 349.512,
+    "packet_count": 158,
+    "recorder_cutoff_known": false,
+    "limitations": [
+      "EXACT_RECORDER_CUTOFF_UNAVAILABLE"
+    ]
+  },
+  "streams": [
+    {
+      "stream_id": "0",
+      "family": "IPv6",
+      "role": "PRIMARY_HTTP",
+      "is_primary": true,
+      "handshake": "VERIFIED",
+      "matching_synack_observed": true,
+      "pre_establishment_followup": "HANDSHAKE_OBSERVED",
+      "observed_syn_retransmission_count": 0,
+      "termination_kinds": [
+        "FIN"
+      ],
+      "legacy_classification": "ESTABLISHED_PRIMARY",
+      "initial_syn_offset_ms": 249.033,
+      "stream_packet_span_ms": 62.506
+    },
+    {
+      "stream_id": "1",
+      "family": "IPv6",
+      "role": "ANCILLARY_ESTABLISHED",
+      "is_primary": false,
+      "handshake": "VERIFIED",
+      "matching_synack_observed": true,
+      "pre_establishment_followup": "HANDSHAKE_OBSERVED",
+      "observed_syn_retransmission_count": 0,
+      "termination_kinds": [
+        "FIN",
+        "RST"
+      ],
+      "legacy_classification": "ESTABLISHED_ANCILLARY",
+      "initial_syn_offset_ms": 256.308,
+      "stream_packet_span_ms": 93.204
+    }
+  ],
+  "timeline_events": [
+    {
+      "event_index": 0,
+      "relative_ms": 0.0,
+      "source": "HARNESS",
+      "event_type": "TRIAL_START",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Harness initiates trial setup"
+    },
+    {
+      "event_index": 1,
+      "relative_ms": 4929.043,
+      "source": "HARNESS",
+      "event_type": "SCENARIO_APPLIED",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Impairment rules applied"
+    },
+    {
+      "event_index": 2,
+      "relative_ms": 4929.055,
+      "source": "HARNESS",
+      "event_type": "CAPTURE_START",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Packet capture started"
+    },
+    {
+      "event_index": 3,
+      "relative_ms": 5122.553,
+      "source": "HARNESS",
+      "event_type": "BROWSER_LAUNCH",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Browser process spawned"
+    },
+    {
+      "event_index": 4,
+      "relative_ms": 5561.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 5,
+      "relative_ms": 5566.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 6,
+      "relative_ms": 5566.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 7,
+      "relative_ms": 5570.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 8,
+      "relative_ms": 5571.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 9,
+      "relative_ms": 5571.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 10,
+      "relative_ms": 5586.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 11,
+      "relative_ms": 5588.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 12,
+      "relative_ms": 5590.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 13,
+      "relative_ms": 5591.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 14,
+      "relative_ms": 5591.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 15,
+      "relative_ms": 5623.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 16,
+      "relative_ms": 5624.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 17,
+      "relative_ms": 5624.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 18,
+      "relative_ms": 5624.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 19,
+      "relative_ms": 5625.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 20,
+      "relative_ms": 5625.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 21,
+      "relative_ms": 5628.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 22,
+      "relative_ms": 5628.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 23,
+      "relative_ms": 5629.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 24,
+      "relative_ms": 5629.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 25,
+      "relative_ms": 5629.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 26,
+      "relative_ms": 5632.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 27,
+      "relative_ms": 5632.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 28,
+      "relative_ms": 5633.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 29,
+      "relative_ms": 5633.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 30,
+      "relative_ms": 5694.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 31,
+      "relative_ms": 5694.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 32,
+      "relative_ms": 5696.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 33,
+      "relative_ms": 5697.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 34,
+      "relative_ms": 5703.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 35,
+      "relative_ms": 5703.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 36,
+      "relative_ms": 5704.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 37,
+      "relative_ms": 5704.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 38,
+      "relative_ms": 5705.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 39,
+      "relative_ms": 5710.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 40,
+      "relative_ms": 5710.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 41,
+      "relative_ms": 5712.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 42,
+      "relative_ms": 5713.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 43,
+      "relative_ms": 5729.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 44,
+      "relative_ms": 5729.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 45,
+      "relative_ms": 5729.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 46,
+      "relative_ms": 5730.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 47,
+      "relative_ms": 5731.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 48,
+      "relative_ms": 5731.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 49,
+      "relative_ms": 5733.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 50,
+      "relative_ms": 5733.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 51,
+      "relative_ms": 5735.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 52,
+      "relative_ms": 5736.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 53,
+      "relative_ms": 5742.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 54,
+      "relative_ms": 5742.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 55,
+      "relative_ms": 5743.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 56,
+      "relative_ms": 5743.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 57,
+      "relative_ms": 5743.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 58,
+      "relative_ms": 5748.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 59,
+      "relative_ms": 5748.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 60,
+      "relative_ms": 5748.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 61,
+      "relative_ms": 5748.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 62,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 63,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 64,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 65,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 66,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 67,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 68,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 69,
+      "relative_ms": 5773.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 70,
+      "relative_ms": 5793.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 71,
+      "relative_ms": 5793.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 72,
+      "relative_ms": 5793.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 73,
+      "relative_ms": 5793.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 74,
+      "relative_ms": 5797.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 75,
+      "relative_ms": 5804.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 76,
+      "relative_ms": 5805.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 77,
+      "relative_ms": 5806.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 78,
+      "relative_ms": 5806.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 79,
+      "relative_ms": 5807.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 80,
+      "relative_ms": 5808.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 81,
+      "relative_ms": 5808.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 82,
+      "relative_ms": 5808.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 83,
+      "relative_ms": 5808.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 84,
+      "relative_ms": 5812.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 85,
+      "relative_ms": 5815.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 86,
+      "relative_ms": 5815.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 87,
+      "relative_ms": 5816.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 88,
+      "relative_ms": 5816.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 89,
+      "relative_ms": 5816.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 90,
+      "relative_ms": 5816.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 91,
+      "relative_ms": 5817.862,
+      "source": "PCAP",
+      "event_type": "DNS_QUERY",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 122,
+      "details": "DNS query (AAAA) for ps028-dec-S0-chrome-r20.he.test via UDP"
+    },
+    {
+      "event_index": 92,
+      "relative_ms": 5817.995,
+      "source": "PCAP",
+      "event_type": "DNS_QUERY",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 123,
+      "details": "DNS query (A) for ps028-dec-S0-chrome-r20.he.test via UDP"
+    },
+    {
+      "event_index": 93,
+      "relative_ms": 5820.097,
+      "source": "PCAP",
+      "event_type": "DNS_RESPONSE",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 125,
+      "details": "DNS response NOERROR for ps028-dec-S0-chrome-r20.he.test (1 answer(s))"
+    },
+    {
+      "event_index": 94,
+      "relative_ms": 5820.737,
+      "source": "PCAP",
+      "event_type": "DNS_RESPONSE",
+      "family": "IPv4",
+      "stream_id": null,
+      "frame_number": 126,
+      "details": "DNS response NOERROR for ps028-dec-S0-chrome-r20.he.test (1 answer(s))"
+    },
+    {
+      "event_index": 95,
+      "relative_ms": 5820.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 96,
+      "relative_ms": 5821.222,
+      "source": "PCAP",
+      "event_type": "TCP_SYN",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 127,
+      "details": "TCP SYN observed on stream 0 (IPv6)"
+    },
+    {
+      "event_index": 97,
+      "relative_ms": 5823.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 98,
+      "relative_ms": 5823.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 99,
+      "relative_ms": 5826.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=1)"
+    },
+    {
+      "event_index": 100,
+      "relative_ms": 5828.497,
+      "source": "PCAP",
+      "event_type": "TCP_SYN",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 128,
+      "details": "TCP SYN observed on stream 1 (IPv6)"
+    },
+    {
+      "event_index": 101,
+      "relative_ms": 5840.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 102,
+      "relative_ms": 5840.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HTTP_TRANSACTION_SEND_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded HTTP send request event (phase=1)"
+    },
+    {
+      "event_index": 103,
+      "relative_ms": 5840.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HTTP_TRANSACTION_SEND_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded HTTP send request event (phase=2)"
+    },
+    {
+      "event_index": 104,
+      "relative_ms": 5841.536,
+      "source": "PCAP",
+      "event_type": "TCP_SYNACK",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 129,
+      "details": "TCP SYN/ACK observed on stream 0 (IPv6)"
+    },
+    {
+      "event_index": 105,
+      "relative_ms": 5841.596,
+      "source": "PCAP",
+      "event_type": "TCP_FINAL_ACK",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 130,
+      "details": "TCP final ACK observed on stream 0 (IPv6) [ESTABLISHED]"
+    },
+    {
+      "event_index": 106,
+      "relative_ms": 5842.111,
+      "source": "PCAP",
+      "event_type": "HTTP_GET",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 131,
+      "details": "HTTP GET /[redacted] on stream 0"
+    },
+    {
+      "event_index": 107,
+      "relative_ms": 5847.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "TCP_CONNECT_JOB_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded TCP connect job event (phase=2)"
+    },
+    {
+      "event_index": 108,
+      "relative_ms": 5848.903,
+      "source": "PCAP",
+      "event_type": "TCP_SYNACK",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 132,
+      "details": "TCP SYN/ACK observed on stream 1 (IPv6)"
+    },
+    {
+      "event_index": 109,
+      "relative_ms": 5848.963,
+      "source": "PCAP",
+      "event_type": "TCP_FINAL_ACK",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 133,
+      "details": "TCP final ACK observed on stream 1 (IPv6) [ESTABLISHED]"
+    },
+    {
+      "event_index": 110,
+      "relative_ms": 5860.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HTTP_TRANSACTION_READ_RESPONSE_HEADERS",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded HTTP read response headers event (phase=0)"
+    },
+    {
+      "event_index": 111,
+      "relative_ms": 5861.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=2)"
+    },
+    {
+      "event_index": 112,
+      "relative_ms": 5861.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 113,
+      "relative_ms": 5861.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 114,
+      "relative_ms": 5862.353,
+      "source": "PCAP",
+      "event_type": "TCP_FIRST_PAYLOAD",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 135,
+      "details": "First server data payload observed on stream 0 (IPv6)"
+    },
+    {
+      "event_index": 115,
+      "relative_ms": 5862.392,
+      "source": "PCAP",
+      "event_type": "HTTP_RESPONSE_HEADERS",
+      "family": "IPv6",
+      "stream_id": "0",
+      "frame_number": 137,
+      "details": "HTTP response 200 on stream 0"
+    },
+    {
+      "event_index": 116,
+      "relative_ms": 5884.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=1)"
+    },
+    {
+      "event_index": 117,
+      "relative_ms": 5884.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 118,
+      "relative_ms": 5884.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 119,
+      "relative_ms": 5885.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "SOCKET_CONNECT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded socket connect event (phase=0)"
+    },
+    {
+      "event_index": 120,
+      "relative_ms": 5889.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HOST_RESOLVER_MANAGER_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded host resolver event (phase=2)"
+    },
+    {
+      "event_index": 121,
+      "relative_ms": 5894.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "URL_REQUEST_START_JOB",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded URL request start job event (phase=1)"
+    },
+    {
+      "event_index": 122,
+      "relative_ms": 5895.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HTTP_TRANSACTION_SEND_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded HTTP send request event (phase=1)"
+    },
+    {
+      "event_index": 123,
+      "relative_ms": 5895.78,
+      "source": "BROWSER_TELEMETRY",
+      "event_type": "HTTP_TRANSACTION_SEND_REQUEST",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Recorded HTTP send request event (phase=2)"
+    },
+    {
+      "event_index": 124,
+      "relative_ms": 5897.205,
+      "source": "PCAP",
+      "event_type": "HTTP_GET",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 150,
+      "details": "HTTP GET /favicon.ico on stream 1"
+    },
+    {
+      "event_index": 125,
+      "relative_ms": 5917.546,
+      "source": "PCAP",
+      "event_type": "TCP_FIRST_PAYLOAD",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 153,
+      "details": "First server data payload observed on stream 1 (IPv6)"
+    },
+    {
+      "event_index": 126,
+      "relative_ms": 5917.546,
+      "source": "PCAP",
+      "event_type": "HTTP_RESPONSE_HEADERS",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 153,
+      "details": "HTTP response 404 on stream 1"
+    },
+    {
+      "event_index": 127,
+      "relative_ms": 5917.7,
+      "source": "PCAP",
+      "event_type": "TCP_RST",
+      "family": "IPv6",
+      "stream_id": "1",
+      "frame_number": 154,
+      "details": "TCP RST observed on stream 1 (IPv6)"
+    },
+    {
+      "event_index": 128,
+      "relative_ms": 7732.101,
+      "source": "HARNESS",
+      "event_type": "BROWSER_EXIT",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Browser process exited"
+    },
+    {
+      "event_index": 129,
+      "relative_ms": 7928.295,
+      "source": "HARNESS",
+      "event_type": "CAPTURE_STOP",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Packet capture terminated"
+    },
+    {
+      "event_index": 130,
+      "relative_ms": 8175.556,
+      "source": "HARNESS",
+      "event_type": "BASELINE_RESTORED",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Network baseline restored"
+    },
+    {
+      "event_index": 131,
+      "relative_ms": 12592.188,
+      "source": "HARNESS",
+      "event_type": "TRIAL_END",
+      "family": null,
+      "stream_id": null,
+      "frame_number": null,
+      "details": "Trial execution complete"
+    }
+  ]
+}

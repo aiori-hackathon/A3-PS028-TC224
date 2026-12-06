@@ -196,6 +196,32 @@ jobs:
           npm run test:browser
           npm run test:reproducibility
 
+      - name: Verify approved v1.2 release dataset & N2 test suites
+        run: |
+          cd research/release-data/n2-v1.2
+          ACTUAL_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
+          if [ "${ACTUAL_SHA}" != "ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3" ]; then
+            echo "[ERROR] Untrusted v1.2 SHA256SUMS digest: ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          sha256sum -c --quiet SHA256SUMS
+          cd "${{ github.workspace }}/setup/webtester"
+          node --experimental-strip-types --test \
+            test/n2-data-contracts.test.mjs \
+            test/n2-evidence-explorer.test.mjs \
+            test/n2-analytics.test.mjs \
+            test/n2-comparative-research.test.mjs
+
+      - name: Build and verify explicit v1.2 release artifact
+        working-directory: setup/webtester
+        env:
+          PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+        run: |
+          npm run build:release
+          test ! -e dist/data/demo_bundle.json
+          test ! -e dist/data/demo_bundle.json.provenance.json
+          test -f dist/data/n2/SHA256SUMS
+
   artifacts-validation:
     name: Submission Artifacts & PDF Validation
     runs-on: ubuntu-24.04
@@ -304,8 +330,21 @@ jobs:
         working-directory: setup/webtester
         run: npm ci
 
-      - name: Prepare historical evidence data
+      - name: Verify approved v1.2 release dataset integrity
+        working-directory: research/release-data/n2-v1.2
+        run: |
+          ACTUAL_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
+          if [ "${ACTUAL_SHA}" != "ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3" ]; then
+            echo "[ERROR] Untrusted v1.2 SHA256SUMS digest: ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          sha256sum -c --quiet SHA256SUMS
+
+      - name: Prepare approved v1.2 release data
         working-directory: setup/webtester
+        env:
+          PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+          PS028_RELEASE_BUILD: '1'
         run: npm run prepare:data
 
       - name: Install Vercel CLI (pinned 65.17.0)
@@ -318,12 +357,18 @@ jobs:
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: vercel pull --yes --environment=production
 
-      - name: Build project artifacts
+      - name: Build project artifacts (release mode)
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: vercel build --prod
+          PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+          PS028_RELEASE_BUILD: '1'
+        run: |
+          vercel build --prod
+          test ! -e setup/webtester/dist/data/demo_bundle.json
+          test ! -e setup/webtester/dist/data/demo_bundle.json.provenance.json
+          test -f setup/webtester/dist/data/n2/SHA256SUMS
 
       - name: Deploy project artifacts to Vercel
         env:
