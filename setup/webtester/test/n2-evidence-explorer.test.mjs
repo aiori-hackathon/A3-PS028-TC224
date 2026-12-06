@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { prepareHistoricalData } from '../scripts/prepare-historical-data.mjs';
 import { prepareN2Data } from '../scripts/prepare-n2-data.mjs';
 import {
   buildCampaignInvariants,
@@ -141,6 +142,31 @@ test('prepareN2Data rejects privacy-defective v1 and v1.1 summary schemas from p
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('N2.3-P packaging excludes stale legacy demo_bundle.json in integrated/release mode and fails closed when PS028_N2_DATA_DIR is missing', () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'n23p-data-'));
+  try {
+    fs.writeFileSync(path.join(tmpData, 'demo_bundle.json'), '{"stale":true}');
+    fs.writeFileSync(path.join(tmpData, 'demo_bundle.json.provenance.json'), '{"stale":true}');
+
+    const histExcluded = prepareHistoricalData({
+      n2DataDir: '/tmp/some-v12-candidate',
+      releaseBuild: false,
+      targetDir: tmpData,
+    });
+    assert.equal(histExcluded.staged, false);
+    assert.equal(histExcluded.excludedForIntegratedN2, true);
+    assert.equal(fs.existsSync(path.join(tmpData, 'demo_bundle.json')), false);
+    assert.equal(fs.existsSync(path.join(tmpData, 'demo_bundle.json.provenance.json')), false);
+
+    assert.throws(
+      () => prepareN2Data(undefined, { releaseMode: true, dataRoot: tmpData }),
+      /Fail-closed release admission error: PS028_N2_DATA_DIR is required/,
+    );
+  } finally {
+    fs.rmSync(tmpData, { recursive: true, force: true });
   }
 });
 

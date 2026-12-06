@@ -51,11 +51,22 @@ export function prepareN2Data(
   sourceDir = process.env.PS028_N2_DATA_DIR,
   options = {},
 ) {
-  const { expectedManifestSha256 = TRUSTED_V12_MANIFEST_SHA256 } = options;
-  const dataRoot = path.resolve(__dirname, '..', 'public', 'data');
+  const {
+    expectedManifestSha256 = TRUSTED_V12_MANIFEST_SHA256,
+    releaseMode = process.env.PS028_RELEASE_BUILD === '1',
+    dataRoot: customDataRoot,
+  } = options;
+  const dataRoot = customDataRoot
+    ? path.resolve(customDataRoot)
+    : path.resolve(__dirname, '..', 'public', 'data');
   const targetDir = path.join(dataRoot, 'n2');
 
   if (!sourceDir) {
+    if (releaseMode) {
+      throw new Error(
+        'Fail-closed release admission error: PS028_N2_DATA_DIR is required when PS028_RELEASE_BUILD=1.',
+      );
+    }
     if (fs.existsSync(targetDir)) {
       const stat = fs.lstatSync(targetDir);
       if (stat.isSymbolicLink()) {
@@ -67,6 +78,18 @@ export function prepareN2Data(
       console.log('[INFO] PS028_N2_DATA_DIR not set; skipping N2 sanitized bundle staging (legacy build preserved).');
     }
     return { staged: false, filesCopied: 0 };
+  }
+
+  // Defense-in-depth: ensure unsafe legacy bundles are never present alongside staged N2 assets
+  for (const legacyName of ['demo_bundle.json', 'demo_bundle.json.provenance.json']) {
+    const legacyPath = path.join(dataRoot, legacyName);
+    if (fs.existsSync(legacyPath)) {
+      const lstat = fs.lstatSync(legacyPath);
+      if (lstat.isSymbolicLink()) {
+        throw new Error(`Refusing to remove symlinked legacy file: ${legacyPath}`);
+      }
+      fs.rmSync(legacyPath, { force: true });
+    }
   }
 
   const srcRoot = path.resolve(sourceDir);

@@ -7,6 +7,7 @@
     "prepare:n2": "node scripts/prepare-n2-data.mjs",
     "dev": "npm run prepare:data && astro dev",
     "build": "npm run prepare:data && astro build",
+    "build:release": "PS028_RELEASE_BUILD=1 npm run build",
     "preview": "astro preview",
     "check": "npm run prepare:data && astro check",
     "test": "npm run prepare:data && node --experimental-strip-types --test test/historical-evidence.test.mjs test/scenario-analytics.test.mjs",
