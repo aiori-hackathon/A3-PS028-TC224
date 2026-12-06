@@ -30,6 +30,7 @@ from research.racog.live_acquisition import (
     build_e5_e7_responder_config,
     build_execution_schedule,
 )
+from research.racog.compute_racog import evaluate_trial_racog
 from research.racog.dns_extractor import extract_dns_readiness
 from research.racog.pilot_analysis import run_pilot_analysis
 from research.racog.prospective_analysis import (
@@ -40,7 +41,14 @@ from research.racog.prospective_analysis import (
     run_prospective_validation_pipeline,
 )
 from research.racog.prospective_common import DEFAULT_INVENTORY_PATH, authenticate_frozen_contract, compute_sha256
-from research.racog.schema import DnsTransaction
+from research.racog.reference_policy import (
+    POLICY_FR_D100_SERVICE_AWARE,
+    POLICY_FR_D10_SERVICE_AWARE,
+    POLICY_FT_SERVICE_AWARE,
+)
+from research.racog.schema import DnsTransaction, EligibilityStatus, EstimationProfile, HandshakeReference
+from research.racog.statistics import summarize_stratum_racog
+from research.racog.tcp_extractor import extract_tcp_evidence
 from research.racog.tests.test_prospective_validation import (
     _build_synthetic_prospective_pools,
     _make_synthetic_extractors,
@@ -1323,6 +1331,81 @@ class TestProspectiveClosure(unittest.TestCase):
             d7 = extract_dns_readiness(conf_dir / e7_ent["pcap_path"], e7_ent["trial_id"], e7_ent["pcap_sha256"], e7_ent["hostname"])
             evs7 = _load_responder_events(conf_dir / e7_ent["responder_log_path"])
             self.assertTrue(_match_responder_event(evs7, qtype="HTTPS", hostname=e7_ent["hostname"], trial_id=e7_ent["trial_id"], wire_transactions=d7.transactions, expected_disposition="RESPONDED"))
+
+    def test_f2_e6_boundary_fix_and_genuine_90_trial_regression(self) -> None:
+        # 1. Synthetic Case B where A4 > F6 > ER passes E6 under corrected FR simulator
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fix = _build_synthetic_prospective_pools(root / "f2_syn")
+            contract_p = self._freeze_pilot(root / "pf", fix)
+            for ent in json.loads((fix["conf_dir"] / "manifest.json").read_text(encoding="utf-8"))["entries"]:
+                if ent["experiment_id"] == "E6":
+                    sp = fix["spec_map"][(fix["conf_dir"] / ent["pcap_path"]).resolve()]
+                    # A6=10.001, BH=10.001, A4=10.002 -> F6=10.001+0.001=10.002? Set A4=10.003 > F6=10.002!
+                    sp["a6_s"] = 10.001
+                    sp["b6_s"] = 10.001
+                    sp["ah_s"] = 10.001
+                    sp["bh_s"] = 10.001
+                    sp["a4_s"] = 10.003
+                    sw_off = 0.250 if ent["variant_id"] == "RVC-BASE" else (0.010 if ent["variant_id"] == "RVC-FR-D10" else 0.100)
+                    sp["s0_s"] = 10.001
+                    sp["sw_s"] = 10.001 + sw_off
+                    sp["cw_s"] = 10.001 + sw_off + 0.020
+            d_fn, t_fn = _make_synthetic_extractors(fix["spec_map"])
+            res = run_prospective_validation_pipeline(
+                pilot_dir=fix["pilot_dir"], calibration_dir=fix["cal_dir"], confirmatory_dir=fix["conf_dir"],
+                output_dir=root / "out_f2", frozen_contract_path=contract_p,
+                synthetic_fixture_mode=True, min_cell_trials_override=2, dns_extractor_fn=d_fn, tcp_extractor_fn=t_fn,
+            )
+            mat = {c["criterion_id"]: c for c in res["mandatory_acceptance_matrix"]}
+            self.assertTrue(mat["E6_EXPLICIT_REJECTION_FT_FR"]["passed"], mat["E6_EXPLICIT_REJECTION_FT_FR"])
+
+        # 2. Genuine 90-trial / 270-sensitivity-row E6 regression on JARVIS (read-only)
+        conf_root = Path(os.environ.get("PS028_CONF_ROOT", str(Path.home() / "ps028-racog-confirmatory-20261205T233046Z-PzduYB")))
+        conf_dir = conf_root / "confirmatory_E1_E8"
+        cal_csv = conf_root / "prospective_results/racog_calibration_summary.csv"
+        if conf_dir.is_dir() and cal_csv.is_file() and os.access(conf_dir, os.R_OK) and shutil.which("tshark"):
+            import csv as _csv
+            with cal_csv.open(encoding="utf-8") as _fp:
+                cal_rows = list(_csv.DictReader(_fp))
+            s2_v4 = next(r for r in cal_rows if r["condition_id"] == "S2" and r["family"] == "IPv4")
+            s2_v6 = next(r for r in cal_rows if r["condition_id"] == "S2" and r["family"] == "IPv6")
+            href_s2 = HandshakeReference(
+                profile=EstimationProfile.CALIBRATED,
+                h_ipv4_ms=float(s2_v4["median_ms"]),
+                h_ipv6_ms=None,
+                viable_ipv4=True,
+                viable_ipv6=False,
+                fail_duration_ipv6_ms=float(s2_v6["failure_duration_median_ms"]),
+            )
+            centries = [e for e in json.loads((conf_dir / "manifest.json").read_text(encoding="utf-8"))["entries"] if e["experiment_id"] == "E6"]
+            self.assertEqual(len(centries), 90)
+            by_var: Dict[str, List[Dict[str, Any]]] = {"RVC-BASE": [], "RVC-FR-D10": [], "RVC-FR-D100": []}
+            sens_count = 0
+            for ent in centries:
+                pcap_abs = conf_dir / ent["pcap_path"]
+                dsum = extract_dns_readiness(pcap_abs, ent["trial_id"], ent["pcap_sha256"], ent["hostname"])
+                tsum = extract_tcp_evidence(pcap_abs, ent["hostname"])
+                for pol in (POLICY_FT_SERVICE_AWARE, POLICY_FR_D10_SERVICE_AWARE, POLICY_FR_D100_SERVICE_AWARE):
+                    mres = evaluate_trial_racog(dsum, tsum, pol, href_s2, capture_incomplete=False, expects_explicit_failure_ipv6=True)
+                    sens_count += 1
+                    self.assertEqual(mres.racog_p_eligibility, EligibilityStatus.ELIGIBLE)
+                    self.assertTrue(mres.decomposition_arithmetic_eligible)
+                    self.assertAlmostEqual(mres.gp_ms, mres.delta_i_ms + mres.delta_f_ms + mres.delta_s_ms + mres.delta_t_ms, places=6)
+                    self.assertAlmostEqual(mres.go_ms, mres.k_pi_ms + mres.gp_ms, places=6)
+                    if (
+                        (ent["variant_id"] == "RVC-BASE" and pol is POLICY_FT_SERVICE_AWARE)
+                        or (ent["variant_id"] == "RVC-FR-D10" and pol is POLICY_FR_D10_SERVICE_AWARE)
+                        or (ent["variant_id"] == "RVC-FR-D100" and pol is POLICY_FR_D100_SERVICE_AWARE)
+                    ):
+                        by_var[ent["variant_id"]].append(mres.to_dict() | {"racog_p_eligibility": mres.racog_p_eligibility.value, "racog_o_eligibility": mres.racog_o_eligibility.value})
+
+            self.assertEqual(sens_count, 270)
+            for var, target_mean in (("RVC-BASE", 3.0544), ("RVC-FR-D10", 1.5066), ("RVC-FR-D100", 2.6647)):
+                st = summarize_stratum_racog(by_var[var], n_iters=500, seed=20261205)
+                self.assertAlmostEqual(st["mean_gp_ms"], target_mean, places=3)
+                self.assertGreaterEqual(st["ci_mean_gp_low_ms"], -5.49)
+                self.assertLessEqual(st["ci_mean_gp_high_ms"], 5.49)
 
 
 if __name__ == "__main__":

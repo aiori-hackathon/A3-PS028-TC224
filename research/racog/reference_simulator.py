@@ -182,6 +182,7 @@ def _run_event_loop(
     lp_ms: Optional[float] = None
     cad_timer_id = 0
     active_cad_id: Optional[int] = None
+    active_cad_deadline_ms: Optional[float] = None
 
     er_candidates = [a0_ms]
     if b6_ms is None:
@@ -223,7 +224,8 @@ def _run_event_loop(
         if other not in l_times:
             cad_timer_id += 1
             active_cad_id = cad_timer_id
-            push(t_now + policy.cad_ms, PRIORITY_CAD_EXPIRE, "CAD_EXPIRATION", other, {"timer_id": cad_timer_id})
+            active_cad_deadline_ms = t_now + policy.cad_ms
+            push(active_cad_deadline_ms, PRIORITY_CAD_EXPIRE, "CAD_EXPIRATION", other, {"timer_id": cad_timer_id})
 
     while pq:
         t_now, prio, seq_id, ev_type, fam, details = heapq.heappop(pq)
@@ -242,6 +244,7 @@ def _run_event_loop(
             c_pi_ms = t_now
             lp_ms = l_times[fam]
             active_cad_id = None
+            active_cad_deadline_ms = None
             other = "IPv4" if fam == "IPv6" else "IPv6"
             if other not in l_times:
                 events_log.append(SimulatorEvent(t_now, PRIORITY_DEADLINE, len(events_log) + 1, "CANDIDATE_SUPPRESSION", other, {"reason": "prior_success"}))
@@ -264,10 +267,12 @@ def _run_event_loop(
                         t_launch = max(pos_avail[other], t_target)
                         if t_launch <= t_now + 1e-12:
                             active_cad_id = None
+                            active_cad_deadline_ms = None
                             _attempt_launch(other, t_now)
-                        else:
+                        elif active_cad_deadline_ms is None or t_launch < active_cad_deadline_ms - 1e-12:
                             cad_timer_id += 1
                             active_cad_id = cad_timer_id
+                            active_cad_deadline_ms = t_launch
                             push(t_launch, PRIORITY_CAD_EXPIRE, "CAD_EXPIRATION", other, {"timer_id": cad_timer_id, "accelerated": True})
 
         elif ev_type == "DNS_POSITIVE_RESPONSE":
@@ -278,16 +283,23 @@ def _run_event_loop(
                 b6_settled = True
             if launch_started:
                 events_log.append(SimulatorEvent(t_now, prio, len(events_log) + 1, "LATE_CANDIDATE_AVAILABILITY", fam))
-                # If alternate family waited past its CAD/FR deadline for DNS arrival, launch immediately
+                # If alternate family waited past CAD/FR deadline or still awaits accelerated FR deadline
                 if fam not in l_times and first_launched_family is not None:
                     t_first = l_times[first_launched_family]
-                    if policy.policy_kind == PolicyKind.FAILURE_RESPONSIVE and first_launched_family in failed_families:
+                    fr_failed = policy.policy_kind == PolicyKind.FAILURE_RESPONSIVE and first_launched_family in failed_families
+                    if fr_failed:
                         t_min = max(t_first + policy.fr_dmin_ms, min(t_first + policy.cad_ms, failed_families[first_launched_family]))
                     else:
                         t_min = t_first + policy.cad_ms
                     if t_now >= t_min - 1e-12:
                         active_cad_id = None
+                        active_cad_deadline_ms = None
                         _attempt_launch(fam, t_now)
+                    elif fr_failed and (active_cad_deadline_ms is None or t_min < active_cad_deadline_ms - 1e-12):
+                        cad_timer_id += 1
+                        active_cad_id = cad_timer_id
+                        active_cad_deadline_ms = t_min
+                        push(t_min, PRIORITY_CAD_EXPIRE, "CAD_EXPIRATION", fam, {"timer_id": cad_timer_id, "accelerated": True})
             else:
                 # Check ER readiness: positive addr + b6_settled + bh_settled
                 if pos_avail and b6_settled and bh_settled:
@@ -319,6 +331,8 @@ def _run_event_loop(
         elif ev_type == "CAD_EXPIRATION":
             if details.get("timer_id") != active_cad_id:
                 continue
+            active_cad_id = None
+            active_cad_deadline_ms = None
             events_log.append(SimulatorEvent(t_now, prio, len(events_log) + 1, ev_type, fam))
             assert fam is not None
             if fam in pos_avail and fam not in l_times:

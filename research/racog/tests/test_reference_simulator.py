@@ -15,6 +15,7 @@ from research.racog.schema import (
     EligibilityStatus,
     EstimationProfile,
     HandshakeReference,
+    PolicyKind,
 )
 
 
@@ -149,3 +150,81 @@ class TestReferenceSimulator(unittest.TestCase):
             0.0,
         )
         self.assertEqual(sim_no_q.eligibility, EligibilityStatus.SERVICE_RECORD_DEPENDENCY_UNOBSERVABLE)
+
+    def test_f2_fr_late_address_matrix_both_directions_and_edge_cases(self):
+        # 1. Exact Case A vs Case B reproduction with calibrated S2 reference values
+        href_cal = HandshakeReference(EstimationProfile.CALIBRATED, 20.4685, None, True, False, fail_duration_ipv6_ms=0.0476)
+        dns_case_a = _make_dns(a4_ms=1.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.3)
+        dns_case_b = _make_dns(a4_ms=2.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.3)
+        for dns_case, label in ((dns_case_a, "CaseA"), (dns_case_b, "CaseB")):
+            s_ft = simulate_reference_policy(dns_case, POLICY_FT_SERVICE_AWARE, href_cal, 0.0, expects_explicit_failure_ipv6=True)
+            s_10 = simulate_reference_policy(dns_case, POLICY_FR_D10_SERVICE_AWARE, href_cal, 0.0, expects_explicit_failure_ipv6=True)
+            s_100 = simulate_reference_policy(dns_case, POLICY_FR_D100_SERVICE_AWARE, href_cal, 0.0, expects_explicit_failure_ipv6=True)
+            self.assertAlmostEqual(s_ft.l_ipv4_ms - s_ft.l_ipv6_ms, 250.0, places=6, msg=label)
+            self.assertAlmostEqual(s_10.l_ipv4_ms - s_10.l_ipv6_ms, 10.0, places=6, msg=label)
+            self.assertAlmostEqual(s_100.l_ipv4_ms - s_100.l_ipv6_ms, 100.0, places=6, msg=label)
+
+        # 2. Systematic 9-position availability grid across FR-D10, FR-D100, FT controls, and multiple fail_dur
+        for fail_dur in (0.0476, 5.0, 25.0, 260.0):
+            href = HandshakeReference(EstimationProfile.CALIBRATED, 20.4685, None, True, False, fail_duration_ipv6_ms=fail_dur)
+            l6_exp = 1.5
+            f6_exp = l6_exp + fail_dur
+            for pol in (POLICY_FT_SERVICE_AWARE, POLICY_FR_D10_SERVICE_AWARE, POLICY_FR_D100_SERVICE_AWARE):
+                dmin = pol.fr_dmin_ms or 0.0
+                # All 8 finite positions covering before L6, (L6,F6), at F6, (F6,dmin), at dmin, (dmin,CAD), at CAD, after CAD
+                a4_grid = sorted({
+                    0.5,
+                    l6_exp + 0.02,
+                    f6_exp,
+                    f6_exp + 0.5,
+                    l6_exp + max(1.0, dmin),
+                    l6_exp + max(2.0, dmin + 20.0),
+                    l6_exp + 250.0,
+                    l6_exp + 275.0,
+                })
+                for a4_ms in a4_grid:
+                    dns = _make_dns(a4_ms=a4_ms, a6_ms=l6_exp, b6_ms=l6_exp, bh_ms=1.0)
+                    sim = simulate_reference_policy(dns, pol, href, 0.0, expects_explicit_failure_ipv6=True)
+                    self.assertEqual(sim.eligibility, EligibilityStatus.ELIGIBLE)
+                    self.assertEqual(sim.launched_families, ["IPv6", "IPv4"])
+                    self.assertEqual(len(sim.launched_families), len(set(sim.launched_families)))
+                    if pol.policy_kind == PolicyKind.FAILURE_RESPONSIVE:
+                        exp_l4 = max(a4_ms, l6_exp + pol.fr_dmin_ms, min(l6_exp + pol.cad_ms, f6_exp))
+                    else:
+                        exp_l4 = max(a4_ms, l6_exp + pol.cad_ms)
+                    self.assertAlmostEqual(sim.l_ipv4_ms, exp_l4, places=6, msg=f"{pol.policy_id} a4={a4_ms} fail={fail_dur}")
+                    self.assertAlmostEqual(sim.c_pi_ms, exp_l4 + 20.4685, places=6)
+                    # Chronological monotonicity
+                    ts = [ev.timestamp_ms for ev in sim.events]
+                    self.assertEqual(ts, sorted(ts))
+
+                # Never available alternate (a4_ms=None) -> CONNECTION_FAILED at deadline
+                dns_none = _make_dns(a4_ms=None, a6_ms=l6_exp, b6_ms=l6_exp, bh_ms=1.0, a4_state=DnsAnswerState.NEGATIVE)
+                sim_fail = simulate_reference_policy(dns_none, pol, href, 0.0, expects_explicit_failure_ipv6=True)
+                self.assertEqual(sim_fail.eligibility, EligibilityStatus.CONNECTION_FAILED)
+                self.assertIsNone(sim_fail.l_ipv4_ms)
+
+        # Fixed A_AAAA_ONLY negative control ignores delayed bh_ms and obeys CAD=250ms
+        sim_a4a6 = simulate_reference_policy(_make_dns(a4_ms=2.0, a6_ms=1.2, b6_ms=1.2, bh_ms=40.0), POLICY_FT_A_AAAA_ONLY, href_cal, 0.0)
+        self.assertAlmostEqual(sim_a4a6.l_ipv4_ms - sim_a4a6.l_ipv6_ms, 250.0, places=6)
+
+        # 3. Symmetrical opposite direction: IPv4 launches first at RD50 (51.0 ms), fails at 51.0476, late IPv6 arrives at 52.0 ms
+        href_v4_fail = HandshakeReference(EstimationProfile.CALIBRATED, None, 20.0, False, True, fail_duration_ipv4_ms=0.0476)
+        for pol, exp_space in ((POLICY_FT_SERVICE_AWARE, 250.0), (POLICY_FR_D10_SERVICE_AWARE, 10.0), (POLICY_FR_D100_SERVICE_AWARE, 100.0)):
+            dns_v4_first = _make_dns(a4_ms=1.0, a6_ms=52.0, b6_ms=52.0, bh_ms=1.0)
+            sim_rev = simulate_reference_policy(dns_v4_first, pol, href_v4_fail, 0.0)
+            self.assertEqual(sim_rev.first_launched_family, "IPv4")
+            self.assertAlmostEqual(sim_rev.l_ipv4_ms, 51.0, places=6)
+            self.assertAlmostEqual(sim_rev.l_ipv6_ms - sim_rev.l_ipv4_ms, exp_space, places=6)
+
+        # 4. Prior successful handshake suppresses/cancels alternate FR launch
+        href_fast_ok = HandshakeReference(EstimationProfile.CALIBRATED, 20.0, 5.0, True, True)
+        sim_win = simulate_reference_policy(_make_dns(a4_ms=2.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.3), POLICY_FR_D10_SERVICE_AWARE, href_fast_ok, 0.0)
+        self.assertEqual(sim_win.p_family, "IPv6")
+        self.assertIsNone(sim_win.l_ipv4_ms)
+        self.assertTrue(any(ev.event_type == "CANDIDATE_SUPPRESSION" for ev in sim_win.events))
+
+        # 5. Late alternate arriving past 30,000 ms observation deadline hits CONNECTION_FAILED
+        dns_past_dl = _make_dns(a4_ms=30050.0, a6_ms=1.2, b6_ms=1.2, bh_ms=1.3)
+        sim_dl = simulate_reference_policy(dns_past_dl, POLICY_FR_D10_SERVICE_AWARE, href_cal, 0.0, expects_explicit_failure_ipv6=True)
+        self.assertEqual(sim_dl.eligibility, EligibilityStatus.CONNECTION_FAILED)
