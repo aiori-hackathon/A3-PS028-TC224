@@ -542,7 +542,23 @@ class LiveAcquisitionRunner:
         spawner: ProcessSpawner = _default_spawner,
         sleep_fn: Callable[[float], None] = time.sleep,
         execution_id: Optional[str] = None,
+        reanalysis_authorization_path: Optional[Path] = None,
     ) -> None:
+        if reanalysis_authorization_path is not None:
+            raise ValueError("Post-confirmatory reanalysis authorization cannot authorize live acquisition")
+        if frozen_contract_path is not None and Path(frozen_contract_path).is_file():
+            try:
+                fc_probe = json.loads(Path(frozen_contract_path).read_text(encoding="utf-8"))
+                if isinstance(fc_probe, dict) and (
+                    fc_probe.get("evidence_class") == "POST_CONFIRMATORY_REANALYSIS"
+                    or str(fc_probe.get("schema_version") or "").startswith("racog-post-confirmatory-reanalysis-auth")
+                    or fc_probe.get("live_acquisition_permitted") is False
+                ):
+                    raise ValueError("Post-confirmatory reanalysis authorization cannot authorize live acquisition")
+            except ValueError:
+                raise
+            except Exception:
+                pass
         self.mode = mode
         self.inventory_path = inventory_path.resolve()
         self.helper_path = helper_path

@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import json
 import math
+import shutil
 import statistics
 import sys
 from pathlib import Path
@@ -421,18 +423,52 @@ def _match_responder_event(
     return False
 
 
-def _format_verdict(kind: str, synthetic_fixture_mode: bool) -> str:
+def _format_verdict(kind: str, synthetic_fixture_mode: bool, verdict_namespace: str = "PROSPECTIVE_DEFAULT") -> str:
     if synthetic_fixture_mode:
         if kind == "VALIDATED":
             return "SOFTWARE_VERIFICATION_PASSED"
         if kind == "BLOCKED":
             return "SOFTWARE_VERIFICATION_BLOCKED"
         return "SOFTWARE_VERIFICATION_FAILED"
+    if verdict_namespace == "POST_CONFIRMATORY_REANALYSIS":
+        if kind == "VALIDATED":
+            return "RACOG_V0_3_POST_CONFIRMATORY_REANALYSIS_PASSED"
+        if kind == "BLOCKED":
+            return "RACOG_V0_3_POST_CONFIRMATORY_REANALYSIS_BLOCKED"
+        return "RACOG_V0_3_POST_CONFIRMATORY_REANALYSIS_FAILED"
     if kind == "VALIDATED":
         return "RACOG_V0_3_VALIDATED_WITHIN_DECLARED_SCOPE"
     if kind == "BLOCKED":
         return "RACOG_V0_3_BLOCKED_BY_MISSING_PREREQUISITES"
     return "RACOG_V0_3_VALIDATION_FAILED"
+
+
+@dataclasses.dataclass(frozen=True)
+class _AuthenticatedProspectiveState:
+    """Narrow internal handoff created only by authenticated prospective or gateway verification."""
+
+    out_dir: Path
+    pilot_dir: Path
+    calibration_dir: Path
+    confirmatory_dir: Path
+    contract: Dict[str, Any]
+    frozen_contract_sha: str
+    inventory: Dict[str, Any]
+    expanded: Dict[str, Any]
+    cal_m: Dict[str, Any]
+    conf_m: Dict[str, Any]
+    acceptance_matrix: List[Dict[str, Any]]
+    auth_errors: List[str]
+    evidence_class: str
+    synthetic_fixture_mode: bool
+    verdict_namespace: str
+    bootstrap_iters: int
+    seed: int
+    min_cell_trials_override: Optional[int]
+    required_experiments: Optional[Sequence[str]]
+    dns_extractor_fn: Callable[..., Any]
+    tcp_extractor_fn: Callable[..., Any]
+    _gateway_issuer: str
 
 
 def run_prospective_validation_pipeline(
@@ -582,6 +618,85 @@ def run_prospective_validation_pipeline(
         _write_csv_atomic(out_dir / "racog_mandatory_acceptance_matrix.csv", acceptance_matrix)
         atomic_write_json(out_dir / "racog_validation_acceptance.json", acc_fail)
         return acc_fail
+
+    state = _AuthenticatedProspectiveState(
+        out_dir=out_dir,
+        pilot_dir=pilot_dir,
+        calibration_dir=calibration_dir,
+        confirmatory_dir=confirmatory_dir,
+        contract=contract,
+        frozen_contract_sha=frozen_contract_sha,
+        inventory=inventory,
+        expanded=expanded,
+        cal_m=cal_m,
+        conf_m=conf_m,
+        acceptance_matrix=acceptance_matrix,
+        auth_errors=auth_errors,
+        evidence_class=evidence_class,
+        synthetic_fixture_mode=synthetic_fixture_mode,
+        verdict_namespace="PROSPECTIVE_DEFAULT",
+        bootstrap_iters=bootstrap_iters,
+        seed=seed,
+        min_cell_trials_override=min_cell_trials_override,
+        required_experiments=required_experiments,
+        dns_extractor_fn=dns_extractor_fn,
+        tcp_extractor_fn=tcp_extractor_fn,
+        _gateway_issuer="DEFAULT_PROSPECTIVE_PIPELINE",
+    )
+    return _execute_authenticated_scientific_core(state)
+
+
+def _execute_authenticated_scientific_core(
+    state: _AuthenticatedProspectiveState,
+    *,
+    pre_publish_hook: Optional[Callable[[Path, Dict[str, Any]], Tuple[bool, List[str]]]] = None,
+    provenance_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes the complete Gate D calibration + E1-E8 confirmatory scientific evaluation
+    strictly over an authenticated `_AuthenticatedProspectiveState` handoff.
+    """
+    if not isinstance(state, _AuthenticatedProspectiveState) or state._gateway_issuer not in (
+        "DEFAULT_PROSPECTIVE_PIPELINE",
+        "AUTHENTICATED_REANALYSIS_GATEWAY",
+    ):
+        raise ValueError("Refusing execution without valid authenticated prospective state")
+
+    if not state.synthetic_fixture_mode and (
+        state.min_cell_trials_override is not None
+        or state.required_experiments is not None
+        or state.dns_extractor_fn is not extract_dns_readiness
+        or state.tcp_extractor_fn is not extract_tcp_evidence
+    ):
+        raise ValueError("Overrides and injected extractors are forbidden in non-synthetic empirical or reanalysis execution")
+
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and state._gateway_issuer != "AUTHENTICATED_REANALYSIS_GATEWAY":
+        raise ValueError("POST_CONFIRMATORY_REANALYSIS namespace requires authenticated reanalysis gateway issuer")
+
+    final_dir = state.out_dir
+    stage_dir = final_dir / ".staging"
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = stage_dir
+
+    contract = state.contract
+    frozen_contract_sha = state.frozen_contract_sha
+    inventory = state.inventory
+    expanded = state.expanded
+    calibration_dir = state.calibration_dir
+    confirmatory_dir = state.confirmatory_dir
+    cal_m = state.cal_m
+    conf_m = state.conf_m
+    acceptance_matrix = list(state.acceptance_matrix)
+    auth_errors = list(state.auth_errors)
+    evidence_class = state.evidence_class
+    synthetic_fixture_mode = state.synthetic_fixture_mode
+    bootstrap_iters = state.bootstrap_iters
+    seed = state.seed
+    min_cell_trials_override = state.min_cell_trials_override
+    required_experiments = state.required_experiments
+    dns_extractor_fn = state.dns_extractor_fn
+    tcp_extractor_fn = state.tcp_extractor_fn
 
     # 2. Gate D Calibration Extraction & Inventory Verification
     cal_trial_rows: List[Dict[str, Any]] = []
@@ -1158,9 +1273,11 @@ def run_prospective_validation_pipeline(
     _write_csv_atomic(out_dir / "racog_mandatory_acceptance_matrix.csv", acceptance_matrix)
 
     all_passed = all(c["passed"] for c in acceptance_matrix) and len(acceptance_matrix) >= 4
-    verdict = _format_verdict("VALIDATED" if all_passed else "FAILED", synthetic_fixture_mode)
+    verdict = _format_verdict("VALIDATED" if all_passed else "FAILED", synthetic_fixture_mode, state.verdict_namespace)
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS" and verdict == "RACOG_V0_3_VALIDATED_WITHIN_DECLARED_SCOPE":
+        raise RuntimeError("Segregation invariant violated: post-confirmatory path attempted to emit original prospective pass verdict")
 
-    acceptance_payload = {
+    acceptance_payload: Dict[str, Any] = {
         "verdict": verdict,
         "evidence_class": evidence_class,
         "is_synthetic_software_verification": synthetic_fixture_mode,
@@ -1176,14 +1293,53 @@ def run_prospective_validation_pipeline(
         "cell_count_issues": cell_count_issues,
         "mandatory_acceptance_matrix": acceptance_matrix,
     }
-    atomic_write_json(out_dir / "racog_validation_acceptance.json", acceptance_payload)
+    if state.verdict_namespace == "POST_CONFIRMATORY_REANALYSIS":
+        acceptance_payload["verdict_namespace"] = "POST_CONFIRMATORY_REANALYSIS"
+        acceptance_payload["bootstrap_iters"] = bootstrap_iters
+        acceptance_payload["seed"] = seed
+
+    if pre_publish_hook is not None:
+        hook_ok, hook_errs = pre_publish_hook(stage_dir, acceptance_payload)
+        if not hook_ok:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            blocked_payload = {
+                "verdict": _format_verdict("BLOCKED", synthetic_fixture_mode, state.verdict_namespace),
+                "evidence_class": evidence_class,
+                "is_synthetic_software_verification": synthetic_fixture_mode,
+                "calibration_executed": False,
+                "confirmatory_validation_executed": False,
+                "frozen_contract_authenticated": True,
+                "frozen_contract_sha256": frozen_contract_sha,
+                "all_mandatory_criteria_passed": False,
+                "blocked_reasons": list(hook_errs),
+                "mandatory_acceptance_matrix": [
+                    {
+                        "criterion_id": "GATE_POST_EXECUTION_PRESERVATION",
+                        "passed": False,
+                        "status": "FAIL",
+                        "details": "; ".join(hook_errs),
+                    }
+                ],
+            }
+            atomic_write_json(final_dir / "racog_validation_acceptance.json", blocked_payload)
+            return blocked_payload
+
+    for staged_file in sorted(stage_dir.iterdir()):
+        if staged_file.is_file():
+            staged_file.replace(final_dir / staged_file.name)
+    stage_dir.rmdir()
+
+    if provenance_payload is not None:
+        atomic_write_json(final_dir / "racog_reanalysis_provenance.json", provenance_payload)
+
+    atomic_write_json(final_dir / "racog_validation_acceptance.json", acceptance_payload)
 
     manifest_lines = [
-        f"{compute_sha256(p)}  {p.relative_to(out_dir).as_posix()}"
-        for p in sorted(out_dir.rglob("*"))
+        f"{compute_sha256(p)}  {p.relative_to(final_dir).as_posix()}"
+        for p in sorted(final_dir.rglob("*"))
         if p.is_file() and p.name != "SHA256SUMS"
     ]
-    atomic_write_text(out_dir / "SHA256SUMS", "\n".join(manifest_lines) + "\n")
+    atomic_write_text(final_dir / "SHA256SUMS", "\n".join(manifest_lines) + "\n")
     return acceptance_payload
 
 

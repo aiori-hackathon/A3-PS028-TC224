@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from research.racog.calibration import build_calibrated_handshake_reference, summarize_calibration_stratum
 from research.racog.compute_racog import evaluate_trial_racog
 from research.racog.dns_extractor import extract_dns_readiness
 from research.racog.live_acquisition import LiveAcquisitionRunner
@@ -40,10 +41,22 @@ from research.racog.prospective_common import (
     DEFAULT_INVENTORY_PATH,
     atomic_write_json,
     atomic_write_text,
-    authenticate_frozen_contract,
-    authenticate_pool_manifest,
     compute_sha256,
+    expand_planned_inventory,
+    extract_forced_family_probe,
     validate_safe_output_dir,
+)
+from research.racog.reanalysis_gateway import (
+    ORIGINAL_ACCEPTANCE_JSON_SHA256,
+    ORIGINAL_ACQUISITION_COMMIT,
+    ORIGINAL_ACQUISITION_TREE,
+    ORIGINAL_CALIBRATION_MANIFEST_SHA256,
+    ORIGINAL_CONFIRMATORY_MANIFEST_SHA256,
+    ORIGINAL_CONTRACT_SHA256,
+    ORIGINAL_INVENTORY_SHA256,
+    ORIGINAL_PILOT_MANIFEST_SHA256,
+    ORIGINAL_PROSP_SHA256SUMS_SHA256,
+    authenticate_original_tier1,
 )
 from research.racog.reference_policy import (
     POLICY_FR_D100_SERVICE_AWARE,
@@ -165,26 +178,31 @@ def run_explicit_empirical_regression(
     frozen_contract_path: Path,
     prospective_results_dir: Path,
     output_dir: Path,
+    orig_recovery_dir: Optional[Path] = None,
+    repo_root: Path = REPO_ROOT,
     inventory_path: Path = DEFAULT_INVENTORY_PATH,
     bootstrap_iters: int = 500,
     seed: int = 20261205,
     expected_pilot_count: int = 270,
     expected_calibration_count: int = 1120,
     expected_confirmatory_count: int = 960,
+    original_checkout_dir: Optional[Path] = None,
     dns_extractor_fn: Optional[Callable[..., Any]] = None,
     tcp_extractor_fn: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Runs authenticated, fail-closed empirical regression for F4 without mutating inputs.
+    Runs authenticated, fail-closed empirical regression without mutating inputs.
 
-    Never accepts environment-dependent mocks: any extractor override is refused.
+    Authenticates frozen contract and all 3 acquisition pools via Tier 1 isolated
+    original-source subprocess (`synthetic_fixture_mode=False`), derives calibration
+    anew from genuine captures, and enforces exact contract acceptance margins.
     """
     if dns_extractor_fn is not None or tcp_extractor_fn is not None:
         raise ValueError("Empirical regression forbids extractor mocks or overrides; genuine TShark extraction is mandatory.")
 
     validate_safe_output_dir(
         output_dir,
-        [pilot_dir, calibration_dir, confirmatory_dir, frozen_contract_path, prospective_results_dir, inventory_path],
+        [repo_root, pilot_dir, calibration_dir, confirmatory_dir, frozen_contract_path, prospective_results_dir, orig_recovery_dir, inventory_path],
     )
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -214,53 +232,83 @@ def run_explicit_empirical_regression(
         atomic_write_json(out_dir / "empirical_regression_report.json", payload)
         return payload
 
-    # Authenticate frozen contract schema, margins, inventory, and pilot hashes (contract bound to 53311a7)
-    contract, contract_errs = authenticate_frozen_contract(
-        frozen_contract_path,
-        pilot_dir,
-        inventory_path,
-        synthetic_fixture_mode=True,
+    # Tier 1 isolated original-source (53311a7) authentication with synthetic_fixture_mode=False
+    t1_ok, t1_errs, t1_info = authenticate_original_tier1(
+        repo_root=Path(repo_root).resolve(),
+        pilot_dir=pilot_dir.resolve(),
+        calibration_dir=calibration_dir.resolve(),
+        confirmatory_dir=confirmatory_dir.resolve(),
+        frozen_contract_path=frozen_contract_path.resolve(),
+        orig_results_dir=prospective_results_dir.resolve(),
+        orig_recovery_dir=orig_recovery_dir.resolve() if orig_recovery_dir else None,
+        inventory_path=inventory_path.resolve(),
+        orig_commit=ORIGINAL_ACQUISITION_COMMIT,
+        orig_tree=ORIGINAL_ACQUISITION_TREE,
+        expected_contract_sha256=ORIGINAL_CONTRACT_SHA256,
+        expected_inventory_sha256=ORIGINAL_INVENTORY_SHA256,
+        expected_manifest_sha256s={
+            "pilot": ORIGINAL_PILOT_MANIFEST_SHA256,
+            "calibration": ORIGINAL_CALIBRATION_MANIFEST_SHA256,
+            "confirmatory": ORIGINAL_CONFIRMATORY_MANIFEST_SHA256,
+        },
+        expected_acceptance_sha256=ORIGINAL_ACCEPTANCE_JSON_SHA256,
+        expected_sums_sha256=ORIGINAL_PROSP_SHA256SUMS_SHA256,
+        expected_pilot_count=expected_pilot_count,
+        expected_calibration_count=expected_calibration_count,
+        expected_confirmatory_count=expected_confirmatory_count,
+        expected_confirmatory_cells=38,
+        original_checkout_dir=original_checkout_dir,
     )
-    blocked_reasons.extend(contract_errs)
-    if contract is not None and contract.get("evidence_class") == "SOFTWARE_VERIFICATION_SYNTHETIC":
-        blocked_reasons.append("Refusing synthetic frozen contract for empirical regression")
-
-    orig_commit = str((contract or {}).get("candidate_source_commit") or "")
-    seen_ids: Dict[str, str] = {}
-    seen_shas: Dict[str, str] = {}
-    pil_m, pil_errs = authenticate_pool_manifest(
-        pilot_dir, "pilot", seen_global_ids=seen_ids, seen_global_shas=seen_shas, expected_git_commit=orig_commit or None,
-    )
-    cal_m, cal_errs = authenticate_pool_manifest(
-        calibration_dir, "calibration", seen_global_ids=seen_ids, seen_global_shas=seen_shas, expected_git_commit=orig_commit or None,
-    )
-    conf_m, conf_errs = authenticate_pool_manifest(
-        confirmatory_dir, "confirmatory", seen_global_ids=seen_ids, seen_global_shas=seen_shas, expected_git_commit=orig_commit or None,
-    )
-    blocked_reasons.extend(pil_errs + cal_errs + conf_errs)
-
-    if pil_m is not None and len(pil_m["entries"]) != expected_pilot_count:
-        blocked_reasons.append(f"Unexpected pilot entry count: {len(pil_m['entries'])} != {expected_pilot_count}")
-    if cal_m is not None and len(cal_m["entries"]) != expected_calibration_count:
-        blocked_reasons.append(f"Unexpected calibration entry count: {len(cal_m['entries'])} != {expected_calibration_count}")
-    if conf_m is not None and len(conf_m["entries"]) != expected_confirmatory_count:
-        blocked_reasons.append(f"Unexpected confirmatory entry count: {len(conf_m['entries'])} != {expected_confirmatory_count}")
-
-    prosp_ok_before, prosp_errs_before, prosp_digests_before = _verify_prospective_sha256sums(prospective_results_dir)
-    if not prosp_ok_before:
-        blocked_reasons.extend(prosp_errs_before)
-
-    if blocked_reasons or contract is None or pil_m is None or conf_m is None:
+    if not t1_ok:
         payload = {
             "status": "EMPIRICAL_REGRESSION_BLOCKED",
-            "blocked_reasons": blocked_reasons,
+            "blocked_reasons": t1_errs,
             "tshark_version": tshark_ver,
         }
         atomic_write_json(out_dir / "empirical_regression_report.json", payload)
         return payload
 
+    prosp_digests_before = t1_info["original_scientific_outputs"]["file_sha256s"]
+    contract = json.loads(frozen_contract_path.resolve().read_text(encoding="utf-8"))
+    inventory = json.loads(inventory_path.resolve().read_text(encoding="utf-8"))
+    expanded = expand_planned_inventory(inventory)
+    pil_m = json.loads((pilot_dir / "manifest.json").resolve().read_text(encoding="utf-8"))
+    cal_m = json.loads((calibration_dir / "manifest.json").resolve().read_text(encoding="utf-8"))
+    conf_m = json.loads((confirmatory_dir / "manifest.json").resolve().read_text(encoding="utf-8"))
+
     m_eq = float(contract["acceptance_margins"]["m_eq_ms"])
-    hrefs = _load_calibrated_hrefs(prospective_results_dir)
+    u_c_ms = float(contract["acceptance_margins"]["u_c_ms"])
+    leak_margin = float(contract["acceptance_margins"]["leakage_margin_ms"])
+    slope_margin = float(contract["acceptance_margins"]["leakage_slope_margin"])
+
+    # Derive calibration references anew from genuine 1,120 calibration captures and cross-check CSV
+    cal_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for cent in cal_m["entries"]:
+        crow = extract_forced_family_probe(cent, calibration_dir.resolve(), extract_tcp_evidence)
+        cal_groups.setdefault((crow["condition_id"], crow["family"]), []).append(crow)
+    cal_summaries: Dict[Tuple[str, str], Any] = {}
+    for c_spec in expanded["calibration_cells"]:
+        cond, fam = c_spec["scenario_id"], c_spec["family"]
+        grp = cal_groups.get((cond, fam), [])
+        h_s = [float(r["handshake_ms"]) for r in grp if r["status"] == "VALID_HANDSHAKE" and r["handshake_ms"] is not None]
+        f_s = [float(r["failure_duration_ms"]) for r in grp if r["status"] == "EXPLICIT_FAILURE_RST" and r["failure_duration_ms"] is not None]
+        cal_summaries[(cond, fam)] = summarize_calibration_stratum(
+            condition_id=cond, family=fam, handshake_samples_ms=h_s, n_planned=c_spec["planned_count"],
+            n_failed=sum(1 for r in grp if r["status"] != "VALID_HANDSHAKE"), failure_durations_ms=f_s,
+            calibration_id=str(cal_m.get("execution_id", "gate-d-cal")), seed=seed, bootstrap_iters=min(500, bootstrap_iters),
+        )
+    hrefs: Dict[str, HandshakeReference] = {
+        cond: build_calibrated_handshake_reference(cal_summaries[(cond, "IPv4")], cal_summaries[(cond, "IPv6")], is_stochastic=False, calibration_id=cal_summaries[(cond, "IPv4")].calibration_id)
+        for cond in ("S0", "S1", "S2", "S3", "S4", "S6")
+    }
+    csv_hrefs = _load_calibrated_hrefs(prospective_results_dir)
+    cal_regression_mismatches: List[str] = []
+    for cond, hr in hrefs.items():
+        cr = csv_hrefs[cond]
+        for attr in ("h_ipv4_ms", "h_ipv6_ms", "fail_duration_ipv6_ms"):
+            v1, v2 = getattr(hr, attr), getattr(cr, attr)
+            if (v1 is None) != (v2 is None) or (v1 is not None and v2 is not None and abs(float(v1) - float(v2)) > 1e-4):
+                cal_regression_mismatches.append(f"{cond}.{attr}:{v1}!={v2}")
     with (prospective_results_dir / "racog_validation_trials.csv").open(encoding="utf-8") as fp:
         orig_trials = {r["trial_id"]: r for r in csv.DictReader(fp)}
     with (prospective_results_dir / "racog_e6_policy_sensitivity.csv").open(encoding="utf-8") as fp:
@@ -399,7 +447,7 @@ def run_explicit_empirical_regression(
             configured_x=[float(r["configured_x"]) for r in rows],
             realized_x=[float(r["realized_x"]) for r in rows],
             recovered_x_hat=[float(r["recovered_x_hat"]) for r in rows],
-            equivalence_margin_ms=6.0,
+            equivalence_margin_ms=m_eq,
             bootstrap_iters=min(500, bootstrap_iters),
             seed=seed,
         )
@@ -412,8 +460,8 @@ def run_explicit_empirical_regression(
             injected_component=comp_key,
             target_values=[r["configured_x"] for r in rows],
             other_components={k: [r[col_map[k]] for r in rows] for k in other_keys},
-            leakage_margin_ms=2.0,
-            slope_margin=0.05,
+            leakage_margin_ms=leak_margin,
+            slope_margin=slope_margin,
             control_components=ctrl_dict if ctrl_rows else None,
         )
         for lr in l_out:
@@ -512,11 +560,16 @@ def run_explicit_empirical_regression(
     prosp_ok_after, prosp_errs_after, prosp_digests_after = _verify_prospective_sha256sums(prospective_results_dir)
     preservation_ok = prosp_ok_after and (prosp_digests_before == prosp_digests_after)
 
-    overall_pass = (not untouched_mismatches) and (not rec_leak_mismatches) and e5_ok and e6_ok and e7_ok and f3_ok and preservation_ok
+    overall_pass = (not untouched_mismatches) and (not rec_leak_mismatches) and (not cal_regression_mismatches) and e5_ok and e6_ok and e7_ok and f3_ok and preservation_ok
     report = {
         "status": "EMPIRICAL_REGRESSION_PASSED" if overall_pass else "EMPIRICAL_REGRESSION_FAILED",
         "tshark_version": tshark_ver,
         "frozen_m_eq_ms": m_eq,
+        "frozen_u_c_ms": u_c_ms,
+        "frozen_leakage_margin_ms": leak_margin,
+        "frozen_leakage_slope_margin": slope_margin,
+        "tier1_original_commit": ORIGINAL_ACQUISITION_COMMIT,
+        "calibration_regression_mismatches": cal_regression_mismatches,
         "populations": {
             "pilot": len(pil_m["entries"]),
             "calibration": len(cal_m["entries"]),
@@ -548,6 +601,7 @@ def main() -> int:
     p.add_argument("--confirmatory-dir", type=Path, required=True)
     p.add_argument("--frozen-contract", type=Path, required=True)
     p.add_argument("--prospective-results-dir", type=Path, required=True)
+    p.add_argument("--orig-recovery-dir", type=Path, default=None)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--inventory-path", type=Path, default=DEFAULT_INVENTORY_PATH)
     p.add_argument("--bootstrap-iters", type=int, default=500)
@@ -560,6 +614,7 @@ def main() -> int:
         confirmatory_dir=args.confirmatory_dir,
         frozen_contract_path=args.frozen_contract,
         prospective_results_dir=args.prospective_results_dir,
+        orig_recovery_dir=args.orig_recovery_dir,
         output_dir=args.output_dir,
         inventory_path=args.inventory_path,
         bootstrap_iters=args.bootstrap_iters,
