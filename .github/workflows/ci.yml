@@ -218,6 +218,8 @@ jobs:
           PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
         run: |
           npm run build:release
+          PS028_RELEASE_BUILD=1 npm run test:smoke
+          node test/n2-release-browser.test.mjs
           test ! -e dist/data/demo_bundle.json
           test ! -e dist/data/demo_bundle.json.provenance.json
           test -f dist/data/n2/SHA256SUMS

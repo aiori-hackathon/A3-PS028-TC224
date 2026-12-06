@@ -28,9 +28,22 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
 };
 
+const TRUSTED_V12_MANIFEST_SHA256 =
+  'ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3';
+
+function resolveExpectedSmokeMode() {
+  const explicit = (process.env.PS028_SMOKE_MODE || '').trim().toLowerCase();
+  if (explicit === 'release' || explicit === 'legacy') return explicit;
+  if (process.env.PS028_RELEASE_BUILD === '1' || process.env.PS028_N2_DATA_DIR) {
+    return 'release';
+  }
+  return 'legacy';
+}
+
 async function main() {
+  const expectedMode = resolveExpectedSmokeMode();
   console.log('================================================================================');
-  console.log('PS-028 Static Production Artifact and Distribution Smoke Test');
+  console.log(`PS-028 Static Production Artifact and Distribution Smoke Test (${expectedMode.toUpperCase()} MODE)`);
   console.log(`Serving from: ${distDir}`);
   console.log('================================================================================');
 
@@ -79,20 +92,100 @@ async function main() {
   }
 
   try {
-    // 1. Verify /evidence route loads
+    // 1. Verify /evidence route loads and mounts EvidenceExplorer Astro island
     const evidenceRes = await fetch(`${baseUrl}/evidence`);
     record(1, '/evidence route HTTP 200 response', evidenceRes.status === 200, `status=${evidenceRes.status}`);
     const evidenceHtml = await evidenceRes.text();
+    const hasEvidenceMount =
+      evidenceHtml.includes('Historical Evidence Explorer') &&
+      evidenceHtml.includes('evidence-explorer');
     record(
       1.1,
-      '/evidence HTML contains evidence explorer mount',
-      evidenceHtml.includes('Historical Evidence Explorer') && evidenceHtml.includes('demo_bundle.json'),
-      'Found explorer metadata and bundle references'
+      '/evidence HTML contains EvidenceExplorer Astro island mount',
+      hasEvidenceMount,
+      'Found explorer heading and evidence-explorer island chunk'
     );
 
-    // 2. Verify bundle fetch succeeds
-    const bundleRes = await fetch(`${baseUrl}/data/demo_bundle.json`);
-    record(2, '/data/demo_bundle.json HTTP 200 response', bundleRes.status === 200, `status=${bundleRes.status}`);
+    if (expectedMode === 'release') {
+      // B. Integrated v1.2 production release contract
+      const analyticsRes = await fetch(`${baseUrl}/analytics`);
+      const analyticsHtml = await analyticsRes.text();
+      record(2, '/analytics route mounts analytics-dashboard', analyticsRes.status === 200 && analyticsHtml.includes('analytics-dashboard'));
+
+      const researchRes = await fetch(`${baseUrl}/research`);
+      const researchHtml = await researchRes.text();
+      record(2.1, '/research route mounts comparative-research-dashboard', researchRes.status === 200 && researchHtml.includes('comparative-research-dashboard'));
+
+      const procRes = await fetch(`${baseUrl}/procedure`);
+      record(2.2, '/procedure route HTTP 200 response', procRes.status === 200);
+
+      const demoRes = await fetch(`${baseUrl}/data/demo_bundle.json`);
+      const demoProvRes = await fetch(`${baseUrl}/data/demo_bundle.json.provenance.json`);
+      record(3, 'Legacy demo_bundle.json and provenance sidecar excluded from release dist', demoRes.status === 404 && demoProvRes.status === 404, `demo=${demoRes.status}, prov=${demoProvRes.status}`);
+
+      const sumsRes = await fetch(`${baseUrl}/data/n2/SHA256SUMS`);
+      record(4, '/data/n2/SHA256SUMS HTTP 200 response', sumsRes.status === 200);
+      const sumsBuf = await sumsRes.arrayBuffer();
+      const sumsSha = Buffer.from(await crypto.subtle.digest('SHA-256', sumsBuf)).toString('hex');
+      record(4.1, 'SHA256SUMS matches trusted v1.2 manifest digest', sumsSha === TRUSTED_V12_MANIFEST_SHA256, `sha256=${sumsSha.slice(0, 16)}...`);
+
+      const sumsMap = {};
+      for (const line of Buffer.from(sumsBuf).toString('utf8').split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const idx = trimmed.indexOf('  ');
+        if (idx > 0) sumsMap[trimmed.slice(idx + 2)] = trimmed.slice(0, idx);
+      }
+      record(4.2, 'SHA256SUMS lists 584 approved scientific files', Object.keys(sumsMap).length === 584, `entries=${Object.keys(sumsMap).length}`);
+
+      const verifyAsset = async (relPath) => {
+        const r = await fetch(`${baseUrl}/data/n2/${relPath}`);
+        if (r.status !== 200) throw new Error(`HTTP ${r.status} for /data/n2/${relPath}`);
+        const ab = await r.arrayBuffer();
+        const actual = Buffer.from(await crypto.subtle.digest('SHA-256', ab)).toString('hex');
+        if (actual !== sumsMap[relPath]) throw new Error(`Checksum mismatch for ${relPath}`);
+        return JSON.parse(Buffer.from(ab).toString('utf8'));
+      };
+
+      const reg = await verifyAsset('campaign_registry.json');
+      const campIds = (reg.campaigns || []).map((c) => c.campaign_id);
+      record(5, 'campaign_registry.json verified and exposes October + December', campIds.includes('october') && campIds.includes('december'), `campaigns=${campIds.join(',')}`);
+
+      const octSum = await verifyAsset('campaigns/october/summary_bundle.json');
+      const decSum = await verifyAsset('campaigns/december/summary_bundle.json');
+      record(
+        6,
+        'Both campaign summary bundles verified (v1.2, 280+280 valid trials)',
+        octSum.schema_version === 'ps028-n2-sanitized-trial-bundle-v1.2' &&
+          decSum.schema_version === 'ps028-n2-sanitized-trial-bundle-v1.2' &&
+          octSum.valid_trials_count === 280 &&
+          decSum.valid_trials_count === 280,
+        `oct=${octSum.valid_trials_count}, dec=${decSum.valid_trials_count}`
+      );
+
+      await verifyAsset('campaigns/october/analytics.json');
+      await verifyAsset('campaigns/december/analytics.json');
+      record(7, 'Both campaign analytics.json assets verified against SHA256SUMS', true);
+
+      const comp = await verifyAsset('comparative_research.json');
+      record(8, 'comparative_research.json verified and N1.3 non-pooled', comp.n13_socket_probe_validation?.pooled_with_browser_campaigns === false);
+
+      await verifyAsset('campaigns/october/trials/ps028-oct-S0-firefox-r01.json');
+      await verifyAsset('ecdf/t_setup_total_ms.json');
+      record(9, 'Representative lazy trial and ECDF assets verified against SHA256SUMS', true);
+
+      const dlRes = await fetch(`${baseUrl}/downloads/analyze.py`);
+      record(9.1, 'Downloadable reproduction script available', dlRes.status === 200);
+
+      record(10, 'Release static distribution verification completed', results.every((r) => r.passed), `${results.length} checks executed`);
+    } else {
+      // A. Legacy local build contract
+      const n2Check = await fetch(`${baseUrl}/data/n2/SHA256SUMS`);
+      record(1.2, 'Legacy local build has no stale N2 directory', n2Check.status === 404, `status=${n2Check.status}`);
+
+      // 2. Verify bundle fetch succeeds
+      const bundleRes = await fetch(`${baseUrl}/data/demo_bundle.json`);
+      record(2, '/data/demo_bundle.json HTTP 200 response', bundleRes.status === 200, `status=${bundleRes.status}`);
     const bundleArrayBuffer = await bundleRes.arrayBuffer();
     const bundleBytes = Buffer.from(bundleArrayBuffer);
     record(
@@ -202,6 +295,7 @@ async function main() {
     // 10. Verification of executed test stages
     const allPriorPassed = results.length >= 10 && results.every((r) => r.passed);
     record(10, 'Static distribution verification completed with all stages verified', allPriorPassed, `${results.length} checks executed`);
+    }
 
     console.log('\n================================================================================');
     console.log('✓ ALL STATIC PRODUCTION ARTIFACT SMOKE TEST CHECKS PASSED');
