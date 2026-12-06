@@ -40,7 +40,18 @@ function collectRegularFiles(dirPath, rootDir = dirPath, acc = []) {
   return acc;
 }
 
-export function prepareN2Data(sourceDir = process.env.PS028_N2_DATA_DIR) {
+export const TRUSTED_V12_MANIFEST_SHA256 =
+  'ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3';
+
+export const APPROVED_PUBLIC_RELEASE_SCHEMAS = new Set([
+  'ps028-n2-sanitized-trial-bundle-v1.2',
+]);
+
+export function prepareN2Data(
+  sourceDir = process.env.PS028_N2_DATA_DIR,
+  options = {},
+) {
+  const { expectedManifestSha256 = TRUSTED_V12_MANIFEST_SHA256 } = options;
   const dataRoot = path.resolve(__dirname, '..', 'public', 'data');
   const targetDir = path.join(dataRoot, 'n2');
 
@@ -66,26 +77,32 @@ export function prepareN2Data(sourceDir = process.env.PS028_N2_DATA_DIR) {
     throw new Error(`Missing SHA256SUMS or campaign_registry.json in ${srcRoot}`);
   }
 
+  const manifestBytes = fs.readFileSync(manifestPath);
+  const actualManifestSha256 = crypto.createHash('sha256').update(manifestBytes).digest('hex');
+  if (expectedManifestSha256 && actualManifestSha256 !== expectedManifestSha256.toLowerCase()) {
+    throw new Error(
+      `Untrusted N2 candidate SHA256SUMS manifest digest: expected ${expectedManifestSha256}, got ${actualManifestSha256}`,
+    );
+  }
+
   const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
   if (registry.schema_version !== 'ps028-n2-campaign-registry-v1') {
     throw new Error(`Unsupported N2 registry schema_version: ${registry.schema_version}`);
   }
-  const SUPPORTED_SUMMARY_SCHEMAS = new Set([
-    'ps028-n2-sanitized-trial-bundle-v1',
-    'ps028-n2-sanitized-trial-bundle-v1.1',
-  ]);
   for (const camp of registry.campaigns || []) {
     const sbPath = path.join(srcRoot, camp.bundle_summary_path || '');
     if (fs.existsSync(sbPath)) {
       const sb = JSON.parse(fs.readFileSync(sbPath, 'utf8'));
-      if (!SUPPORTED_SUMMARY_SCHEMAS.has(sb.schema_version)) {
-        throw new Error(`Unsupported N2 summary schema_version in ${camp.campaign_id}: ${sb.schema_version}`);
+      if (!APPROVED_PUBLIC_RELEASE_SCHEMAS.has(sb.schema_version)) {
+        throw new Error(
+          `Rejected unapproved/privacy-defective N2 summary schema_version in ${camp.campaign_id}: ${sb.schema_version}`,
+        );
       }
     }
   }
 
-  const lines = fs
-    .readFileSync(manifestPath, 'utf8')
+  const lines = manifestBytes
+    .toString('utf8')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);

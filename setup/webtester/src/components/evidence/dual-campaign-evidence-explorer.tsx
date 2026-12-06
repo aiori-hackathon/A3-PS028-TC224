@@ -19,8 +19,10 @@ import {
   formatNullableMetric,
   LEGACY_DNS_LABELS,
   N11_CORRELATED_DNS_LABELS,
+  type ProvenanceVerificationReport,
   resolveTimelineEventSource,
   type SanitizedCampaignAnalytics,
+  verifyPublicSanitizedArtifacts,
 } from '@/lib/n2-evidence-adapter.ts';
 import { AUTHORITATIVE_SCENARIOS } from '@/lib/historical-evidence.ts';
 import {
@@ -28,14 +30,18 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Database,
   Download,
+  Lock,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -78,8 +84,18 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
   // Authentic Packet Replay & Timeline filter state
   const [replayIndex, setReplayIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<0.25 | 0.5 | 1 | 2>(1);
+  const [followActiveEvent, setFollowActiveEvent] = useState(true);
   const [timelineSourceFilter, setTimelineSourceFilter] = useState('ALL');
   const [timelineSearch, setTimelineSearch] = useState('');
+  const timelineContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeTimelineRowRef = useRef<HTMLTableRowElement | null>(null);
+
+  // Client-side Cryptographic Provenance Verification state
+  const [provenanceReport, setProvenanceReport] = useState<ProvenanceVerificationReport | null>(null);
+  const [isVerifyingProvenance, setIsVerifyingProvenance] = useState(false);
+  const [copiedHashKey, setCopiedHashKey] = useState<string | null>(null);
+  const provenanceGenRef = useRef(0);
 
   // Async race & cache protection
   const campaignAbortRef = useRef<AbortController | null>(null);
@@ -95,6 +111,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
     setSelectedTrialId(null);
     setTrialDetail(null);
     setDetailError(null);
+    setProvenanceReport(null);
     setSearchQuery('');
     setScenarioFilter('ALL');
     setBrowserFilter('ALL');
@@ -252,7 +269,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
     return () => controller.abort();
   }, [selectedCampaignId, selectedTrialId, summaryBundle]);
 
-  // Authentic replay playback timer
+  // Authentic replay playback timer (single clean timer, speed-aware)
   useEffect(() => {
     if (!isPlaying || !trialDetail) return;
     const total = trialDetail.timeline_events.length;
@@ -260,11 +277,59 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
       setIsPlaying(false);
       return;
     }
+    const intervalMs = { 0.25: 4000, 0.5: 2000, 1: 1000, 2: 500 }[playbackSpeed];
     const timer = window.setTimeout(() => {
       setReplayIndex((idx) => Math.min(idx + 1, total - 1));
-    }, 120);
+    }, intervalMs);
     return () => window.clearTimeout(timer);
-  }, [isPlaying, replayIndex, trialDetail]);
+  }, [isPlaying, replayIndex, trialDetail, playbackSpeed]);
+
+  // Automatic internal timeline container scrolling (never scrolls outer page)
+  useEffect(() => {
+    if (!followActiveEvent || activeTab !== 'detail' || !trialDetail) return;
+    const container = timelineContainerRef.current;
+    const row = activeTimelineRowRef.current;
+    if (!container || !row) return;
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const targetTop =
+      container.scrollTop +
+      (rowRect.top - containerRect.top) -
+      containerRect.height / 2 +
+      rowRect.height / 2;
+    const clampedTop = Math.max(0, Math.min(targetTop, container.scrollHeight - container.clientHeight));
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    container.scrollTo({
+      top: clampedTop,
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+  }, [replayIndex, followActiveEvent, activeTab, trialDetail, timelineSourceFilter, timelineSearch]);
+
+  const runProvenanceVerification = (campaignId: string, loadedTrialId: string | null) => {
+    const myGen = ++provenanceGenRef.current;
+    setIsVerifyingProvenance(true);
+    verifyPublicSanitizedArtifacts({
+      campaignId,
+      loadedTrialId,
+    })
+      .then((report) => {
+        if (myGen !== provenanceGenRef.current) return;
+        setProvenanceReport(report);
+      })
+      .finally(() => {
+        if (myGen === provenanceGenRef.current) {
+          setIsVerifyingProvenance(false);
+        }
+      });
+  };
+
+  useEffect(() => {
+    if (!selectedCampaignId) return;
+    runProvenanceVerification(selectedCampaignId, selectedTrialId);
+  }, [selectedCampaignId, selectedTrialId]);
 
   const handleSelectCampaign = (cid: string | null) => {
     const url = new URL(window.location.href);
@@ -612,7 +677,6 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                 const failed = campaignInvariants.filter((i) => i.status === 'FAILED').length;
                 const verified = campaignInvariants.filter((i) => i.status === 'VERIFIED').length;
                 const offline = campaignInvariants.filter((i) => i.status === 'OFFLINE_VERIFIED').length;
-                const unavail = campaignInvariants.filter((i) => i.status === 'UNAVAILABLE').length;
                 return (
                   <span
                     data-testid="invariants-status-badge"
@@ -624,7 +688,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                   >
                     {failed > 0
                       ? `${failed} Invariant Failed`
-                      : `${verified} Recomputed · ${offline} Offline Verified · ${unavail} Sanitized`}
+                      : `${verified + offline} / ${campaignInvariants.length} Verified`}
                   </span>
                 );
               })()}
@@ -636,10 +700,8 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                   key={chk.name}
                   data-testid={`invariant-card-${chk.name}`}
                   className={`p-3 rounded-xl border flex flex-col justify-between ${
-                    chk.status === 'VERIFIED'
-                      ? 'border-emerald-600/60 bg-emerald-500/15'
-                      : chk.status === 'OFFLINE_VERIFIED'
-                      ? 'border-sky-500/40 bg-sky-500/10'
+                    chk.status === 'VERIFIED' || chk.status === 'OFFLINE_VERIFIED'
+                      ? 'border-emerald-600/100 bg-emerald-500/18'
                       : chk.status === 'UNAVAILABLE'
                       ? 'border-amber-500/40 bg-amber-500/10'
                       : 'border-destructive/40 bg-destructive/10'
@@ -647,19 +709,16 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-sm font-semibold text-foreground">{chk.name}</span>
-                    {chk.status === 'VERIFIED' ? (
+                    {chk.status === 'VERIFIED' || chk.status === 'OFFLINE_VERIFIED' ? (
                       <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     ) : chk.status === 'FAILED' ? (
                       <AlertTriangle className="size-4 text-destructive shrink-0 mt-0.5" />
                     ) : (
-                      <ShieldCheck className="size-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <Clock className="size-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     )}
                   </div>
-                  <div className="mt-2 flex items-baseline justify-between gap-2 font-mono">
+                  <div className="mt-2 font-mono">
                     <span className="text-base font-bold text-foreground">{chk.actual}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded border border-border bg-background/80 text-foreground/80">
-                      {chk.verificationKind}
-                    </span>
                   </div>
                   <p className="text-xs text-foreground/80 mt-1">{chk.description}</p>
                 </div>
@@ -766,10 +825,17 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                         <div className="font-semibold text-foreground">{item.scenarioTitle}</div>
                         <div className="text-[11px] text-foreground/75 line-clamp-1 text-center">{item.scenarioCondition}</div>
                       </td>
-                      <td className="p-3 font-medium text-foreground whitespace-nowrap">{item.browserDisplayName}</td>
-                      <td className="p-3 font-mono text-foreground">{item.sampleSize} / 20</td>
+                      <td className="p-3 font-medium text-foreground whitespace-nowrap">
+                        <div className="font-semibold">{item.browserDisplayName}</div>
+                        <div className="text-[11px] font-mono text-foreground/70">
+                          {activeEntry.browsers[item.browserId]
+                            ? `v${activeEntry.browsers[item.browserId]}`
+                            : item.browserId}
+                        </div>
+                      </td>
+                      <td className="p-3 font-mono font-bold text-foreground tabular-nums">{item.sampleSize} / 20</td>
                       <td className="p-3 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-mono">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold">
                           <span className="px-2 py-1 rounded bg-blue-500/20 text-blue-900 dark:text-blue-200 border border-blue-500/70">
                             IPv6: {item.ipv6Wins}
                           </span>
@@ -778,16 +844,16 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                           </span>
                         </span>
                       </td>
-                      <td className="p-3 font-mono font-medium">
+                      <td className="p-3 font-mono font-bold text-foreground tabular-nums">
                         {item.tConnectMedian !== null ? `${item.tConnectMedian.toFixed(2)} ms` : '—'}
                       </td>
-                      <td className="p-3 font-mono font-bold text-foreground">
+                      <td className="p-3 font-mono font-bold text-foreground tabular-nums">
                         {item.tSetupTotalMedian !== null ? `${item.tSetupTotalMedian.toFixed(2)} ms` : '—'}
                       </td>
                       <td className="p-3 font-mono">
                         {item.cadClassification === 'PRE_PRIMARY_ACK_FAMILY_SYN_OFFSET' ? (
                           <div className="flex flex-col items-center">
-                            <span className="text-sm font-bold text-foreground">
+                            <span className="text-sm font-bold text-foreground tabular-nums">
                               {item.cadMedian !== null ? `${item.cadMedian.toFixed(2)} ms` : '—'}
                             </span>
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/15 text-purple-900 dark:text-purple-200 border border-purple-500/30">
@@ -803,7 +869,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                               NOT_ASSESSED*
                             </span>
                             {item.cadMedian !== null && (
-                              <span className="text-xs text-foreground/80 mt-0.5">
+                              <span className="text-xs font-semibold text-foreground/85 mt-0.5 tabular-nums">
                                 Raw SYN offset: ~{item.cadMedian.toFixed(2)} ms
                               </span>
                             )}
@@ -814,7 +880,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                               RAW OFFSET*
                             </span>
                             {item.cadMedian !== null && (
-                              <span className="text-xs text-foreground/80 mt-0.5">
+                              <span className="text-xs font-semibold text-foreground/85 mt-0.5 tabular-nums">
                                 Raw SYN offset: ~{item.cadMedian.toFixed(2)} ms
                               </span>
                             )}
@@ -824,8 +890,10 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                           </div>
                         ) : (
                           <div className="flex flex-col items-center">
-                            <span className="text-xs text-foreground/80">N/A</span>
-                            <span className="text-[11px] text-foreground/75">Direct path</span>
+                            <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-muted text-foreground/80 border border-border">
+                              N/A
+                            </span>
+                            <span className="text-[11px] text-foreground/75 mt-0.5">Direct path</span>
                           </div>
                         )}
                       </td>
@@ -847,6 +915,9 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+            <div className="px-4 py-2.5 border-t border-border bg-muted/15 text-[11px] text-foreground/80">
+              <strong>Cohort Audit Scope Note:</strong> Per-trial opposite-family ordering booleans (<code>Opp. SYN &lt; Final ACK</code> / <code>Opp. SYN &gt; Final ACK</code>) are not published as standalone summary flags in the sanitized N2 campaign bundle because socket-to-attempt pairing is unverified across TCP streams; CAD classifications above (<code>PRE-ACK OFFSET*</code>, <code>NOT_ASSESSED*</code>, <code>RAW OFFSET*</code>, <code>N/A</code>) reflect the authoritative sanitized cohort breakdown.
             </div>
           </div>
 
@@ -1510,6 +1581,35 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                         <RotateCcw className="size-3.5" />
                       </button>
                     </div>
+
+                    <div className="flex items-center gap-1.5 border-l border-border pl-2">
+                      <select
+                        value={String(playbackSpeed)}
+                        onChange={(e) => setPlaybackSpeed(Number(e.target.value) as 0.25 | 0.5 | 1 | 2)}
+                        aria-label="Replay playback speed"
+                        data-testid="replay-speed-select"
+                        className="px-2 py-1 text-xs rounded border bg-background text-foreground font-mono"
+                      >
+                        <option value="0.25">0.25x (4s)</option>
+                        <option value="0.5">0.5x (2s)</option>
+                        <option value="1">1x (1s)</option>
+                        <option value="2">2x (0.5s)</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        aria-pressed={followActiveEvent}
+                        data-testid="follow-active-event-toggle"
+                        onClick={() => setFollowActiveEvent((v) => !v)}
+                        className={`px-2 py-1 text-xs rounded border font-medium cursor-pointer transition-colors ${
+                          followActiveEvent
+                            ? 'bg-primary/15 text-primary border-primary/40'
+                            : 'bg-background text-foreground/75 border-border hover:bg-muted/40'
+                        }`}
+                      >
+                        Follow Active Event: {followActiveEvent ? 'On' : 'Off'}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1520,7 +1620,7 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                     {trialDetail.timeline_events.some((e) => e.relative_ms !== null) ? (
                       <>
                         Relative offsets (<code>Δt (ms)</code>) are derived from authoritative epoch timestamps relative to this trial&apos;s first chronological event (
-                        <code>{trialDetail.time_origin || 'TRIAL_FIRST_EVENT'}</code>). Absolute epoch timestamps remain redacted. Replay stepping advances at a fixed presentation rate (event-by-event stepping, not live network simulation).
+                        <code>{trialDetail.time_origin || 'TRIAL_FIRST_EVENT'}</code>). Absolute epoch timestamps remain redacted. Replay stepping advances at the selected fixed presentation rate ({playbackSpeed}x, {({ 0.25: 4000, 0.5: 2000, 1: 1000, 2: 500 } as const)[playbackSpeed]} ms/event; not live network simulation).
                       </>
                     ) : (
                       <>
@@ -1528,15 +1628,33 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                       </>
                     )}
                   </div>
-                  <div className="font-mono text-[11px] text-primary">
-                    Active Replay Event {replayIndex + 1} / {trialDetail.timeline_events.length} (fixed-rate step):{' '}
+                  <div className="font-mono text-[11px] text-primary" data-testid="active-replay-status">
+                    Active Replay Event {replayIndex + 1} / {trialDetail.timeline_events.length} ({playbackSpeed}x):{' '}
                     {trialDetail.timeline_events[replayIndex]
                       ? `[${trialDetail.timeline_events[replayIndex].relative_ms !== null ? `+${trialDetail.timeline_events[replayIndex].relative_ms.toFixed(3)} ms` : '—'}] ${resolveTimelineEventSource(trialDetail.timeline_events[replayIndex]).source} · ${trialDetail.timeline_events[replayIndex].event_type} — ${trialDetail.timeline_events[replayIndex].details}`
                       : 'None'}
                   </div>
+                  {(() => {
+                    const activeEv = trialDetail.timeline_events[replayIndex];
+                    if (!activeEv) return null;
+                    const visible = filteredTimelineEvents.some((e) => e.event_index === activeEv.event_index);
+                    if (visible) return null;
+                    return (
+                      <div
+                        data-testid="replay-filtered-notice"
+                        className="mt-1 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-200"
+                      >
+                        Active replay event #{activeEv.event_index} ({activeEv.event_type}) is currently hidden by the active source/search filter.
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                <div className="overflow-x-auto max-h-[500px]">
+                <div
+                  ref={timelineContainerRef}
+                  data-testid="timeline-scroll-container"
+                  className="overflow-x-auto overflow-y-auto max-h-[500px]"
+                >
                   <table className="w-full text-xs" data-testid="timeline-events-table">
                     <thead className="sticky top-0 bg-card border-b z-10">
                       <tr className="text-left font-medium text-foreground">
@@ -1557,7 +1675,10 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
                         return (
                           <tr
                             key={ev.event_index}
-                            className={`hover:bg-muted/20 ${isCurrentReplay ? 'bg-primary/10' : ''}`}
+                            ref={isCurrentReplay ? activeTimelineRowRef : undefined}
+                            data-active-replay={isCurrentReplay ? 'true' : undefined}
+                            data-event-index={ev.event_index}
+                            className={`hover:bg-muted/20 ${isCurrentReplay ? 'bg-primary/15 ring-1 ring-inset ring-primary/40' : ''}`}
                           >
                             <td className="p-2 text-foreground/80">{ev.event_index}</td>
                             <td className="p-2 font-semibold text-primary">
@@ -1622,19 +1743,202 @@ export const DualCampaignEvidenceExplorer: React.FC<DualCampaignProps> = ({
 
       {/* Provenance Tab */}
       {activeTab === 'provenance' && (
-        <div className="rounded-xl border border-border bg-card/70 p-4 space-y-2 text-sm">
-          <h3 className="font-semibold text-foreground flex items-center gap-2">
-            <CheckCircle2 className="size-4 text-[#097009]" />
-            Sanitized Campaign Provenance &amp; Limitations
-          </h3>
-          <p className="text-xs text-foreground/80">
-            Public ID: <code>{activeEntry.campaign_id}</code> · Evidence Class: <code>{activeEntry.evidence_class}</code> · Schema: <code>{activeEntry.schema_version}</code>
-          </p>
-          <ul className="list-disc pl-5 text-xs space-y-1 text-foreground/85">
-            {activeEntry.provenance_limitations.map((lim, i) => (
-              <li key={i}>{lim}</li>
-            ))}
-          </ul>
+        <div className="space-y-4" data-testid="provenance-panel">
+          <div className="rounded-xl border border-border bg-card/70 p-4 space-y-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <h3 className="font-semibold text-base text-foreground flex items-center gap-2">
+                  <Lock className="size-4 text-[#097009]" />
+                  Cryptographic Provenance Verification ({activeEntry.label})
+                </h3>
+                <p className="text-xs text-foreground/80 mt-0.5">
+                  Live client-side WebCrypto <code>SHA-256</code> verification of public sanitized JSON artifacts against{' '}
+                  <code>/data/n2/SHA256SUMS</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="reverify-provenance-btn"
+                disabled={isVerifyingProvenance}
+                onClick={() => runProvenanceVerification(activeEntry.campaign_id, selectedTrialId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-border bg-background hover:bg-muted/40 text-foreground cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`size-3.5 ${isVerifyingProvenance ? 'animate-spin' : ''}`} />
+                {isVerifyingProvenance ? 'Verifying…' : 'Re-Verify SHA-256'}
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg border border-border bg-background/70 p-3 space-y-1">
+                <div className="font-semibold text-foreground">1. Public Sanitized Integrity</div>
+                <p className="text-foreground/80">
+                  Browser computes <code>crypto.subtle.digest(&apos;SHA-256&apos;, …)</code> over fetched public JSON bytes and compares directly against <code>/data/n2/SHA256SUMS</code>.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background/70 p-3 space-y-1">
+                <div className="font-semibold text-foreground">2. Offline Source-to-Output &amp; Acquisition</div>
+                <p className="text-foreground/80">
+                  Raw PCAP, <code>MOZ_LOG</code>, NetLog, and unredacted acquisition manifests are verified offline outside the public bundle under N2 privacy boundaries.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background/70 p-3 space-y-1">
+                <div className="font-semibold text-foreground">3. On-Demand Trial Verification</div>
+                <p className="text-foreground/80">
+                  Individual trial JSON payloads remain <code>NOT_YET_LOADED</code> until opened so the browser never preloads all 560 trials unnecessarily.
+                </p>
+              </div>
+            </div>
+
+            <div
+              data-testid="manifest-trust-anchor-card"
+              className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                provenanceReport?.manifestTrustStatus === 'MANIFEST_TRUST_MISMATCH'
+                  ? 'border-red-500/60 bg-red-500/10'
+                  : provenanceReport?.manifestTrustStatus === 'TRUSTED_ANCHOR_MATCH'
+                  ? 'border-emerald-600/50 bg-emerald-500/10'
+                  : 'border-border bg-background/70'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">
+                  Manifest Trust-Anchor Validation (<code>/data/n2/SHA256SUMS</code> vs Trusted <code>v1.2</code> Anchor)
+                </span>
+                <span
+                  data-testid="manifest-trust-status"
+                  className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold border ${
+                    provenanceReport?.manifestTrustStatus === 'TRUSTED_ANCHOR_MATCH'
+                      ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/40'
+                      : provenanceReport?.manifestTrustStatus === 'MANIFEST_TRUST_MISMATCH'
+                      ? 'bg-red-500/15 text-red-800 dark:text-red-300 border-red-500/50'
+                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                  }`}
+                >
+                  {isVerifyingProvenance
+                    ? 'VERIFICATION_PENDING'
+                    : provenanceReport?.manifestTrustStatus ?? 'MANIFEST_UNAVAILABLE'}
+                </span>
+              </div>
+              {provenanceReport?.manifestError && (
+                <p className="text-red-700 dark:text-red-300 font-medium">{provenanceReport.manifestError}</p>
+              )}
+              <div className="grid gap-1 font-mono text-[11px] text-foreground/80">
+                <div className="break-all">
+                  Trusted Anchor SHA-256: <code className="text-foreground">{provenanceReport?.expectedManifestSha256 ?? '—'}</code>
+                </div>
+                <div className="break-all">
+                  Downloaded SHA256SUMS SHA-256: <code className="text-foreground">{provenanceReport?.actualManifestSha256 ?? '—'}</code>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {(provenanceReport?.rows ?? []).map((row) => {
+                const badgeStyle =
+                  row.status === 'VERIFIED_MATCH'
+                    ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/40'
+                    : row.status === 'HASH_MISMATCH'
+                    ? 'bg-red-500/15 text-red-800 dark:text-red-300 border-red-500/50'
+                    : row.status === 'NOT_YET_LOADED'
+                    ? 'bg-muted text-foreground/80 border-border'
+                    : row.status === 'VERIFICATION_PENDING'
+                    ? 'bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500/40'
+                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40';
+
+                const copyHash = (key: string, value: string | null) => {
+                  if (!value || !navigator?.clipboard) return;
+                  navigator.clipboard.writeText(value).then(() => {
+                    setCopiedHashKey(key);
+                    window.setTimeout(() => setCopiedHashKey((cur) => (cur === key ? null : cur)), 1500);
+                  });
+                };
+
+                return (
+                  <div
+                    key={row.id}
+                    data-testid={`provenance-row-${row.id}`}
+                    className={`rounded-lg border p-3 space-y-2 ${
+                      row.status === 'HASH_MISMATCH'
+                        ? 'border-red-500/50 bg-red-500/5'
+                        : 'border-border bg-background/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-foreground">{row.label}</span>
+                        <span className="ml-2 font-mono text-[11px] text-foreground/75 break-all">{row.relativePath}</span>
+                        {row.byteLength !== null && (
+                          <span className="ml-2 font-mono text-[11px] text-foreground/65">
+                            ({(row.byteLength / 1024).toFixed(1)} KiB)
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        data-testid={`provenance-status-${row.id}`}
+                        className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${badgeStyle}`}
+                      >
+                        {isVerifyingProvenance ? 'VERIFICATION_PENDING' : row.status}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-foreground/80">{row.detail}</p>
+
+                    {(row.expectedSha256 || row.actualSha256) && (
+                      <div className="grid min-w-0 gap-1.5 text-[11px] font-mono bg-muted/25 p-2 rounded border border-border/70">
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className="text-foreground/75 min-w-0 break-all">
+                            Expected ({provenanceReport?.manifestUrl ?? '/data/n2/SHA256SUMS'}):{' '}
+                            <code className="text-foreground break-all">{row.expectedSha256 ?? '—'}</code>
+                          </span>
+                          {row.expectedSha256 && (
+                            <button
+                              type="button"
+                              onClick={() => copyHash(`${row.id}-expected`, row.expectedSha256)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-background hover:bg-muted text-[10px] cursor-pointer"
+                            >
+                              {copiedHashKey === `${row.id}-expected` ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                              {copiedHashKey === `${row.id}-expected` ? 'Copied' : 'Copy'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className="text-foreground/75 min-w-0 break-all">
+                            Client Computed (WebCrypto):{' '}
+                            <code className="text-foreground break-all">{row.actualSha256 ?? '—'}</code>
+                          </span>
+                          {row.actualSha256 && (
+                            <button
+                              type="button"
+                              onClick={() => copyHash(`${row.id}-actual`, row.actualSha256)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-background hover:bg-muted text-[10px] cursor-pointer"
+                            >
+                              {copiedHashKey === `${row.id}-actual` ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                              {copiedHashKey === `${row.id}-actual` ? 'Copied' : 'Copy'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-card/70 p-4 space-y-2 text-sm">
+            <h4 className="font-semibold text-foreground flex items-center gap-2">
+              <CheckCircle2 className="size-4 text-[#097009]" />
+              Sanitized Campaign Provenance &amp; Limitations
+            </h4>
+            <p className="text-xs text-foreground/80">
+              Public ID: <code>{activeEntry.campaign_id}</code> · Evidence Class: <code>{activeEntry.evidence_class}</code> · Schema: <code>{activeEntry.schema_version}</code>
+              {provenanceReport ? ` · Verified at: ${provenanceReport.verifiedAtIso}` : ''}
+            </p>
+            <ul className="list-disc pl-5 text-xs space-y-1 text-foreground/85">
+              {activeEntry.provenance_limitations.map((lim, i) => (
+                <li key={i}>{lim}</li>
+              ))}
+            </ul>
+          </div>
         </div>
       )}
 

@@ -15,6 +15,17 @@ import { computeCohortMetrics, computeMedian } from '../../../lib/historical-evi
 import { SCENARIO_METADATA } from '../../../lib/analytics/analytics-filters.ts';
 import type { BrowserFilterId, SupportedMetricKey } from '../../../lib/analytics/analytics-types.ts';
 import { computeBoxPlotStats, computeOverallSummary, getTrialMetricValue } from '../../../lib/analytics/analytics-calculations.ts';
+import type { N11FilteredMetricStat, N12cFilteredStreamTotals } from '../../../lib/analytics/n2-analytics-adapter.ts';
+
+export interface PdfCampaignContext {
+  campaignId: string;
+  label: string;
+  acquisitionPeriodUtc: string;
+  isSanitizedN2: boolean;
+  excludedAttemptsCount: number;
+  n11Stats?: N11FilteredMetricStat[];
+  n12cTotals?: N12cFilteredStreamTotals | null;
+}
 
 export interface ReportGenerationParams {
   bundle: HistoricalDemoBundle;
@@ -24,6 +35,7 @@ export interface ReportGenerationParams {
   selectedBrowser: BrowserFilterId;
   selectedMetric: SupportedMetricKey;
   allTrials: HistoricalTrial[];
+  campaignContext?: PdfCampaignContext | undefined;
 }
 
 export async function generateScenarioAnalysisPdf(params: ReportGenerationParams): Promise<Blob> {
@@ -35,6 +47,7 @@ export async function generateScenarioAnalysisPdf(params: ReportGenerationParams
     selectedBrowser,
     selectedMetric,
     allTrials,
+    campaignContext,
   } = params;
 
   if (selectedScenarios.length === 0) {
@@ -93,7 +106,7 @@ export async function generateScenarioAnalysisPdf(params: ReportGenerationParams
     doc.setFontSize(8);
     doc.setTextColor(...COLOR_MUTED);
     doc.text(
-      `Evidence Bundle: ${bundle.campaign_id || 'ps028-a10-live'} | Generated: ${generationTimestamp}`,
+      `Evidence Bundle: ${campaignContext?.label || bundle.campaign_id || 'ps028-a10-live'} | Generated: ${generationTimestamp}`,
       margin,
       pageHeight - 8
     );
@@ -102,7 +115,7 @@ export async function generateScenarioAnalysisPdf(params: ReportGenerationParams
     });
   };
 
-  const totalPages = 5;
+  const totalPages = campaignContext?.isSanitizedN2 ? 6 : 5;
 
   // ============================================================================
   // PAGE 1: REPORT OVERVIEW & METADATA
@@ -144,11 +157,17 @@ export async function generateScenarioAnalysisPdf(params: ReportGenerationParams
   doc.text(`Selected Scenarios: ${selectedScenarios.join(', ')} (${selectedScenarios.length} of 7)`, margin + 4, 50);
   doc.text(`Evaluated Browsers: ${browserLabel}`, margin + 4, 55);
   doc.text(`Valid Live Trials Represented: ${activeTrials.length} trials (Balanced repetition matrix)`, margin + 4, 60);
-  doc.text(`Data Source: lab/derived/phase-e/demo_bundle.json (Stage D/E Verified Bundle)`, margin + 4, 65);
   doc.text(
-    `Cryptographic Integrity: ${integrity.statusLabel} (Sidecar SHA-256: ${
-      provenance?.output_bundle_sha256?.slice(0, 16) || '42fad72c...'
-    }...)`,
+    campaignContext?.isSanitizedN2
+      ? `Data Source: ${campaignContext.label} (${campaignContext.acquisitionPeriodUtc}) — N2.1-T Sanitized Bundle`
+      : `Data Source: lab/derived/phase-e/demo_bundle.json (Stage D/E Verified Bundle)`,
+    margin + 4,
+    65
+  );
+  doc.text(
+    campaignContext?.isSanitizedN2
+      ? `Integrity Scope: ${integrity.statusLabel} (SHA-256 verified sanitized candidate; not bit-for-bit raw PCAP)`
+      : `Cryptographic Integrity: ${integrity.statusLabel} (Sidecar SHA-256: ${provenance?.output_bundle_sha256?.slice(0, 16) || '42fad72c...'}...)`,
     margin + 4,
     70
   );
@@ -885,16 +904,88 @@ export async function generateScenarioAnalysisPdf(params: ReportGenerationParams
     '   - S1 & S4: Classified as PRE_PRIMARY_ACK_FAMILY_SYN_OFFSET. Temporal ordering is verified, but parallel stream pairing is unverified.',
     '',
     '2. Excluded Attempts Integrity:',
-    '   - Preserved cleanup failure attempts (2 total in campaign) were strictly quarantined and never entered empirical calculations.',
+    `   - Preserved cleanup failure attempts (${campaignContext ? campaignContext.excludedAttemptsCount : 2} total in campaign) were strictly quarantined and never entered empirical calculations.`,
     '',
-    '3. Bit-for-Bit Provenance Verification:',
-    `   - Evaluated evidence originates from verified Phase E demo bundle (SHA-256: ${provenance?.output_bundle_sha256?.slice(0, 16) || '42fad72c...'}...).`,
+    '3. Evidence Integrity Boundary:',
+    campaignContext?.isSanitizedN2
+      ? `   - Evaluated evidence originates from ${campaignContext.label} (${campaignContext.acquisitionPeriodUtc}) sanitized N2 assets (SHA-256 verified manifest).`
+      : `   - Evaluated evidence originates from verified Phase E demo bundle (SHA-256: ${provenance?.output_bundle_sha256?.slice(0, 16) || '42fad72c...'}...).`,
     '   - Analysis uses 100% empirical live trials with zero synthetic interpolation or fabricated measurements.',
   ];
 
   qualifications.forEach((q, idx) => {
     doc.text(q, margin + 4, curY + 12 + idx * 4.2);
   });
+
+  if (campaignContext?.isSanitizedN2) {
+    doc.addPage();
+    addHeaderFooter(6, totalPages, 'N1.1 Correlated DNS & N1.2-C TCP Stream Evidence');
+
+    let p6y = 24;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('N1.1 Transaction-Correlated DNS & N1.2-C TCP Stream Evidence', margin, p6y);
+    p6y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      `${campaignContext.label} (${campaignContext.acquisitionPeriodUtc}) · Scope: ${selectedScenarios.join(', ')} · Browser: ${selectedBrowser}`,
+      margin,
+      p6y
+    );
+    p6y += 8;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('N1.1 Transaction-Correlated DNS Metrics (Observed Median & Sample Support)', margin, p6y);
+    p6y += 5;
+
+    for (const st of campaignContext.n11Stats ?? []) {
+      doc.setDrawColor(...COLOR_BORDER);
+      doc.line(margin, p6y + 4.8, margin + contentWidth, p6y + 4.8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(...COLOR_TEXT);
+      doc.text(`${st.label} (${st.key})`, margin + 2, p6y + 3.5);
+      const valText =
+        st.median !== null
+          ? `${st.median.toFixed(3)} ${st.unit} (n=${st.observedCount}/${st.totalSelectedTrials})`
+          : `Unavailable (n=0/${st.totalSelectedTrials})`;
+      doc.setFont('helvetica', 'bold');
+      doc.text(valText, margin + contentWidth - 2, p6y + 3.5, { align: 'right' });
+      p6y += 6;
+    }
+
+    p6y += 8;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('N1.2-C Evidence-Aware TCP Stream Summary', margin, p6y);
+    p6y += 6;
+
+    const tcp = campaignContext.n12cTotals;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(...COLOR_TEXT);
+    if (tcp) {
+      for (const line of [
+        `• Trial Denominator: ${tcp.validTrials} valid trials | Total Reconciled TCP Streams: ${tcp.totalStreams}`,
+        `• Verified TCP Handshake Completion: ${tcp.handshakeVerified} | Handshake Not Observed: ${tcp.handshakeNotObserved} | Indeterminate: ${tcp.handshakeIndeterminate}`,
+        `• Follow-up Handshake Observed: ${tcp.followupHandshakeObserved} | Directional RST/FIN Only: ${tcp.followupDirectionalRstOrFin} | Unresolved at Boundary: ${tcp.followupUnresolvedAtBoundary}`,
+        `• Streams with SYN Retransmissions: ${tcp.synRetransmissionStreams} | Streams with RST/FIN: ${tcp.streamsWithRstOrFin}`,
+        '• Safeguard: Absence of matching SYN/ACK does not prove transport failure; RST/FIN does not establish browser abandonment.',
+      ]) {
+        const wrapped = doc.splitTextToSize(line, contentWidth - 4);
+        doc.text(wrapped, margin + 2, p6y);
+        p6y += wrapped.length * 4.5 + 1.5;
+      }
+    } else {
+      doc.text('N1.2-C stream analytics unavailable for the selected scope.', margin + 2, p6y);
+    }
+  }
 
   return doc.output('blob');
 }

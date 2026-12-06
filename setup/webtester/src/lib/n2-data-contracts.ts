@@ -40,11 +40,20 @@ export interface CampaignRegistryEntry {
 export const SUPPORTED_TRIAL_BUNDLE_SCHEMAS = new Set<string>([
   'ps028-n2-sanitized-trial-bundle-v1',
   'ps028-n2-sanitized-trial-bundle-v1.1',
+  'ps028-n2-sanitized-trial-bundle-v1.2',
 ]);
+
+export const APPROVED_PUBLIC_RELEASE_SCHEMAS = new Set<string>([
+  'ps028-n2-sanitized-trial-bundle-v1.2',
+]);
+
+export const TRUSTED_V12_MANIFEST_SHA256 =
+  'ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3';
 
 export type TrialBundleSchemaVersion =
   | 'ps028-n2-sanitized-trial-bundle-v1'
-  | 'ps028-n2-sanitized-trial-bundle-v1.1';
+  | 'ps028-n2-sanitized-trial-bundle-v1.1'
+  | 'ps028-n2-sanitized-trial-bundle-v1.2';
 
 export interface CampaignRegistry {
   schema_version: 'ps028-n2-campaign-registry-v1';

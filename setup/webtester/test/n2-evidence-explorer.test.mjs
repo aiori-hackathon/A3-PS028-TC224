@@ -5,10 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { prepareN2Data } from '../scripts/prepare-n2-data.mjs';
 import {
+  buildCampaignInvariants,
   buildTrialPdfReportDocument,
+  computeClientSha256Hex,
+  deriveWinningFamily,
+  evaluateCampaignRfcChecks,
   formatNullableMetric,
   LEGACY_DNS_LABELS,
   N11_CORRELATED_DNS_LABELS,
+  parseSha256SumsText,
+  resolveTimelineEventSource,
+  verifyPublicSanitizedArtifacts,
 } from '../src/lib/n2-evidence-adapter.ts';
 
 test('prepareN2Data gracefully skips when PS028_N2_DATA_DIR is unset', () => {
@@ -23,7 +30,7 @@ test('prepareN2Data rejects prohibited private_identity_map.json or unsafe paths
     fs.writeFileSync(path.join(tmp, 'campaign_registry.json'), JSON.stringify({ schema_version: 'ps028-n2-campaign-registry-v1', campaigns: [] }));
     fs.writeFileSync(path.join(tmp, 'private_identity_map.json'), '{}');
     fs.writeFileSync(path.join(tmp, 'SHA256SUMS'), 'deadbeef  private_identity_map.json\n');
-    assert.throws(() => prepareN2Data(tmp), /Prohibited private file/);
+    assert.throws(() => prepareN2Data(tmp, { expectedManifestSha256: null }), /Prohibited private file/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -94,11 +101,44 @@ test('prepareN2Data rejects unexpected unmanifested files and missing manifest f
     fs.writeFileSync(path.join(tmp, 'campaign_registry.json'), regBytes);
     fs.writeFileSync(path.join(tmp, 'SHA256SUMS'), `${regHash}  campaign_registry.json\n`);
     fs.writeFileSync(path.join(tmp, 'unexpected.json'), '{}');
-    assert.throws(() => prepareN2Data(tmp), /Unexpected unmanifested file/);
+    assert.throws(() => prepareN2Data(tmp, { expectedManifestSha256: null }), /Unexpected unmanifested file/);
 
     fs.rmSync(path.join(tmp, 'unexpected.json'));
     fs.appendFileSync(path.join(tmp, 'SHA256SUMS'), `${regHash}  missing.json\n`);
-    assert.throws(() => prepareN2Data(tmp), /Missing manifest file/);
+    assert.throws(() => prepareN2Data(tmp, { expectedManifestSha256: null }), /Missing manifest file/);
+
+    // Default trust-anchor rejects altered/untrusted manifest
+    assert.throws(() => prepareN2Data(tmp), /Untrusted N2 candidate SHA256SUMS manifest digest/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('prepareN2Data rejects privacy-defective v1 and v1.1 summary schemas from public staging', () => {
+  const crypto = await_import_crypto();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'n22-v11-reject-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'campaigns/october'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'campaigns/october/summary_bundle.json'),
+      JSON.stringify({ schema_version: 'ps028-n2-sanitized-trial-bundle-v1.1', campaign_id: 'october', trials: [] }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, 'campaign_registry.json'),
+      JSON.stringify({
+        schema_version: 'ps028-n2-campaign-registry-v1',
+        campaigns: [{ campaign_id: 'october', bundle_summary_path: 'campaigns/october/summary_bundle.json' }],
+      }),
+    );
+    const lines = ['campaign_registry.json', 'campaigns/october/summary_bundle.json'].map((rel) => {
+      const h = crypto.createHash('sha256').update(fs.readFileSync(path.join(tmp, rel))).digest('hex');
+      return `${h}  ${rel}`;
+    });
+    fs.writeFileSync(path.join(tmp, 'SHA256SUMS'), `${lines.join('\n')}\n`);
+    assert.throws(
+      () => prepareN2Data(tmp, { expectedManifestSha256: null }),
+      /Rejected unapproved\/privacy-defective N2 summary schema_version/,
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -106,10 +146,6 @@ test('prepareN2Data rejects unexpected unmanifested files and missing manifest f
 
 import {
   buildCampaignCohortMatrix,
-  buildCampaignInvariants,
-  deriveWinningFamily,
-  evaluateCampaignRfcChecks,
-  resolveTimelineEventSource,
 } from '../src/lib/n2-evidence-adapter.ts';
 
 test('buildCampaignCohortMatrix computes campaign-specific comparisons and handles missing analytics gracefully', () => {
@@ -447,6 +483,120 @@ test('resolveTimelineEventSource, deriveWinningFamily, and multipage Trial PDF r
     },
   );
   assert.ok(doc.getNumberOfPages() >= 2, `Expected multipage PDF, got ${doc.getNumberOfPages()}`);
+});
+
+test('N2.3-F provenance helpers parse SHA256SUMS, compute WebCrypto digests, and detect match, mismatch, and not-yet-loaded', async () => {
+  const registryBytes = new TextEncoder().encode('{"campaigns":[]}');
+  const summaryBytes = new TextEncoder().encode('{"trials":[]}');
+  const analyticsBytes = new TextEncoder().encode('{"scenarios":[]}');
+  const tamperedBytes = new TextEncoder().encode('{"tampered":true}');
+
+  const regHex = await computeClientSha256Hex(registryBytes.buffer);
+  const sumHex = await computeClientSha256Hex(summaryBytes.buffer);
+  const anaHex = await computeClientSha256Hex(analyticsBytes.buffer);
+
+  const manifestText = [
+    `${regHex}  ./campaign_registry.json`,
+    `${sumHex}  campaigns/october/summary_bundle.json`,
+    `${anaHex} *campaigns/october/analytics.json`,
+    '',
+  ].join('\n');
+  const manifestBytes = new TextEncoder().encode(manifestText);
+  const manifestHex = await computeClientSha256Hex(manifestBytes.buffer);
+
+  const parsed = parseSha256SumsText(manifestText);
+  assert.equal(parsed['campaign_registry.json'], regHex);
+  assert.equal(parsed['campaigns/october/summary_bundle.json'], sumHex);
+  assert.equal(parsed['campaigns/october/analytics.json'], anaHex);
+
+  const mockFetchMatch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/SHA256SUMS')) return new Response(manifestText, { status: 200 });
+    if (u.endsWith('/campaign_registry.json')) return new Response(registryBytes, { status: 200 });
+    if (u.endsWith('/campaigns/october/summary_bundle.json')) return new Response(summaryBytes, { status: 200 });
+    if (u.endsWith('/campaigns/october/analytics.json')) return new Response(analyticsBytes, { status: 200 });
+    return new Response('Not found', { status: 404 });
+  };
+
+  const reportOk = await verifyPublicSanitizedArtifacts({
+    campaignId: 'october',
+    loadedTrialId: null,
+    expectedManifestSha256: manifestHex,
+    fetchImpl: mockFetchMatch,
+  });
+  assert.equal(reportOk.manifestLoaded, true);
+  assert.equal(reportOk.manifestTrustStatus, 'TRUSTED_ANCHOR_MATCH');
+  assert.equal(reportOk.rows.find((r) => r.id === 'campaign_registry')?.status, 'VERIFIED_MATCH');
+  assert.equal(reportOk.rows.find((r) => r.id === 'summary_bundle')?.status, 'VERIFIED_MATCH');
+  assert.equal(reportOk.rows.find((r) => r.id === 'analytics')?.status, 'VERIFIED_MATCH');
+  assert.equal(reportOk.rows.find((r) => r.id === 'trial_detail')?.status, 'NOT_YET_LOADED');
+
+  // Case 1: Altered artifact with unchanged manifest
+  const mockFetchMismatch = async (url) => {
+    if (String(url).endsWith('/campaigns/october/summary_bundle.json')) {
+      return new Response(tamperedBytes, { status: 200 });
+    }
+    return mockFetchMatch(url);
+  };
+  const reportBad = await verifyPublicSanitizedArtifacts({
+    campaignId: 'october',
+    loadedTrialId: null,
+    expectedManifestSha256: manifestHex,
+    fetchImpl: mockFetchMismatch,
+  });
+  assert.equal(reportBad.manifestTrustStatus, 'TRUSTED_ANCHOR_MATCH');
+  assert.equal(reportBad.rows.find((r) => r.id === 'summary_bundle')?.status, 'HASH_MISMATCH');
+  assert.equal(reportBad.rows.find((r) => r.id === 'campaign_registry')?.status, 'VERIFIED_MATCH');
+
+  // Case 2: Altered artifact WITH correspondingly altered manifest -> rejected by trust anchor
+  const tamperedHex = await computeClientSha256Hex(tamperedBytes.buffer);
+  const alteredManifest = [
+    `${regHex}  campaign_registry.json`,
+    `${tamperedHex}  campaigns/october/summary_bundle.json`,
+    `${anaHex}  campaigns/october/analytics.json`,
+    '',
+  ].join('\n');
+  const mockFetchAlteredBoth = async (url) => {
+    if (String(url).endsWith('/SHA256SUMS')) return new Response(alteredManifest, { status: 200 });
+    if (String(url).endsWith('/campaigns/october/summary_bundle.json')) return new Response(tamperedBytes, { status: 200 });
+    return mockFetchMatch(url);
+  };
+  const reportAlteredBoth = await verifyPublicSanitizedArtifacts({
+    campaignId: 'october',
+    loadedTrialId: null,
+    expectedManifestSha256: manifestHex,
+    fetchImpl: mockFetchAlteredBoth,
+  });
+  assert.equal(reportAlteredBoth.manifestLoaded, false);
+  assert.equal(reportAlteredBoth.manifestTrustStatus, 'MANIFEST_TRUST_MISMATCH');
+  assert.equal(reportAlteredBoth.rows.find((r) => r.id === 'summary_bundle')?.status, 'HASH_MISMATCH');
+  assert.equal(reportAlteredBoth.rows.find((r) => r.id === 'campaign_registry')?.status, 'HASH_MISMATCH');
+});
+
+test('N2.3-F refinements expose clean Cross-Checks, speed/follow timeline controls, and provenance UI markers', () => {
+  const src = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/components/evidence/dual-campaign-evidence-explorer.tsx'),
+    'utf8',
+  );
+  for (const marker of [
+    'replay-speed-select',
+    'follow-active-event-toggle',
+    'timeline-scroll-container',
+    'replay-filtered-notice',
+    'Cryptographic Provenance Verification',
+    'reverify-provenance-btn',
+    'Cohort Audit Scope Note:',
+  ]) {
+    assert.ok(src.includes(marker), `Missing N2.3-F refinement marker: ${marker}`);
+  }
+  assert.ok(!src.includes('{chk.verificationKind}'), 'Cross-Check cards should not render verificationKind pill tags');
+
+  const adapterSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/lib/n2-evidence-adapter.ts'),
+    'utf8',
+  );
+  assert.ok(adapterSrc.includes('100% Chronologically Verified'));
+  assert.ok(adapterSrc.includes("expected: 'Published campaign date'"));
 });
 
 import nodeCrypto from 'node:crypto';

@@ -39,12 +39,14 @@ from research.analyze_replication import (
 )
 
 REGISTRY_SCHEMA = "ps028-n2-campaign-registry-v1"
-TRIAL_BUNDLE_SCHEMA = "ps028-n2-sanitized-trial-bundle-v1.1"
+TRIAL_BUNDLE_SCHEMA = "ps028-n2-sanitized-trial-bundle-v1.2"
 SUPPORTED_TRIAL_BUNDLE_SCHEMAS = {
     "ps028-n2-sanitized-trial-bundle-v1",
     "ps028-n2-sanitized-trial-bundle-v1.1",
+    "ps028-n2-sanitized-trial-bundle-v1.2",
 }
-PREDECESSOR_CANDIDATE_MANIFEST_SHA256 = "49da4668dc157fb2b20959a1ec1a50f66ba40614b6778216bfc8cff8c81812eb"
+ORIGINAL_V1_MANIFEST_SHA256 = "49da4668dc157fb2b20959a1ec1a50f66ba40614b6778216bfc8cff8c81812eb"
+PREDECESSOR_CANDIDATE_MANIFEST_SHA256 = "6c23e46dd1072ab5a92f0d88d71d3e80911be432abc75b7d0aeb200e929d5b70"
 ANALYTICS_SCHEMA = "ps028-n2-campaign-analytics-v1"
 COMPARATIVE_SCHEMA = "ps028-n2-comparative-research-v1"
 ECDF_BUNDLE_SCHEMA = "ps028-n2-ecdf-bundle-v1"
@@ -117,15 +119,23 @@ def _sanitize_timeline_events(raw_evs: List[Dict[str, Any]], pub_tid: str) -> Tu
         frame_raw = ev.get("frame_number")
         frame_num = int(str(frame_raw).strip()) if frame_raw not in (None, "") else None
 
+        ev_type = str(ev.get("event_type") or "UNKNOWN").strip()
         sanitized_evs.append({
             "event_index": idx,
             "relative_ms": rel_ms,
             "source": source_out,
-            "event_type": ev.get("event_type"),
+            "event_type": ev_type,
             "family": fam_val,
             "stream_id": stream_val,
             "frame_number": frame_num,
-            "details": _sanitize_details(str(ev.get("details") or ""), pub_tid),
+            "details": _sanitize_details(
+                str(ev.get("details") or ""),
+                pub_tid,
+                event_source=source_out,
+                event_type=ev_type,
+                family=fam_val,
+                stream_id=stream_val,
+            ),
         })
 
     return sanitized_evs, time_origin
@@ -164,6 +174,10 @@ PROHIBITED_PATTERNS = (
     re.compile(r"\b10\.0\.[12]\.\d+\b"),
     re.compile(r"2001:db8:[12]::\d+", re.IGNORECASE),
     re.compile(r"AIORI PS-028", re.IGNORECASE),
+    re.compile(r"\b\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+UTC\b"),
+    re.compile(r"\[(?:Parent|\(null\)|Child|Socket Process)\s+\d+:\s*[^\]]+\]"),
+    re.compile(r"\bthis=[0-9a-f]{6,}\b", re.IGNORECASE),
+    re.compile(r"D/nsSocketTransport|E/nsHttp|V/nsHttp|sockettransport=", re.IGNORECASE),
 )
 
 
@@ -177,15 +191,98 @@ def _write_json_strict(path: Path, obj: Any) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _sanitize_details(details: str, pub_tid: str = "[trial]") -> str:
-    if not details:
-        return ""
-    out = details
-    out = re.sub(r"trial-\d{14}-[0-9a-f]+", pub_tid, out, flags=re.IGNORECASE)
-    out = re.sub(r"\b10\.0\.[12]\.\d+\b", "[lab-ipv4]", out)
-    out = re.sub(r"2001:db8:[12]::\d+", "[lab-ipv6]", out, flags=re.IGNORECASE)
-    out = re.sub(r"/home/\S+", "[redacted-path]", out)
-    return out
+_HARNESS_DESCRIPTIONS = {
+    "TRIAL_START": "Harness initiates trial setup",
+    "SCENARIO_APPLIED": "Impairment rules applied",
+    "CAPTURE_START": "Packet capture started",
+    "BROWSER_LAUNCH": "Browser process spawned",
+    "BROWSER_EXIT": "Browser process exited",
+    "CAPTURE_STOP": "Packet capture terminated",
+    "BASELINE_RESTORED": "Network baseline restored",
+    "TRIAL_END": "Trial execution complete",
+}
+
+_FIREFOX_TELEMETRY_DESCRIPTIONS = {
+    "STS_THREAD_INIT": "Socket thread initialized",
+    "nsHttpHandler::Init": "HTTP handler initialized",
+    "nsHttpConnectionMgr::Init": "HTTP connection manager initialized",
+    "nsHttpChannel::Init": "HTTP channel initialized",
+    "nsHttpConnection::Init": "HTTP connection initialized",
+}
+
+_CHROME_NETLOG_DESCRIPTIONS = {
+    "HOST_RESOLVER_MANAGER_REQUEST": "Recorded host resolver event",
+    "URL_REQUEST_START_JOB": "Recorded URL request start job event",
+    "TCP_CONNECT_JOB_CONNECT": "Recorded TCP connect job event",
+    "SOCKET_CONNECT": "Recorded socket connect event",
+    "HTTP_TRANSACTION_SEND_REQUEST": "Recorded HTTP send request event",
+    "HTTP_TRANSACTION_READ_RESPONSE_HEADERS": "Recorded HTTP read response headers event",
+}
+
+
+def _sanitize_details(
+    details: str,
+    pub_tid: str = "[trial]",
+    event_source: str = "UNKNOWN",
+    event_type: str = "UNKNOWN",
+    family: Optional[str] = None,
+    stream_id: Optional[str] = None,
+) -> str:
+    """Construct public event descriptions strictly from allowlisted event types and validated structured fields."""
+    src = event_source if event_source in VALID_EVENT_SOURCES else "UNKNOWN"
+    safe_type = re.sub(r"[^A-Za-z0-9_:\-]", "_", str(event_type or "UNKNOWN"))[:64]
+    fam_str = family if family in VALID_ADDRESS_FAMILIES else None
+    stream_str = str(stream_id).strip() if stream_id not in (None, "") and re.fullmatch(r"\d+", str(stream_id).strip()) else None
+
+    if src == "HARNESS":
+        if event_type in _HARNESS_DESCRIPTIONS:
+            return _HARNESS_DESCRIPTIONS[event_type]
+        return f"Recorded HARNESS event ({safe_type}); raw description withheld."
+
+    if src == "BROWSER_TELEMETRY":
+        if event_type in _FIREFOX_TELEMETRY_DESCRIPTIONS:
+            return _FIREFOX_TELEMETRY_DESCRIPTIONS[event_type]
+        if event_type in _CHROME_NETLOG_DESCRIPTIONS:
+            phase_match = re.search(r"\bphase=(\d+)\b", details or "")
+            base_desc = _CHROME_NETLOG_DESCRIPTIONS[event_type]
+            return f"{base_desc} (phase={phase_match.group(1)})" if phase_match else base_desc
+        return f"Recorded BROWSER_TELEMETRY event ({safe_type}); raw description withheld."
+
+    if src == "PCAP":
+        stream_ctx = f" on stream {stream_str}" if stream_str is not None else ""
+        fam_ctx = f" ({fam_str})" if fam_str is not None else ""
+        if event_type == "TCP_SYN":
+            return f"TCP SYN observed{stream_ctx}{fam_ctx}"
+        if event_type == "TCP_SYNACK":
+            return f"TCP SYN/ACK observed{stream_ctx}{fam_ctx}"
+        if event_type == "TCP_FINAL_ACK":
+            return f"TCP final ACK observed{stream_ctx}{fam_ctx} [ESTABLISHED]"
+        if event_type == "TCP_FIRST_PAYLOAD":
+            return f"First server data payload observed{stream_ctx}{fam_ctx}"
+        if event_type == "TCP_RST":
+            return f"TCP RST observed{stream_ctx}{fam_ctx}"
+        if event_type == "DNS_QUERY":
+            q_match = re.search(r"\bDNS query\s+(AAAA|A)\b.*\bvia\s+(UDP|TCP)\b", details or "")
+            if q_match:
+                return f"DNS query ({q_match.group(1)}) for {pub_tid}.he.test via {q_match.group(2)}"
+            return f"DNS query observed for {pub_tid}.he.test"
+        if event_type == "DNS_RESPONSE":
+            r_match = re.search(r"\bDNS response\s+(NOERROR|NXDOMAIN|SERVFAIL|REFUSED)\b.*?\((\d+)\s+answers?", details or "")
+            if r_match:
+                return f"DNS response {r_match.group(1)} for {pub_tid}.he.test ({r_match.group(2)} answer(s))"
+            return f"DNS response observed for {pub_tid}.he.test"
+        if event_type == "HTTP_GET":
+            p_match = re.search(r"\bHTTP GET\s+(/favicon\.ico|/)\b", details or "")
+            req_path = p_match.group(1) if p_match else "/[redacted]"
+            return f"HTTP GET {req_path}{stream_ctx}"
+        if event_type == "HTTP_RESPONSE_HEADERS":
+            c_match = re.search(r"\bHTTP response\s+(\d{3})\b", details or "")
+            if c_match:
+                return f"HTTP response {c_match.group(1)}{stream_ctx}"
+            return f"HTTP response headers observed{stream_ctx}"
+        return f"Recorded PCAP event ({safe_type}); raw description withheld."
+
+    return f"Recorded {src} event ({safe_type}); raw description withheld."
 
 
 def _make_public_trial_id(short_prefix: str, scenario_id: str, browser: str, repetition: int, incomplete_idx: Optional[int] = None) -> str:
@@ -710,6 +807,7 @@ def build_n2_data_foundation(
 
     registry = {
         "schema_version": REGISTRY_SCHEMA,
+        "original_v1_manifest_sha256": ORIGINAL_V1_MANIFEST_SHA256,
         "predecessor_manifest_sha256": PREDECESSOR_CANDIDATE_MANIFEST_SHA256,
         "comparative_research_path": "comparative_research.json",
         "campaigns": reg_entries,

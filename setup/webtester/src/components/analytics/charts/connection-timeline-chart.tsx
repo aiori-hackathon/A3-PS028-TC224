@@ -7,12 +7,16 @@ interface ConnectionTimelineChartProps {
   trials: HistoricalTrial[];
   globalScenarios: string[];
   globalBrowser: BrowserFilterId;
+  onRequestTrialEvents?: ((trialId: string) => void) | undefined;
+  loadingTrialId?: string | null | undefined;
 }
 
 export const ConnectionTimelineChart: React.FC<ConnectionTimelineChartProps> = ({
   trials,
   globalScenarios,
   globalBrowser,
+  onRequestTrialEvents,
+  loadingTrialId: _loadingTrialId,
 }) => {
   const [selectedTrialId, setSelectedTrialId] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'HARNESS' | 'PCAP' | 'BROWSER_TELEMETRY'>('ALL');
@@ -37,6 +41,13 @@ export const ConnectionTimelineChart: React.FC<ConnectionTimelineChartProps> = (
   const filteredEvents = rawEvents.filter(
     (e) => sourceFilter === 'ALL' || e.source === sourceFilter
   );
+
+  // Lazy-load single trial timeline events in N2 mode when needed
+  useEffect(() => {
+    if (activeTrial && activeTrial.timeline_events.length === 0 && onRequestTrialEvents) {
+      onRequestTrialEvents(activeTrial.trial_id);
+    }
+  }, [activeTrial?.trial_id, activeTrial?.timeline_events.length, onRequestTrialEvents]);
 
   // Clear or reconcile selection when trial or source filter changes
   useEffect(() => {
