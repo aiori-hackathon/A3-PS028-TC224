@@ -3285,6 +3285,9 @@ def start_capture_privileged(
                         pass
                 os.close(log_dir_fd)
 
+            launch_mono_before = time.monotonic_ns()
+            launch_utc_ns = time.time_ns()
+            launch_mono_after = time.monotonic_ns()
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -3294,6 +3297,8 @@ def start_capture_privileged(
                 )
             except Exception as exc:
                 raise PrivilegedHelperError(f"Failed to spawn tcpdump: {exc}")
+            spawn_mono_ns = time.monotonic_ns()
+            spawn_utc_ns = time.time_ns()
         finally:
             # Parent immediately closes its copies of the descriptors after child spawn or on any failure
             if pcap_fp:
@@ -3311,6 +3316,8 @@ def start_capture_privileged(
             # Poll for readiness
             t0 = time.time()
             ready = False
+            readiness_mono_ns: Optional[int] = None
+            readiness_utc_ns: Optional[int] = None
             while time.time() - t0 < readiness_timeout:
                 if proc.poll() is not None:
                     raise PrivilegedHelperError(f"tcpdump terminated prematurely with code {proc.returncode}. Check {log_file}.")
@@ -3318,6 +3325,8 @@ def start_capture_privileged(
                     try:
                         content = log_file.read_text(encoding="utf-8", errors="replace")
                         if "listening on" in content:
+                            readiness_mono_ns = time.monotonic_ns()
+                            readiness_utc_ns = time.time_ns()
                             ready = True
                             break
                     except Exception:
@@ -3370,6 +3379,27 @@ def start_capture_privileged(
                 "filter": bpf_filter,
                 "buffer_size_kb": buffer_size_kb,
                 "start_time": time.time(),
+                "telemetry": {
+                    "launch_anchor": {
+                        "monotonic_before_ns": launch_mono_before,
+                        "utc_epoch_ns": launch_utc_ns,
+                        "monotonic_after_ns": launch_mono_after,
+                        "monotonic_midpoint_ns": (launch_mono_before + launch_mono_after) // 2,
+                        "bracket_width_ns": max(0, launch_mono_after - launch_mono_before),
+                    },
+                    "spawn_observed": {
+                        "monotonic_ns": spawn_mono_ns,
+                        "utc_ns": spawn_utc_ns,
+                        "observation_type": "DIRECT_MEASUREMENT_AFTER_POPEN",
+                    },
+                    "readiness_ack": {
+                        "monotonic_ns": readiness_mono_ns,
+                        "utc_ns": readiness_utc_ns,
+                        "observation_type": "POLLING_OBSERVATION_LOG_MESSAGE",
+                    },
+                    "readiness_ack_monotonic_ns": readiness_mono_ns,
+                    "readiness_confirmed": ready,
+                },
             }
             # Verify JSON serializability: MUST NEVER serialize Popen
             json.dumps(handle)
@@ -3420,12 +3450,24 @@ def _send_pidfd_signal(pidfd: int, sig: int, pid: int) -> bool:
         ) from exc
 
 
+def _decode_wait_status(status: int) -> int:
+    """Convert raw waitpid status to subprocess-style returncode (negative for signals)."""
+    if hasattr(os, "waitstatus_to_exitcode"):
+        return os.waitstatus_to_exitcode(status)
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return -os.WTERMSIG(status)
+    return -1
+
+
 def stop_capture_process_pinned(
     pid: int,
     expected_pcap: Optional[Path] = None,
     timeout: float = 5.0,
     proc_dir: Optional[Path] = None,
-    is_parent: bool = False
+    is_parent: bool = False,
+    telemetry_out: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
     Terminates a capture process enforcing strict pidfd pinning and identity verification order:
@@ -3439,6 +3481,43 @@ def stop_capture_process_pinned(
     if not isinstance(pid, int) or pid <= 0:
         raise PrivilegedHelperError(f"Invalid capture PID: {pid}")
 
+    stop_req_mono = time.monotonic_ns()
+    stop_req_utc = time.time_ns()
+    tel: Dict[str, Any] = telemetry_out if telemetry_out is not None else {}
+    tel.update({
+        "stop_request_monotonic_ns": stop_req_mono,
+        "stop_request": {
+            "monotonic_ns": stop_req_mono,
+            "utc_ns": stop_req_utc,
+            "observation_type": "DIRECT_MEASUREMENT",
+        },
+        "signal_attempts": [],
+        "process_exit_observed": None,
+        "raw_returncode": None,
+        "exit_status_disposition": "TERMINATION_UNVERIFIED",
+        "termination_confirmed": False,
+    })
+
+    def _record_exit(disposition: str, raw_rc: Optional[int] = None) -> None:
+        tel["process_exit_observed"] = {
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "observation_type": "POLLING_OBSERVATION_PIDFD_OR_PROC",
+        }
+        tel["raw_returncode"] = raw_rc
+        tel["termination_confirmed"] = True
+        if raw_rc is not None:
+            if raw_rc == 0:
+                tel["exit_status_disposition"] = "NORMAL_EXIT"
+            elif raw_rc in (-signal.SIGINT, -signal.SIGTERM):
+                tel["exit_status_disposition"] = "EXPECTED_SIGNAL_SHUTDOWN"
+            elif raw_rc == -signal.SIGKILL:
+                tel["exit_status_disposition"] = "FORCED_TERMINATION"
+            else:
+                tel["exit_status_disposition"] = "UNEXPECTED_NONZERO_EXIT"
+        else:
+            tel["exit_status_disposition"] = disposition
+
     is_mock = (
         (proc_dir is not None and str(proc_dir) != "/proc")
         or hasattr(os.kill, "mock_calls")
@@ -3448,9 +3527,19 @@ def stop_capture_process_pinned(
         or hasattr(safe_signal_process, "mock_calls")
     )
 
+    def _try_reap_rc() -> Optional[int]:
+        try:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                return _decode_wait_status(status)
+        except (ChildProcessError, OSError):
+            pass
+        return None
+
     if is_mock:
         # Mock / simulated test environment
         if not _is_alive_proc(pid, proc_dir):
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
 
         if not run_trial.is_safe_capture_process(
@@ -3460,12 +3549,19 @@ def stop_capture_process_pinned(
             expected_pcap=expected_pcap
         ):
             if not _is_alive_proc(pid, proc_dir):
+                _record_exit("ALREADY_EXITED", _try_reap_rc())
                 return True
             raise run_trial.CaptureShutdownError(
                 f"Refusing to signal PID {pid}: belongs to unverified or unrelated process"
             )
 
         # Signal SIGINT
+        tel["signal_attempts"].append({
+            "signal": "SIGINT",
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "delivered": True,
+        })
         safe_signal_process(
             pid,
             signal.SIGINT,
@@ -3475,19 +3571,27 @@ def stop_capture_process_pinned(
             expected_pcap=expected_pcap
         )
 
+        raw_rc: Optional[int] = None
+        last_sig = "SIGINT"
         t0 = time.time()
         exited = False
         while time.time() - t0 < timeout:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except (ChildProcessError, OSError):
-                pass
+            rc_val = _try_reap_rc()
+            if rc_val is not None:
+                raw_rc = rc_val
             if not _is_alive_proc(pid, proc_dir):
                 exited = True
                 break
             time.sleep(0.05)
 
         if not exited:
+            last_sig = "SIGTERM"
+            tel["signal_attempts"].append({
+                "signal": "SIGTERM",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": True,
+            })
             safe_signal_process(
                 pid,
                 signal.SIGTERM,
@@ -3499,16 +3603,22 @@ def stop_capture_process_pinned(
             t_term = time.time()
             term_timeout = min(1.5, max(0.5, timeout / 2.0))
             while time.time() - t_term < term_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc = rc_val
                 if not _is_alive_proc(pid, proc_dir):
                     exited = True
                     break
                 time.sleep(0.05)
 
         if not exited:
+            last_sig = "SIGKILL"
+            tel["signal_attempts"].append({
+                "signal": "SIGKILL",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": True,
+            })
             safe_signal_process(
                 pid,
                 signal.SIGKILL,
@@ -3520,10 +3630,9 @@ def stop_capture_process_pinned(
             t_kill = time.time()
             kill_timeout = min(1.0, max(0.3, timeout / 4.0))
             while time.time() - t_kill < kill_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc = rc_val
                 if not _is_alive_proc(pid, proc_dir):
                     exited = True
                     break
@@ -3533,15 +3642,21 @@ def stop_capture_process_pinned(
             raise run_trial.CaptureShutdownError(
                 f"tcpdump capture process {pid} failed to exit after escalation"
             )
+        _record_exit(
+            "FORCED_TERMINATION" if last_sig == "SIGKILL" else "RAW_EXIT_STATUS_UNAVAILABLE",
+            raw_rc,
+        )
         return True
 
     # Real Linux kernel pidfd lifecycle
     try:
         pidfd = os.pidfd_open(pid, 0)
     except ProcessLookupError:
+        _record_exit("ALREADY_EXITED", _try_reap_rc())
         return True
     except OSError as exc:
         if exc.errno == errno.ESRCH:
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
         raise run_trial.CaptureShutdownError(
             f"Failed to acquire pidfd for PID {pid} (errno={exc.errno}, {os.strerror(exc.errno) if exc.errno else exc}): {exc}"
@@ -3564,6 +3679,7 @@ def stop_capture_process_pinned(
             # Check if process terminated during validation
             still_alive = _send_pidfd_signal(pidfd, 0, pid)
             if not still_alive:
+                _record_exit("ALREADY_EXITED", _try_reap_rc())
                 return True
             raise run_trial.CaptureShutdownError(
                 f"Refusing to signal PID {pid}: belongs to unverified or unrelated process"
@@ -3579,18 +3695,26 @@ def stop_capture_process_pinned(
                 return False
             return not bool(poller.poll(0))
 
+        raw_rc_real: Optional[int] = None
+        last_sig_real = "SIGINT"
         delivered = _send_pidfd_signal(pidfd, signal.SIGINT, pid)
+        tel["signal_attempts"].append({
+            "signal": "SIGINT",
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "delivered": bool(delivered),
+        })
         if not delivered:
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
 
         # Step 4: Wait for exit
         t0 = time.time()
         exited = False
         while time.time() - t0 < timeout:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except (ChildProcessError, OSError):
-                pass
+            rc_val = _try_reap_rc()
+            if rc_val is not None:
+                raw_rc_real = rc_val
             if not _pinned_alive():
                 exited = True
                 break
@@ -3598,17 +3722,24 @@ def stop_capture_process_pinned(
 
         # Step 5: Escalate to SIGTERM using SAME pidfd
         if not exited:
+            last_sig_real = "SIGTERM"
             delivered = _send_pidfd_signal(pidfd, signal.SIGTERM, pid)
+            tel["signal_attempts"].append({
+                "signal": "SIGTERM",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": bool(delivered),
+            })
             if not delivered:
+                _record_exit("RAW_EXIT_STATUS_UNAVAILABLE", _try_reap_rc())
                 return True
 
             t_term = time.time()
             term_timeout = min(1.5, max(0.5, timeout / 2.0))
             while time.time() - t_term < term_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc_real = rc_val
                 if not _pinned_alive():
                     exited = True
                     break
@@ -3616,17 +3747,24 @@ def stop_capture_process_pinned(
 
         # Step 6: Escalate to SIGKILL using SAME pidfd
         if not exited:
+            last_sig_real = "SIGKILL"
             delivered = _send_pidfd_signal(pidfd, signal.SIGKILL, pid)
+            tel["signal_attempts"].append({
+                "signal": "SIGKILL",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": bool(delivered),
+            })
             if not delivered:
+                _record_exit("FORCED_TERMINATION", _try_reap_rc())
                 return True
 
             t_kill = time.time()
             kill_timeout = min(1.0, max(0.3, timeout / 4.0))
             while time.time() - t_kill < kill_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc_real = rc_val
                 if not _pinned_alive():
                     exited = True
                     break
@@ -3637,6 +3775,10 @@ def stop_capture_process_pinned(
                 f"tcpdump capture process {pid} failed to exit after escalation"
             )
 
+        _record_exit(
+            "FORCED_TERMINATION" if last_sig_real == "SIGKILL" else "RAW_EXIT_STATUS_UNAVAILABLE",
+            raw_rc_real,
+        )
         return True
     finally:
         try:
@@ -3777,14 +3919,31 @@ def stop_capture_privileged(
         # In non-batch execution: Popen child PID == ip PID == tcpdump PID
         target_pids = [p for p in (recorded_tcpdump_pid, pid) if isinstance(p, int) and p > 0]
         target_pids = list(dict.fromkeys(target_pids))
+        stop_telemetry: Dict[str, Any] = {
+            "stop_request_monotonic_ns": time.monotonic_ns(),
+            "stop_request": {
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "observation_type": "DIRECT_MEASUREMENT",
+            },
+            "signal_attempts": [],
+            "process_exit_observed": None,
+            "raw_returncode": None,
+            "exit_status_disposition": "RAW_EXIT_STATUS_UNAVAILABLE",
+            "termination_confirmed": False,
+        }
         for p in target_pids:
+            per_pid_tel: Dict[str, Any] = {}
             stop_capture_process_pinned(
                 pid=p,
                 expected_pcap=pcap_file,
                 timeout=timeout,
                 proc_dir=proc_dir,
-                is_parent=(p == pid)
+                is_parent=(p == pid),
+                telemetry_out=per_pid_tel,
             )
+            if per_pid_tel:
+                stop_telemetry = per_pid_tel
 
         # Evidence ownership and permissions were set on the creation descriptor.
         _resolve_and_validate_capture_owner(owner_user, owner_group)
@@ -3796,6 +3955,11 @@ def stop_capture_privileged(
             is_valid, sha256_hex, size, pkt_count, msg = run_trial.validate_pcap_file(pcap_file)
             if not is_valid:
                 raise run_trial.CaptureShutdownError(f"Capture PCAP {pcap_file} is invalid ({msg})")
+            stop_telemetry["pcap_finalized_observed"] = {
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "observation_type": "DIRECT_MEASUREMENT_AFTER_PCAP_VALIDATION",
+            }
             if pid_file and pid_file.is_file():
                 try:
                     pid_file.unlink(missing_ok=True)
@@ -3807,7 +3971,8 @@ def stop_capture_privileged(
                 "pcap_path": str(pcap_file),
                 "sha256": sha256_hex,
                 "size": size,
-                "packet_count": pkt_count
+                "packet_count": pkt_count,
+                "telemetry": stop_telemetry,
             }
 
         if pid_file and pid_file.is_file():
@@ -3816,7 +3981,7 @@ def stop_capture_privileged(
             except Exception:
                 pass
 
-        return {"status": "OK", "stopped": True}
+        return {"status": "OK", "stopped": True, "telemetry": stop_telemetry}
 
 
 def _chown_file(path: Union[str, Path], user: str, group: Optional[Union[str, int]] = None) -> None:

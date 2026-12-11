@@ -805,6 +805,8 @@ class CaptureProcess:
         self._ps028_log_file = Path(log_file) if log_file else None
         self._ps028_handle = handle or {}
         self._ps028_start_time = start_time
+        self._ps028_start_telemetry: Optional[Dict[str, Any]] = (handle or {}).get("telemetry")
+        self._ps028_stop_telemetry: Optional[Dict[str, Any]] = None
         self.returncode: Optional[int] = None
         l_ident = get_process_identity(pid)
         self._ps028_leader_starttime = l_ident.get("starttime") if (l_ident and l_ident.get("valid", True)) else None
@@ -1075,7 +1077,9 @@ def stop_packet_capture(
             if not res.get("status") == "OK":
                 raise CaptureShutdownError(f"Privileged capture stop failed: {res}")
             if isinstance(proc, CaptureProcess):
-                proc.returncode = 0
+                proc._ps028_stop_telemetry = res.get("telemetry")
+                if isinstance(res.get("telemetry"), dict) and "raw_returncode" in res["telemetry"]:
+                    proc.returncode = res["telemetry"].get("raw_returncode")
             return True
         except priv_helper.PrivilegedHelperError as exc:
             raise CaptureShutdownError(f"Privileged capture stop error: {exc}")
@@ -1097,7 +1101,9 @@ def stop_packet_capture(
             if not res.get("status") == "OK":
                 raise CaptureShutdownError(f"Privileged capture stop failed: {res}")
             if isinstance(proc, CaptureProcess):
-                proc.returncode = 0
+                proc._ps028_stop_telemetry = res.get("telemetry")
+                if isinstance(res.get("telemetry"), dict) and "raw_returncode" in res["telemetry"]:
+                    proc.returncode = res["telemetry"].get("raw_returncode")
             return True
         except priv_helper.PrivilegedHelperError as exc:
             raise CaptureShutdownError(f"Privileged capture stop error: {exc}")
@@ -1825,6 +1831,12 @@ def parse_tcpdump_drop_statistics(log_source: Union[str, Path]) -> Dict[str, Any
         "capture_loss": capture_loss,
         "capture_loss_message": loss_msg
     }
+
+
+def parse_tcpdump_drop_statistics_v2(log_source: Union[str, Path, None]) -> Dict[str, Any]:
+    """Versioned N3.1-A drop-statistics parser retaining null for missing/malformed counters."""
+    import lab.capture_telemetry as capture_telemetry
+    return capture_telemetry.parse_tcpdump_drop_statistics_v2(log_source)
 
 
 def parse_chromium_netlog(netlog_path: Union[str, Path], target_url: Optional[str] = None) -> Dict[str, Any]:
@@ -5859,6 +5871,11 @@ def run_trial(
 
     start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t_start = time.time()
+    import lab.capture_telemetry as capture_telemetry
+    start_clock_anchor = capture_telemetry.sample_clock_anchor()
+    lifecycle_events: Dict[str, Any] = {}
+    helper_start_telemetry: Optional[Dict[str, Any]] = None
+    helper_stop_telemetry: Optional[Dict[str, Any]] = None
 
     target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not is_simulation)
 
@@ -5960,6 +5977,11 @@ def run_trial(
                 if not is_simulation:
                     # 4. Start Packet Capture (tcpdump) in ps028-cl namespace
                     capture_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    lifecycle_events["capture_init_request"] = {
+                        "monotonic_ns": time.monotonic_ns(),
+                        "utc_ns": time.time_ns(),
+                        "observation_type": "DIRECT_MEASUREMENT",
+                    }
                     cap_iface = capture_interface or CLIENT_CAPTURE_INTERFACE
                     cap_filter = capture_filter or DEFAULT_BPF_FILTER
                     cap_buf_kb = capture_buffer_kb if capture_buffer_kb is not None else DEFAULT_CAPTURE_BUFFER_KB
@@ -5974,6 +5996,10 @@ def run_trial(
                         caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
                         lock_file=target_lock
                     )
+                    if isinstance(tcpdump_proc, CaptureProcess):
+                        helper_start_telemetry = tcpdump_proc._ps028_start_telemetry
+                    elif isinstance(tcpdump_proc, dict):
+                        helper_start_telemetry = tcpdump_proc.get("telemetry")
 
                     # Confirm capture readiness before browser launch
                     confirm_capture_ready(tcpdump_proc, tcpdump_log)
@@ -5982,6 +6008,11 @@ def run_trial(
 
                 # 5. Run Genuine Browser (or overridden test command)
                 browser_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                lifecycle_events["browser_launch_boundary"] = {
+                    "monotonic_ns": time.monotonic_ns(),
+                    "utc_ns": time.time_ns(),
+                    "observation_type": "DIRECT_MEASUREMENT",
+                }
                 browser_result = run_browser(
                     browser_name=bname,
                     browser_path=bpath,
@@ -5995,9 +6026,19 @@ def run_trial(
                     raw_cmd_override=raw_cmd_override
                 )
                 browser_end_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                lifecycle_events["browser_completion_boundary"] = {
+                    "monotonic_ns": time.monotonic_ns(),
+                    "utc_ns": time.time_ns(),
+                    "observation_type": "DIRECT_MEASUREMENT",
+                }
 
                 # 6. Stop Packet Capture (if started)
                 if tcpdump_proc is not None:
+                    lifecycle_events["capture_stop_request"] = {
+                        "monotonic_ns": time.monotonic_ns(),
+                        "utc_ns": time.time_ns(),
+                        "observation_type": "DIRECT_MEASUREMENT",
+                    }
                     try:
                         stop_packet_capture(
                             tcpdump_proc,
@@ -6006,6 +6047,8 @@ def run_trial(
                             caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
                             lock_file=target_lock
                         )
+                        if isinstance(tcpdump_proc, CaptureProcess):
+                            helper_stop_telemetry = tcpdump_proc._ps028_stop_telemetry
                     except Exception as cse:
                         capture_shutdown_unconfirmed = True
                         capture_shutdown_error = str(cse)
@@ -6172,6 +6215,7 @@ def run_trial(
         # 8. Validate and Dissect Packet Capture
         pcap_valid, pcap_sha256, pcap_size, pkt_count, pcap_msg = validate_pcap_file(pcap_path)
         drop_stats = parse_tcpdump_drop_statistics(tcpdump_log)
+        drop_stats_v2 = capture_telemetry.parse_tcpdump_drop_statistics_v2(tcpdump_log)
         dissection = dissect_pcap(pcap_path, target_hostname=hostname, pcap_sha256=pcap_sha256)
 
         # Update HTTP outcome with evidence from packet dissection or browser instrumentation
@@ -6378,6 +6422,49 @@ def run_trial(
 
         end_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         total_duration_ms = round((time.time() - t_start) * 1000.0, 2)
+        end_clock_anchor = capture_telemetry.sample_clock_anchor()
+        runtime_prov = capture_telemetry.collect_runtime_provenance(
+            browser_name=bname,
+            browser_executable=bpath,
+            browser_version_observed=bver,
+            repo_root=REPO_ROOT,
+            query_tools=not is_simulation,
+        )
+        tshark_ver_live = (
+            runtime_prov.get("tools", {}).get("tshark", {}).get("version_output")
+            or "unknown"
+        )
+        tcpdump_ver_live = (
+            runtime_prov.get("tools", {}).get("tcpdump", {}).get("version_output")
+            or "unknown"
+        )
+        ts_support = capture_telemetry.inspect_capture_timestamp_support(
+            tcpdump_path=runtime_prov.get("tools", {}).get("tcpdump", {}).get("resolved_path"),
+            interface=None if is_simulation else (capture_interface or CLIENT_CAPTURE_INTERFACE),
+        )
+        telemetry_v2 = capture_telemetry.build_capture_telemetry_v2(
+            recorder_id=f"{CLIENT_NETNS}:{capture_interface or CLIENT_CAPTURE_INTERFACE}:tcpdump",
+            netns=CLIENT_NETNS,
+            interface="simulation" if is_simulation else (capture_interface or CLIENT_CAPTURE_INTERFACE),
+            capture_filter="simulation" if is_simulation else (capture_filter or DEFAULT_BPF_FILTER),
+            is_simulation=is_simulation,
+            lifecycle_events=lifecycle_events,
+            start_anchor=start_clock_anchor,
+            end_anchor=end_clock_anchor,
+            helper_start_telemetry=helper_start_telemetry,
+            helper_stop_telemetry=helper_stop_telemetry,
+            drop_stats_v2=drop_stats_v2,
+            artifact_validation={
+                "pcap_path": _serialize_evidence_path(pcap_path),
+                "pcap_sha256": pcap_sha256,
+                "pcap_size_bytes": pcap_size,
+                "packet_count": pkt_count,
+                "pcap_valid": pcap_valid,
+                "validation_message": pcap_msg,
+            },
+            runtime_provenance=runtime_prov,
+            timestamp_support=ts_support,
+        )
 
         # 10. Assemble Complete Versioned Result
         scenarios_cfg = impair.load_scenarios_config(DEFAULT_SCENARIOS_PATH)
@@ -6426,11 +6513,13 @@ def run_trial(
             "dns_metrics": dissection.get("dns_metrics", {}),
             "evidence_provenance": {
                 "vantage_point": "ps028-cl:ps028-cl-rt",
-                "tshark_version": "4.2.2",
-                "tcpdump_version": "4.99.4",
+                "tshark_version": tshark_ver_live,
+                "tcpdump_version": tcpdump_ver_live,
                 "parser_version": SCHEMA_VERSION,
                 "dissector_flags": ["-o", "tcp.relative_sequence_numbers:FALSE"],
             },
+            "capture_telemetry_version": telemetry_v2["schema_version"],
+            "capture_telemetry": telemetry_v2,
             "dns_observations": dissection.get("dns", {"queries": [], "responses": []}),
             "network_observations": {
                 "ipv6_attempt": classification["ipv6_attempt"],
