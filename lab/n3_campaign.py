@@ -675,7 +675,8 @@ def validate_n3_calibration_manifest(
     if helper_info is not None:
         if ih.get("release_sha") != helper_info.get("release_sha"):
             reasons.append("Calibration manifest installed_helper.release_sha mismatch")
-        if helper_info.get("installed_sha256") and ih.get("helper_sha256") != helper_info.get("installed_sha256"):
+        installed_sha = helper_info.get("installed_sha256") or (helper_info.get("helper_executable") or {}).get("sha256")
+        if installed_sha and ih.get("helper_sha256") != installed_sha:
             reasons.append("Calibration manifest installed_helper.helper_sha256 mismatch")
 
     he = calibration_manifest.get("host_environment") or {}

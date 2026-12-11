@@ -1240,6 +1240,115 @@ class TestPartnerPreflight(unittest.TestCase):
         self.assertIsNone(p_single["browsers"]["firefox"]["launcher_type"])
         self.assertEqual(p_single["browsers"]["firefox"]["candidate_elf_executable"], str(stub_elf))
 
+    def test_get_helper_deployment_status_privileged_verify_installation_delegation(self):
+        """
+        Verify ordinary-user get_helper_deployment_status() consumes restricted
+        `sudo -n ... verify-installation` when helper binary is 0o750 unreadable,
+        and fails closed on missing privilege, timeout, malformed JSON, or mismatch.
+        """
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        tmp = Path(tempfile.mkdtemp(prefix="ps028_priv_status_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        h_path = tmp / "privileged_helper.py"
+        h_path.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        h_path.chmod(0o750)
+        mf_path = tmp / "deployment_manifest.json"
+        rel_sha = "a" * 40
+        h_sha = "b" * 64
+        mf_path.write_text(json.dumps({
+            "release_sha": rel_sha,
+            "file_count": 14,
+            "files": [{"path": "privileged_helper.py", "sha256": h_sha, "mode": "0750"}],
+        }), encoding="utf-8")
+        sudo_path = tmp / "ps028-helper"
+        sudo_path.write_text("# sudoers\n", encoding="utf-8")
+
+        real_is_file = Path.is_file
+        real_stat = Path.stat
+        real_read_bytes = Path.read_bytes
+        real_read_text = Path.read_text
+
+        def _map_p(self_p):
+            s = str(self_p)
+            if s == "/usr/local/libexec/ps028/privileged_helper.py":
+                return h_path
+            if s == "/usr/local/libexec/ps028/deployment_manifest.json":
+                return mf_path
+            if s == "/etc/sudoers.d/ps028-helper":
+                return sudo_path
+            return self_p
+
+        def _is_file(self_p):
+            return real_is_file(_map_p(self_p))
+
+        def _stat(self_p, *a, **kw):
+            return real_stat(_map_p(self_p), *a, **kw)
+
+        def _read_bytes(self_p):
+            if str(self_p) == "/usr/local/libexec/ps028/privileged_helper.py":
+                raise PermissionError(13, "Permission denied", str(self_p))
+            return real_read_bytes(_map_p(self_p))
+
+        def _read_text(self_p, *a, **kw):
+            return real_read_text(_map_p(self_p), *a, **kw)
+
+        with patch.object(partner_preflight, "get_checkout_sha", return_value=rel_sha), \
+             patch("pathlib.Path.is_file", new=_is_file), \
+             patch("pathlib.Path.stat", new=_stat), \
+             patch("pathlib.Path.read_bytes", new=_read_bytes), \
+             patch("pathlib.Path.read_text", new=_read_text):
+            # 1. Valid verify-installation response -> INTEGRITY_VERIFIED and deployment_ready=True
+            ok_proc = MagicMock(returncode=0, stdout=json.dumps({
+                "status": "OK", "action": "verify-installation",
+                "integrity_verified": True, "installed_files_verified": True,
+                "verified_file_count": 14, "helper_sha256": h_sha, "release_sha": rel_sha,
+            }))
+            with patch("subprocess.run", return_value=ok_proc), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_ok = partner_preflight.get_helper_deployment_status()
+            self.assertTrue(st_ok["deployment_ready"], st_ok)
+            self.assertEqual(st_ok["helper_integrity_status"], partner_preflight.INTEGRITY_VERIFIED)
+            self.assertEqual(st_ok["helper_executable"]["sha256"], h_sha)
+
+            # 2. Missing sudo privilege (rc=1) -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            fail_proc = MagicMock(returncode=1, stdout="")
+            with patch("subprocess.run", return_value=fail_proc), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_unauth = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_unauth["deployment_ready"])
+            self.assertEqual(st_unauth["helper_integrity_status"], partner_preflight.INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED)
+
+            # 3. Timeout -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("sudo", 5.0)), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_to = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_to["deployment_ready"])
+            self.assertEqual(st_to["helper_integrity_status"], partner_preflight.INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED)
+
+            # 4. Malformed JSON -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            bad_json = MagicMock(returncode=0, stdout="{not-json")
+            with patch("subprocess.run", return_value=bad_json), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_bad = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_bad["deployment_ready"])
+
+            # 5. Hash mismatch -> INTEGRITY_FAILED
+            bad_hash = MagicMock(returncode=0, stdout=json.dumps({
+                "status": "OK", "action": "verify-installation",
+                "integrity_verified": True, "installed_files_verified": True,
+                "verified_file_count": 14, "helper_sha256": "f" * 64, "release_sha": rel_sha,
+            }))
+            with patch("subprocess.run", return_value=bad_hash), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_hash = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_hash["deployment_ready"])
+            self.assertEqual(st_hash["helper_integrity_status"], partner_preflight.INTEGRITY_FAILED)
+
 
 if __name__ == "__main__":
     unittest.main()

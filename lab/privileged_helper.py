@@ -2420,6 +2420,114 @@ def check_sudo_authorization(
         }
 
 
+def verify_installation_privileged(
+    *,
+    target_dir: Optional[Path] = None,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """
+    Read-only privileged verification of the installed helper, its 14-file module
+    inventory, and deployment_manifest.json. Never imports development-worktree code.
+    """
+    import hashlib
+    import stat
+
+    base_dir = Path(target_dir) if target_dir is not None else INSTALLED_HELPER_PATH.parent
+    manifest_path = base_dir / "deployment_manifest.json"
+    errors: List[str] = []
+
+    def _fail(msg: str, release_sha: Optional[str] = None, helper_sha: Optional[str] = None) -> Dict[str, Any]:
+        errors.append(msg)
+        return {
+            "status": "ERROR",
+            "action": "verify-installation",
+            "integrity_verified": False,
+            "helper_integrity_status": "INTEGRITY_FAILED",
+            "release_sha": release_sha,
+            "helper_sha256": helper_sha,
+            "manifest_sha256": None,
+            "installed_files_verified": False,
+            "verified_file_count": 0,
+            "errors": errors,
+        }
+
+    try:
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            return _fail(f"Missing or symlink deployment manifest: {manifest_path}")
+        st_mf = manifest_path.stat()
+        if (st_mf.st_mode & 0o777) != 0o644:
+            return _fail(f"Manifest mode is {oct(st_mf.st_mode & 0o777)}, expected 0o644")
+        if not is_test_fixture and (st_mf.st_uid != 0 or st_mf.st_gid != 0):
+            return _fail("Manifest not owned by root:root")
+        mf_bytes = manifest_path.read_bytes()
+        manifest_sha = hashlib.sha256(mf_bytes).hexdigest()
+        data = json.loads(mf_bytes.decode("utf-8"))
+    except Exception as exc:
+        return _fail(f"Failed reading deployment manifest: {exc}")
+
+    if not isinstance(data, dict):
+        return _fail("Deployment manifest is not a JSON object")
+
+    release_sha = data.get("release_sha")
+    if not isinstance(release_sha, str) or len(release_sha) != 40 or not all(c in "0123456789abcdef" for c in release_sha):
+        return _fail(f"Invalid release_sha in manifest: {release_sha!r}")
+
+    files = data.get("files")
+    if not isinstance(files, list) or len(files) != 14 or data.get("file_count") != 14:
+        return _fail("Invalid installed files inventory in manifest (expected 14 files)", release_sha=release_sha)
+
+    helper_sha: Optional[str] = None
+    verified_count = 0
+    base_resolved = base_dir.resolve()
+    for entry in files:
+        if not isinstance(entry, dict):
+            return _fail("Malformed file entry in manifest", release_sha=release_sha)
+        rel_path = entry.get("path")
+        exp_sha = entry.get("sha256")
+        exp_mode = entry.get("mode")
+        if (
+            not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts
+            or not isinstance(exp_sha, str) or len(exp_sha) != 64
+            or not isinstance(exp_mode, str)
+        ):
+            return _fail(f"Malformed manifest entry: {entry!r}", release_sha=release_sha)
+        fpath = base_dir / rel_path
+        if fpath.is_symlink() or not fpath.is_file():
+            return _fail(f"Missing or symlink installed file: {rel_path}", release_sha=release_sha)
+        try:
+            if fpath.resolve().parent != base_resolved and base_resolved not in fpath.resolve().parents:
+                return _fail(f"Installed file escapes target_dir: {rel_path}", release_sha=release_sha)
+            st_f = fpath.stat()
+            if (st_f.st_mode & 0o777) != int(exp_mode, 8):
+                return _fail(f"Mode mismatch on {rel_path}: {oct(st_f.st_mode & 0o777)} != {exp_mode}", release_sha=release_sha)
+            if not is_test_fixture and st_f.st_uid != 0:
+                return _fail(f"Installed file not owned by root: {rel_path}", release_sha=release_sha)
+            actual_sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
+        except Exception as exc:
+            return _fail(f"Failed verifying {rel_path}: {exc}", release_sha=release_sha)
+        if actual_sha != exp_sha:
+            return _fail(f"SHA-256 mismatch on {rel_path}", release_sha=release_sha, helper_sha=helper_sha)
+        if rel_path == "privileged_helper.py":
+            helper_sha = actual_sha
+        verified_count += 1
+
+    if not helper_sha:
+        return _fail("privileged_helper.py missing from manifest", release_sha=release_sha)
+
+    return {
+        "status": "OK",
+        "action": "verify-installation",
+        "integrity_verified": True,
+        "helper_integrity_status": "INTEGRITY_VERIFIED",
+        "release_sha": release_sha,
+        "helper_sha256": helper_sha,
+        "manifest_sha256": manifest_sha,
+        "installed_files_verified": True,
+        "verified_file_count": verified_count,
+        "errors": [],
+    }
+
+
 def is_sudo_available() -> bool:
     """Convenience boolean check for sudo -n availability."""
     return check_sudo_authorization()["authorized"]
@@ -7259,6 +7367,8 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
         )
     elif args.action == "check-auth":
         return check_sudo_authorization(is_test_fixture=is_test_fixture)
+    elif args.action == "verify-installation":
+        return verify_installation_privileged(is_test_fixture=is_test_fixture)
     elif args.action == "setup-s5-counters":
         return setup_s5_counters_privileged(
             client_ip=args.client_ip,
@@ -7447,9 +7557,9 @@ def run_helper_action(
                 "Internal workers are executed exclusively by the root measure-s5 coordinator."
             )
         argv = [str(action)] + [str(a) for a in (extra_args or [])]
-        if caller_holds_lock and "--caller-holds-lock" not in argv and action not in ("check-auth", "measure-s5-worker"):
+        if caller_holds_lock and "--caller-holds-lock" not in argv and action not in ("check-auth", "verify-installation", "measure-s5-worker"):
             argv.append("--caller-holds-lock")
-        if lock_file and "--lock-file" not in argv and action not in ("check-auth", "measure-s5-worker"):
+        if lock_file and "--lock-file" not in argv and action not in ("check-auth", "verify-installation", "measure-s5-worker"):
             argv.extend(["--lock-file", str(lock_file)])
 
         parser = build_parser()
@@ -7478,7 +7588,7 @@ def run_helper_action(
         )
     cmd = ["sudo", "-n", str(target_python), "-I", str(target_helper), action]
 
-    if action not in ("check-auth", "measure-s5-worker"):
+    if action not in ("check-auth", "verify-installation", "measure-s5-worker"):
         if caller_holds_lock and (not extra_args or "--caller-holds-lock" not in extra_args):
             cmd.append("--caller-holds-lock")
         if lock_file and (not extra_args or "--lock-file" not in extra_args):
@@ -7671,6 +7781,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # check-auth
     subparsers.add_parser("check-auth", help="Verify sudo authorization")
+
+    # verify-installation
+    subparsers.add_parser("verify-installation", help="Read-only integrity verification of installed helper and 14-file manifest")
 
     # setup-s5-counters
     p_setup_s5 = subparsers.add_parser("setup-s5-counters", help="Configure router S5 nftables counters")

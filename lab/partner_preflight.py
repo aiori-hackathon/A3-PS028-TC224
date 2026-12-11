@@ -1078,6 +1078,49 @@ def get_helper_deployment_status(
             manifest_error = "Manifest lacks both 'files' array and top-level 'helper_sha256'"
 
     # 1. Independent Helper Integrity Determination
+    if (
+        helper_installed
+        and helper_permission_denied
+        and helper_path_override is None
+        and manifest_path_override is None
+        and checkout_sha_override is None
+    ):
+        try:
+            proc_priv = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", "-I", str(helper_path), "verify-installation"],
+                capture_output=True, text=True, timeout=5.0,
+            )
+            if proc_priv.returncode == 0 and proc_priv.stdout.strip():
+                priv_res = json.loads(proc_priv.stdout.strip())
+                if (
+                    isinstance(priv_res, dict)
+                    and priv_res.get("status") == "OK"
+                    and priv_res.get("action") == "verify-installation"
+                    and priv_res.get("integrity_verified") is True
+                    and priv_res.get("installed_files_verified") is True
+                    and priv_res.get("verified_file_count") == 14
+                    and isinstance(priv_res.get("helper_sha256"), str)
+                    and re.match(r'^[0-9a-f]{64}$', priv_res["helper_sha256"])
+                    and isinstance(priv_res.get("release_sha"), str)
+                    and re.match(r'^[0-9a-f]{40}$', priv_res["release_sha"])
+                ):
+                    if (
+                        manifest_installed
+                        and manifest_error is None
+                        and expected_helper_sha is not None
+                        and manifest_release_sha is not None
+                        and priv_res["helper_sha256"] == expected_helper_sha
+                        and priv_res["release_sha"] == manifest_release_sha
+                    ):
+                        helper_sha256 = priv_res["helper_sha256"]
+                        helper_permission_denied = False
+                        helper_read_error = None
+                    else:
+                        helper_permission_denied = False
+                        helper_sha256 = priv_res["helper_sha256"]
+        except Exception:
+            pass
+
     if not helper_installed:
         helper_integrity_status = INTEGRITY_NOT_INSTALLED
     elif helper_permission_denied:

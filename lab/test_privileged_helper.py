@@ -3839,7 +3839,7 @@ class TestPartnerPrivilegedHelperIntegration(unittest.TestCase):
         parser = priv_helper.build_parser()
         expected_subcommands = {
             "apply-scenario", "apply-n3-impairment", "restore-baseline", "apply-dns", "restore-dns",
-            "verify-baseline", "start-capture", "stop-capture", "check-auth",
+            "verify-baseline", "start-capture", "stop-capture", "check-auth", "verify-installation",
             "setup-s5-counters", "read-s5-counters", "measure-s5", "measure-s5-worker",
             "probe-dns", "probe-ping", "probe-http", "probe-tcp-connect",
             "launch-snap-browser", "start-nginx", "stop-nginx", "status-nginx",
@@ -7562,6 +7562,83 @@ with c.acquire_lab_lock(lock_path=lf):
             self.assertEqual(proc_dead.returncode, 143)
         finally:
             srv.close()
+
+
+class TestVerifyInstallationPrivileged(unittest.TestCase):
+    def test_verify_installation_14_files_valid_and_fail_closed_cases(self):
+        import hashlib
+        import json
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        tmp = Path(tempfile.mkdtemp(prefix="ps028_verify_inst_"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "lab").mkdir()
+
+        rel_files = [
+            ("privileged_helper.py", "0750"),
+            ("lab/__init__.py", "0644"),
+            ("lab/analyze.py", "0644"),
+            ("lab/cl_resolv.conf", "0644"),
+            ("lab/concurrency.py", "0644"),
+            ("lab/dns_config.json", "0644"),
+            ("lab/dns_server.py", "0750"),
+            ("lab/identity.py", "0644"),
+            ("lab/impair.py", "0644"),
+            ("lab/nginx_server.conf", "0644"),
+            ("lab/run_trial.py", "0644"),
+            ("lab/scenarios.yaml", "0644"),
+            ("lab/capture_telemetry.py", "0644"),
+            ("lab/extra_mod.py", "0644"),
+        ]
+        entries = []
+        for rel, mode_str in rel_files:
+            p = tmp / rel
+            p.write_text(f"# {rel}\n", encoding="utf-8")
+            p.chmod(int(mode_str, 8))
+            entries.append({
+                "path": rel,
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                "mode": mode_str,
+            })
+
+        mf = tmp / "deployment_manifest.json"
+        mf_data = {
+            "release_sha": "a" * 40,
+            "target_dir": str(tmp),
+            "file_count": 14,
+            "files": entries,
+        }
+        mf.write_text(json.dumps(mf_data), encoding="utf-8")
+        mf.chmod(0o644)
+
+        res = priv_helper.verify_installation_privileged(target_dir=tmp, is_test_fixture=True)
+        self.assertEqual(res["status"], "OK", res)
+        self.assertTrue(res["integrity_verified"])
+        self.assertTrue(res["installed_files_verified"])
+        self.assertEqual(res["verified_file_count"], 14)
+        self.assertEqual(res["release_sha"], "a" * 40)
+
+        # Tampered file -> ERROR
+        (tmp / "lab/run_trial.py").write_text("# tampered\n", encoding="utf-8")
+        res_tamper = priv_helper.verify_installation_privileged(target_dir=tmp, is_test_fixture=True)
+        self.assertEqual(res_tamper["status"], "ERROR")
+        self.assertFalse(res_tamper["integrity_verified"])
+
+        # Restore and test bad mode
+        (tmp / "lab/run_trial.py").write_text("# lab/run_trial.py\n", encoding="utf-8")
+        (tmp / "lab/run_trial.py").chmod(0o777)
+        res_mode = priv_helper.verify_installation_privileged(target_dir=tmp, is_test_fixture=True)
+        self.assertEqual(res_mode["status"], "ERROR")
+        self.assertFalse(res_mode["integrity_verified"])
+
+        # Restore and test symlink rejection
+        (tmp / "lab/run_trial.py").unlink()
+        (tmp / "lab/run_trial.py").symlink_to(tmp / "lab/impair.py")
+        res_sym = priv_helper.verify_installation_privileged(target_dir=tmp, is_test_fixture=True)
+        self.assertEqual(res_sym["status"], "ERROR")
+        self.assertFalse(res_sym["integrity_verified"])
 
 
 if __name__ == "__main__":

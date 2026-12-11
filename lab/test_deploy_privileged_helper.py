@@ -651,7 +651,7 @@ TIMESTAMP=1794900000
         self.assertEqual(run_res.returncode, 0, run_res.stderr)
         for expected_action in [
             "apply-scenario", "apply-n3-impairment", "restore-baseline", "apply-dns", "restore-dns",
-            "verify-baseline", "start-capture", "stop-capture", "check-auth",
+            "verify-baseline", "start-capture", "stop-capture", "check-auth", "verify-installation",
             "setup-s5-counters", "read-s5-counters", "measure-s5",
             "launch-snap-browser", "start-nginx", "stop-nginx", "status-nginx",
             "start-dns", "stop-dns", "status-dns", "reload-dns"
@@ -5747,6 +5747,12 @@ class TestRootLevelPycacheCompatibility(TestDeployPrivilegedHelperTransactional)
         )
         # Must appear in both visudo pre-validation heredoc and staged sudoers heredoc
         self.assertEqual(script_text.count(expected_rule), 2)
+        expected_verify_rule = (
+            "PS028_OPERATOR ALL=(root) NOPASSWD: "
+            "/usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py verify-installation"
+        )
+        self.assertEqual(script_text.count(expected_verify_rule), 2)
+        self.assertNotIn("verify-installation *", script_text)
 
         # Ensure pre-validation and staged sudoers rule sets match line-for-line
         pre_block = script_text.split("if ! visudo -cf /dev/stdin << EOF", 1)[1].split("EOF", 1)[0]
