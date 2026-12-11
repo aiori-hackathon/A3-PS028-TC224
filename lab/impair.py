@@ -1700,6 +1700,39 @@ def verify_n3_nftables_readback(
     }
 
 
+def verify_n3_nftables_absent(raw_json_output: str) -> Dict[str, Any]:
+    """
+    Verify absence of project table `inet ps028_impair` from `nft -j list tables`
+    JSON output. Distinguishes confirmed absence from command/permission/parse
+    failures and unexpected table presence (fail-closed).
+    """
+    if not isinstance(raw_json_output, str) or not raw_json_output.strip():
+        raise ImpairmentError("Empty or unavailable nftables table-inventory JSON readback")
+    try:
+        parsed = json.loads(raw_json_output)
+    except json.JSONDecodeError as exc:
+        raise ImpairmentError(f"Malformed nftables table-inventory JSON readback: {exc}") from exc
+
+    entries = parsed.get("nftables") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        raise ImpairmentError("nftables table-inventory JSON readback missing 'nftables' list")
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        tbl = entry.get("table")
+        if isinstance(tbl, dict) and tbl.get("family") == NFT_FAMILY and tbl.get("name") == NFT_TABLE_NAME:
+            raise ImpairmentError(
+                f"nftables readback mismatch: unexpected table {NFT_FAMILY} {NFT_TABLE_NAME} present"
+            )
+
+    return {
+        "verified": True,
+        "table_absent": True,
+        "method": "nft_j_list_tables",
+    }
+
+
 def build_n3_impairment_evidence(
     *,
     params: Dict[str, int],

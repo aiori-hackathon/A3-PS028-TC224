@@ -5846,6 +5846,8 @@ def run_trial(
     coordinator: Optional[Any] = None,
     raw_cmd_override: Optional[List[str]] = None,
     cleanup_outcome: Optional[Dict[str, Any]] = None,
+    n3_params: Optional[Dict[str, Any]] = None,
+    n3_include_counters: bool = True,
 ) -> Dict[str, Any]:
     """
     Executes one complete integrated measurement trial:
@@ -5865,9 +5867,19 @@ def run_trial(
     outcome.update(restoration_required=False, restoration_attempted=False, scenario_restored=None,
                    baseline_verification_attempted=False, baseline_verified=None, profile_cleaned=None,
                    capture_stopped=None, errors=[])
-    sc_clean = scenario_id.upper()
-    if sc_clean not in ALLOWED_SCENARIOS:
-        raise ValueError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
+    n3_validated_params: Optional[Dict[str, int]] = None
+    n3_condition_id: Optional[str] = None
+    n3_impairment_evidence: Optional[Dict[str, Any]] = None
+    n3_counter_evidence: Optional[Dict[str, Any]] = None
+    n3_pre_counters: Optional[Dict[str, Any]] = None
+    if n3_params is not None:
+        n3_validated_params = impair.validate_n3_parameters(n3_params)
+        n3_condition_id, _, _ = impair.canonical_n3_condition_id(n3_validated_params)
+        sc_clean = n3_condition_id
+    else:
+        sc_clean = scenario_id.upper()
+        if sc_clean not in ALLOWED_SCENARIOS:
+            raise ValueError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
 
     start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t_start = time.time()
@@ -5963,14 +5975,41 @@ def run_trial(
                 )
 
             outcome["restoration_required"] = True
-            # 3. Apply scenario in-process
-            impair.apply_scenario(
-                sc_clean,
-                scenarios_path=DEFAULT_SCENARIOS_PATH,
-                dry_run=is_simulation,
-                lock_file=target_lock,
-                lock_timeout=lock_timeout
-            )
+            # 3. Apply scenario or parameterized N3 impairment
+            if n3_validated_params is not None:
+                n3_impairment_evidence = impair.apply_n3_impairment(
+                    n3_validated_params,
+                    dry_run=is_simulation,
+                    lock_file=target_lock,
+                    lock_timeout=lock_timeout,
+                    include_counters=n3_include_counters,
+                )
+                if not is_simulation and n3_impairment_evidence.get("verification_status") != "CONFIGURED_AND_READBACK_VERIFIED":
+                    raise TrialExecutionError(
+                        f"N3 impairment readback not verified: {n3_impairment_evidence.get('verification_status')}"
+                    )
+                if not is_simulation and n3_include_counters:
+                    try:
+                        import lab.privileged_helper as priv_helper
+                        if os.geteuid() == 0:
+                            pre_ctr = priv_helper.read_s5_counters_privileged(caller_holds_lock=True, lock_file=target_lock)
+                        else:
+                            pre_ctr = priv_helper.run_helper_action("read-s5-counters", caller_holds_lock=True, lock_file=target_lock)
+                        n3_pre_counters = {
+                            "status": "COLLECTED_PRE_BROWSER",
+                            "counters": {k: pre_ctr.get(k) for k in ("syn_total", "syn_dropped", "syn_not_dropped")},
+                            "collected_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        }
+                    except Exception as pre_exc:
+                        n3_pre_counters = {"status": "UNAVAILABLE_PRE_BROWSER", "counters": None, "reason": str(pre_exc)}
+            else:
+                impair.apply_scenario(
+                    sc_clean,
+                    scenarios_path=DEFAULT_SCENARIOS_PATH,
+                    dry_run=is_simulation,
+                    lock_file=target_lock,
+                    lock_timeout=lock_timeout
+                )
             scenario_applied_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
             if not is_simulation or raw_cmd_override is not None:
@@ -6058,6 +6097,73 @@ def run_trial(
                         outcome["capture_stopped"] = not capture_shutdown_unconfirmed
                         capture_stop_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
+                # 6.5 Collect N3 router SYN-loss counters BEFORE baseline cleanup removes table
+                if n3_validated_params is not None:
+                    if is_simulation:
+                        n3_counter_evidence = {
+                            "status": "UNAVAILABLE_SIMULATION",
+                            "counters": None,
+                            "reason": "SIMULATION_MODE",
+                        }
+                    elif not n3_include_counters:
+                        n3_counter_evidence = {
+                            "status": "DISABLED_BY_CONFIG",
+                            "counters": None,
+                            "reason": "COUNTERS_DISABLED",
+                        }
+                    else:
+                        try:
+                            import lab.privileged_helper as priv_helper
+                            if os.geteuid() == 0:
+                                ctr_res = priv_helper.read_s5_counters_privileged(
+                                    caller_holds_lock=True,
+                                    lock_file=target_lock,
+                                )
+                            else:
+                                ctr_res = priv_helper.run_helper_action(
+                                    "read-s5-counters",
+                                    caller_holds_lock=True,
+                                    lock_file=target_lock,
+                                )
+                            post_c = {
+                                k: ctr_res.get(k)
+                                for k in ("syn_total", "syn_dropped", "syn_not_dropped")
+                            }
+                            pre_c = (n3_pre_counters or {}).get("counters")
+                            deltas = None
+                            delta_status = "UNAVAILABLE_NO_PRE_SNAPSHOT"
+                            if isinstance(pre_c, dict) and all(
+                                isinstance(pre_c.get(k), int) and isinstance(post_c.get(k), int)
+                                for k in ("syn_total", "syn_dropped", "syn_not_dropped")
+                            ):
+                                raw_d = {k: post_c[k] - pre_c[k] for k in ("syn_total", "syn_dropped", "syn_not_dropped")}
+                                if all(v >= 0 for v in raw_d.values()):
+                                    deltas = raw_d
+                                    delta_status = "VALID_NONNEGATIVE_DELTA"
+                                else:
+                                    delta_status = "INVALID_NEGATIVE_DELTA_OR_COUNTER_RESET"
+                            n3_counter_evidence = {
+                                "status": "COLLECTED_BEFORE_CLEANUP",
+                                "condition_id": n3_condition_id,
+                                "pre_browser": n3_pre_counters,
+                                "post_browser": {
+                                    "status": "COLLECTED_POST_BROWSER",
+                                    "counters": post_c,
+                                    "collected_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                },
+                                "counters": post_c,
+                                "counter_deltas": deltas,
+                                "delta_status": delta_status,
+                                "traffic_scope_note": "INTERVAL_BETWEEN_PRE_AND_POST_BROWSER_SNAPSHOTS_IN_ISOLATED_NETNS",
+                            }
+                        except Exception as ctr_exc:
+                            n3_counter_evidence = {
+                                "status": "UNAVAILABLE_READ_ERROR",
+                                "condition_id": n3_condition_id,
+                                "counters": None,
+                                "reason": str(ctr_exc),
+                            }
+
                 http_outcome = {
                     "status_code": browser_result.get("http_status"),
                     "success": browser_result.get("success", False),
@@ -6070,7 +6176,7 @@ def run_trial(
                 capture_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 browser_start_iso = capture_start_iso
                 pcap_path, http_outcome, browser_result = generate_simulated_trial(
-                    scenario_id=sc_clean,
+                    scenario_id="S0" if n3_validated_params is not None else sc_clean,
                     hostname=hostname,
                     trial_dir=tdir,
                     browser_info={"name": bname, "path": bpath}
@@ -6467,8 +6573,14 @@ def run_trial(
         )
 
         # 10. Assemble Complete Versioned Result
-        scenarios_cfg = impair.load_scenarios_config(DEFAULT_SCENARIOS_PATH)
-        sc_info = scenarios_cfg.get("scenarios", {}).get(sc_clean, {})
+        if n3_validated_params is not None:
+            sc_info = {
+                "name": "n3_parameterized",
+                "description": f"N3 parameterized impairment {n3_condition_id}",
+            }
+        else:
+            scenarios_cfg = impair.load_scenarios_config(DEFAULT_SCENARIOS_PATH)
+            sc_info = scenarios_cfg.get("scenarios", {}).get(sc_clean, {})
 
         result: Dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
@@ -6559,13 +6671,26 @@ def run_trial(
                 "browser_log": _serialize_evidence_path(browser_log)
             },
             "cleanup_status": {
+                "cleanup_requested": bool(outcome.get("restoration_attempted")),
+                "cleanup_completed": bool(scenario_restored),
                 "scenario_restored": scenario_restored,
+                "baseline_readback_verified": bool(baseline_verified),
                 "baseline_verified": baseline_verified,
+                "cleanup_failed": bool(not scenario_restored or not baseline_verified or cleanup_errors),
+                "baseline_status": (
+                    "VERIFIED_CLEAN_BASELINE"
+                    if (scenario_restored and baseline_verified)
+                    else ("CLEANUP_FAILED_UNSAFE" if not scenario_restored else "BASELINE_UNVERIFIED")
+                ),
                 "profile_cleaned": profile_cleaned,
                 "lock_released": True,
                 "errors": cleanup_errors
             }
         }
+        if n3_validated_params is not None:
+            result["n3_condition_id"] = n3_condition_id
+            result["n3_impairment_evidence"] = n3_impairment_evidence
+            result["n3_counter_evidence"] = n3_counter_evidence
 
         if (tdir / "netlog.json").is_file():
             result["evidence_paths"]["browser_netlog"] = _serialize_evidence_path(tdir / "netlog.json")

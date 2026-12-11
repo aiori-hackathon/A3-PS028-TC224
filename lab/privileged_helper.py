@@ -2781,16 +2781,25 @@ def apply_n3_impairment_privileged(
                 readback["nftables"] = nft_verified
                 stage_outcomes["nftables"] = "READBACK_VERIFIED"
             else:
-                rc_abs, out_abs, _ = impair.execute_netns_cmd(
+                rc_abs, out_abs, err_abs = impair.execute_netns_cmd(
                     impair.NFT_NAMESPACE,
-                    ["nft", "list", "table", impair.NFT_FAMILY, impair.NFT_TABLE_NAME],
+                    ["nft", "-j", "list", "tables"],
                     check=False,
                 )
-                if rc_abs == 0:
+                if rc_abs != 0:
+                    err_txt = (err_abs or out_abs or "").strip()
+                    if "permission" in err_txt.lower() or "operation not permitted" in err_txt.lower():
+                        raise PrivilegedHelperError(
+                            f"nftables N3 absence verification permission failure (rc={rc_abs}): {err_txt}"
+                        )
                     raise PrivilegedHelperError(
-                        f"nftables N3 readback mismatch: expected table {impair.NFT_TABLE_NAME} absent for 0% no-counters, found: {out_abs.strip()}"
+                        f"nftables N3 table-inventory command failed (rc={rc_abs}): {err_txt}"
                     )
-                readback["nftables"] = {"verified": True, "table_absent": True}
+                try:
+                    abs_verified = impair.verify_n3_nftables_absent(out_abs)
+                except impair.ImpairmentError as abs_exc:
+                    raise PrivilegedHelperError(f"nftables N3 absence verification failed: {abs_exc}") from abs_exc
+                readback["nftables"] = abs_verified
                 stage_outcomes["nftables"] = "VERIFIED_ABSENT_ZERO_PCT_NO_COUNTERS"
 
             # Stage 3: DNS A / AAAA delays + readback
