@@ -551,6 +551,22 @@ def _query_package_provenance(bname: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _query_dpkg_file_owner(file_path: Path) -> Optional[str]:
+    """Return owning Debian package name for an installed file via dpkg-query -S, or None."""
+    try:
+        res = subprocess.run(
+            ["dpkg-query", "-S", str(file_path)],
+            capture_output=True, text=True, timeout=3.0,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            first_line = res.stdout.strip().splitlines()[0]
+            if ":" in first_line:
+                return first_line.split(":", 1)[0].strip()
+    except Exception:
+        pass
+    return None
+
+
 def get_n3_browser_cohort_provenance(
     required_browsers: Tuple[str, ...] = ("google-chrome", "firefox"),
     expected_versions: Optional[Dict[str, str]] = None,
@@ -637,6 +653,7 @@ def get_n3_browser_cohort_provenance(
         candidate_elf: Optional[str] = None
         candidate_elf_sha256: Optional[str] = None
         cand_kind: Optional[str] = None
+        stub_error_status: Optional[str] = None
 
         if bkind == "WRAPPER_SCRIPT":
             resolved_launcher = resolved_str
@@ -651,9 +668,38 @@ def get_n3_browser_cohort_provenance(
                 if cand_kind == "ELF_BINARY":
                     candidate_elf_sha256 = elf_ident.get("sha256")
         elif bkind == "ELF_BINARY":
-            cand_kind = "ELF_BINARY"
-            candidate_elf = resolved_str
-            candidate_elf_sha256 = ident.get("sha256")
+            resolved_p = Path(resolved_str)
+            sibling_bin = resolved_p.parent / "firefox-bin"
+            if bname == "firefox" and not is_snap and resolved_p.name == "firefox" and os.path.lexists(str(sibling_bin)):
+                resolved_launcher = resolved_str
+                launcher_type = "ELF_STUB_LAUNCHER"
+                launcher_sha256 = ident.get("sha256")
+                if not sibling_bin.is_file() or not os.access(str(sibling_bin), os.X_OK) or _is_snap_path(sibling_bin):
+                    stub_error_status = "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS"
+                else:
+                    elf_ident = capture_telemetry.inspect_tool_identity(str(sibling_bin), query_version=False)
+                    elf_resolved_str = elf_ident.get("resolved_path") or str(sibling_bin)
+                    elf_resolved = Path(elf_resolved_str).resolve()
+                    is_snap = is_snap or bool(elf_ident.get("is_snap") or _is_snap_path(elf_resolved))
+                    cand_kind = elf_ident.get("binary_kind")
+                    if is_snap:
+                        stub_error_status = "SNAP_CONFINED_UNVERIFIED"
+                    elif cand_kind != "ELF_BINARY" or not elf_ident.get("sha256"):
+                        stub_error_status = "INVALID_CANDIDATE_ELF"
+                    elif elf_resolved.parent != resolved_p.parent.resolve():
+                        stub_error_status = "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS"
+                    else:
+                        pkg_stub = _query_dpkg_file_owner(resolved_p)
+                        pkg_bin = _query_dpkg_file_owner(elf_resolved)
+                        if not pkg_stub or pkg_stub != pkg_bin or pkg_stub not in ("firefox", "firefox-esr"):
+                            stub_error_status = "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS"
+                        else:
+                            candidate_elf = str(elf_resolved)
+                            candidate_elf_sha256 = elf_ident.get("sha256")
+            else:
+                cand_kind = "ELF_BINARY"
+                candidate_elf = resolved_str
+                candidate_elf_sha256 = ident.get("sha256")
 
         # Require authentic runtime process evidence (/proc/<pid>/exe) to mark verified
         actual_runtime_exe: Optional[str] = None
@@ -663,6 +709,8 @@ def get_n3_browser_cohort_provenance(
 
         if is_snap:
             rt_status = "SNAP_CONFINED_UNVERIFIED"
+        elif stub_error_status is not None:
+            rt_status = stub_error_status
         elif bkind == "WRAPPER_SCRIPT" and candidate_elf is None:
             rt_status = "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS"
         elif cand_kind != "ELF_BINARY" or candidate_elf_sha256 is None:

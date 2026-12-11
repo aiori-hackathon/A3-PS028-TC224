@@ -1094,6 +1094,152 @@ class TestPartnerPreflight(unittest.TestCase):
         self.assertIn("google-chrome", extracted)
         self.assertEqual(extracted["google-chrome"]["acquisition_id"], "acq-direct-1")
 
+    def test_firefox_elf_stub_launcher_cohort_provenance_and_fail_closed_cases(self):
+        """
+        Deterministic unit tests for Firefox ELF_STUB_LAUNCHER -> firefox-bin resolution,
+        single-ELF Firefox compatibility, and fail-closed rejection cases.
+        """
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        tmp = Path(tempfile.mkdtemp(prefix="ps028_ff_stub_test_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        ff_dir = tmp / "usr_lib_firefox"
+        ff_dir.mkdir(parents=True, exist_ok=True)
+        outside_dir = tmp / "outside"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+
+        stub_elf = ff_dir / "firefox"
+        stub_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"stub-launcher"
+        stub_sha = hashlib.sha256(stub_bytes).hexdigest()
+        stub_elf.write_bytes(stub_bytes)
+        stub_elf.chmod(0o755)
+
+        bin_elf = ff_dir / "firefox-bin"
+        bin_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"actual-firefox-bin"
+        bin_sha = hashlib.sha256(bin_bytes).hexdigest()
+        bin_elf.write_bytes(bin_bytes)
+        bin_elf.chmod(0o755)
+
+        ep = tmp / "firefox"
+        ep.symlink_to(stub_elf)
+
+        # 1. Verified Firefox native ELF launcher transitioning to firefox-bin
+        rt_ok = {
+            "firefox": {
+                "pid": 22222, "acquisition_id": "cal-ff-1",
+                "proc_exe": str(bin_elf), "sha256": bin_sha,
+                "expected_netns": "ps028-cl", "namespace_verified": True,
+            }
+        }
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value={"package": "firefox", "version": "162.0~build1", "status": "install ok installed"}), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            prov = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertTrue(prov["cohort_ready"], prov)
+        ff = prov["browsers"]["firefox"]
+        self.assertEqual(ff["command_entrypoint"], str(ep))
+        self.assertEqual(ff["resolved_launcher"], str(stub_elf))
+        self.assertEqual(ff["launcher_type"], "ELF_STUB_LAUNCHER")
+        self.assertEqual(ff["launcher_sha256"], stub_sha)
+        self.assertEqual(ff["candidate_elf_executable"], str(bin_elf))
+        self.assertEqual(ff["candidate_executable_sha256"], bin_sha)
+        self.assertEqual(ff["actual_runtime_executable"], str(bin_elf))
+        self.assertEqual(ff["actual_runtime_executable_sha256"], bin_sha)
+        self.assertTrue(ff["actual_runtime_identity_verified"])
+        self.assertEqual(ff["runtime_verification_status"], "RUNTIME_PROCESS_IDENTITY_VERIFIED")
+
+        # 2. Runtime exe path mismatch & 3. Runtime SHA-256 mismatch & 4. Missing runtime evidence
+        for bad_rt, exp_status in [
+            ({"firefox": {"pid": 22222, "acquisition_id": "cal-ff-1", "proc_exe": str(stub_elf), "sha256": bin_sha}}, "RUNTIME_IDENTITY_MISMATCH"),
+            ({"firefox": {"pid": 22222, "acquisition_id": "cal-ff-1", "proc_exe": str(bin_elf), "sha256": "0" * 64}}, "RUNTIME_IDENTITY_MISMATCH"),
+            (None, "STATIC_ELF_DISCOVERED_PENDING_RUNTIME_PROCESS_EVIDENCE"),
+        ]:
+            with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+                 patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+                 patch.object(partner_preflight, "_query_package_provenance", return_value={"package": "firefox", "version": "162.0~build1", "status": "install ok installed"}), \
+                 patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+                p_bad = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=bad_rt)
+            self.assertFalse(p_bad["cohort_ready"])
+            self.assertFalse(p_bad["browsers"]["firefox"]["actual_runtime_identity_verified"])
+            self.assertEqual(p_bad["browsers"]["firefox"]["runtime_verification_status"], exp_status)
+
+        # 5. Changed executable contents after calibration -> sha mismatch
+        bin_elf.write_bytes(bin_bytes + b"-modified")
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_changed = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_changed["cohort_ready"])
+        self.assertEqual(p_changed["browsers"]["firefox"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+        bin_elf.write_bytes(bin_bytes)
+
+        # 6. Incompatible or unverified package ownership -> CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS
+        for owner_side_effect in (
+            lambda p: "firefox" if p.name == "firefox" else "other-pkg",
+            lambda p: None,
+        ):
+            with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+                 patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+                 patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+                 patch.object(partner_preflight, "_query_dpkg_file_owner", side_effect=owner_side_effect):
+                p_pkg = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+            self.assertFalse(p_pkg["cohort_ready"])
+            self.assertEqual(p_pkg["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS")
+
+        # 7. Non-ELF secondary candidate -> INVALID_CANDIDATE_ELF
+        bin_elf.write_bytes(b"#!/bin/sh\necho not-elf\n")
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_nonelf = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_nonelf["cohort_ready"])
+        self.assertEqual(p_nonelf["browsers"]["firefox"]["runtime_verification_status"], "INVALID_CANDIDATE_ELF")
+        bin_elf.write_bytes(bin_bytes)
+
+        # 8. Candidate resolving outside trusted installation boundary -> CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS
+        ext_bin = outside_dir / "firefox-bin"
+        ext_bin.write_bytes(bin_bytes)
+        ext_bin.chmod(0o755)
+        bin_elf.unlink()
+        bin_elf.symlink_to(ext_bin)
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_esc = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_esc["cohort_ready"])
+        self.assertEqual(p_esc["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS")
+
+        # 9. Non-executable secondary candidate (dangling/non-exec) -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        bin_elf.unlink()
+        bin_elf.write_bytes(bin_bytes)
+        bin_elf.chmod(0o644)
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_noexec = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_noexec["cohort_ready"])
+        self.assertEqual(p_noexec["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+
+        # 10. Single-ELF Firefox (no firefox-bin sibling) remains compatible
+        bin_elf.unlink()
+        rt_single = {"firefox": {"pid": 22223, "acquisition_id": "cal-ff-2", "proc_exe": str(stub_elf), "sha256": stub_sha}}
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            p_single = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_single)
+        self.assertTrue(p_single["cohort_ready"])
+        self.assertIsNone(p_single["browsers"]["firefox"]["launcher_type"])
+        self.assertEqual(p_single["browsers"]["firefox"]["candidate_elf_executable"], str(stub_elf))
+
 
 if __name__ == "__main__":
     unittest.main()
