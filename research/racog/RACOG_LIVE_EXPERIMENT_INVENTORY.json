@@ -1,0 +1,279 @@
+{
+  "schema_version": "0.3.2",
+  "host": "JARVIS",
+  "repository_branch": "research/racog-timing-metric",
+  "baseline_commit": "3bfb215c6f368f3c9fe965d6ba24270b98e6b661",
+  "installed_helper_release_sha": "fa673daf2dec2f028d31117159b38782cd3f1467",
+  "strict_segregation_policy": "Pilot, calibration, confirmatory E1-E8, and exploratory E9 data MUST use separate output directories and disjoint trial IDs/PCAPs and MUST NEVER be pooled or recycled.",
+  "uncertainty_contract": {
+    "formula": "M_eq = max(5.0, round(2.5 * u_c, 2))",
+    "max_permissible_uc_ms": 4.0,
+    "max_permissible_meq_ms": 10.0,
+    "leakage_margin_ms": 3.0,
+    "leakage_slope_margin": 0.05,
+    "handshake_aggregation_rule": "Compute within-condition IQR per (scenario_id, family) stratum; aggregate conservatively via max(within_condition_iqr_ms) across calibrated strata rather than pooling multi-RTT distributions.",
+    "resolver_noise_rule": "Compute resolver_iqr_ms exclusively from baseline non-impaired A/AAAA/HTTPS DNS RTTs (never mixing S6 +500 ms AAAA delay into resolver jitter).",
+    "pilot_dispatch_rationale": "PILOT-RVC allocates 30 total trials across S0, S1, S2, S3, S4, S6 (3 RVC-BASE + 2 RVC-DISPATCH50 per scenario) so both timer_wakeup_overhead_ms and dispatch_timer_wakeup_overhead_ms are empirically populated without exceeding 270 pilot executions.",
+    "freeze_timing": "Freeze racog_frozen_acceptance_contract.json after independent pilot_analysis.py verification and BEFORE confirmatory data acquisition."
+  },
+  "calibration_acceptance_rules": {
+    "viable_stratum_planned_trials": 100,
+    "viable_stratum_min_valid_handshakes": 95,
+    "blackhole_s1_ipv6_planned_trials": 20,
+    "blackhole_s1_ipv6_min_observed_syn_and_complete": 18,
+    "rst_s2_ipv6_planned_trials": 100,
+    "rst_s2_ipv6_min_validated_rst": 95
+  },
+  "repetition_order_policy": "Deterministic seeded per-block randomization recorded before acquisition; explicit restore-baseline and verify-baseline between conditions.",
+  "phases": [
+    {
+      "phase_id": "Gate_D_Pilot",
+      "purpose": "Characterize within-condition handshake IQR, non-delayed DNS RTT IQR, timer wakeup SD, socket dispatch SD (via RVC-DISPATCH50), PCAP precision, validated clock bracket alignment, and explicit S2 RST failure IQR.",
+      "cells": [
+        {
+          "cell_id": "PILOT-PROBES",
+          "experiment": "D-PILOT-PROBES",
+          "client": "curl -4 / curl -6 --resolve",
+          "scenarios": ["S0", "S1", "S2", "S3", "S4", "S6"],
+          "families": ["IPv4", "IPv6"],
+          "trials_per_cell": 20,
+          "total_trials": 240,
+          "per_trial_timeout_s": 5.0,
+          "reference_identity": "WITHIN_CONDITION_HANDSHAKE_AND_FAILURE_EXTRACTION",
+          "repetition_order": "randomized_block_by_scenario"
+        },
+        {
+          "cell_id": "PILOT-RVC-BASE",
+          "experiment": "D-PILOT-RVC-BASE",
+          "client": "RVC-BASE",
+          "scenarios": ["S0", "S1", "S2", "S3", "S4", "S6"],
+          "trials_per_cell": 3,
+          "total_trials": 18,
+          "per_trial_timeout_s": 10.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT",
+          "repetition_order": "randomized_block_by_scenario"
+        },
+        {
+          "cell_id": "PILOT-RVC-DISPATCH50",
+          "experiment": "D-PILOT-RVC-DISPATCH50",
+          "client": "RVC-DISPATCH50",
+          "scenarios": ["S0", "S1", "S2", "S3", "S4", "S6"],
+          "trials_per_cell": 2,
+          "total_trials": 12,
+          "per_trial_timeout_s": 10.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT",
+          "repetition_order": "randomized_block_by_scenario"
+        }
+      ]
+    },
+    {
+      "phase_id": "Gate_D_Confirmatory_Calibration",
+      "purpose": "Establish independent forced-family handshake medians H_v4, H_v6 and S2 failure duration tau_fail,6 for RACOG-P-C / RACOG-O-C.",
+      "cells": [
+        {
+          "cell_id": "CAL-VIABLE",
+          "experiment": "D-CAL-VIABLE",
+          "client": "curl -4 / curl -6 --resolve",
+          "strata": [
+            "S0:IPv4", "S0:IPv6",
+            "S1:IPv4",
+            "S2:IPv4",
+            "S3:IPv4", "S3:IPv6",
+            "S4:IPv4", "S4:IPv6",
+            "S6:IPv4", "S6:IPv6"
+          ],
+          "trials_per_stratum": 100,
+          "min_valid_per_stratum": 95,
+          "total_trials": 1000,
+          "per_trial_timeout_s": 5.0,
+          "reference_identity": "CALIBRATED_FORCED_FAMILY_MEDIAN",
+          "repetition_order": "interleaved_v4_v6_within_scenario"
+        },
+        {
+          "cell_id": "CAL-S1-IPV6-BLACKHOLE",
+          "experiment": "D-CAL-S1-BLACKHOLE-IPV6",
+          "client": "curl -6 --resolve",
+          "strata": ["S1:IPv6"],
+          "trials_per_stratum": 20,
+          "min_observed_syn_complete": 18,
+          "total_trials": 20,
+          "per_trial_timeout_s": 3.0,
+          "expected_valid_handshakes": 0,
+          "reference_identity": "NON_VIABLE_VERIFICATION",
+          "repetition_order": "sequential_bounded_timeout"
+        },
+        {
+          "cell_id": "CAL-S2-IPV6-RST",
+          "experiment": "D-CAL-S2-RST-IPV6",
+          "client": "curl -6 --resolve (wire SYN->validated_RST)",
+          "strata": ["S2:IPv6"],
+          "trials_per_stratum": 100,
+          "min_validated_rst": 95,
+          "total_trials": 100,
+          "per_trial_timeout_s": 3.0,
+          "expected_valid_handshakes": 0,
+          "reference_identity": "CALIBRATED_EXPLICIT_FAILURE_DURATION",
+          "repetition_order": "sequential_bounded_rst"
+        }
+      ]
+    },
+    {
+      "phase_id": "Gate_E_Confirmatory_RVC",
+      "purpose": "Mandatory falsifiable confirmatory validation across E1-E8 using calibrated H_f and frozen pilot M_eq.",
+      "cells": [
+        {
+          "cell_id": "E1",
+          "experiment": "E1_Reference_Matching",
+          "variants": ["RVC-BASE"],
+          "scenarios": ["S0", "S1", "S3", "S4", "S6"],
+          "trials_per_cell": 30,
+          "total_trials": 150,
+          "per_trial_timeout_s": 10.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (RACOG-P-C)",
+          "repetition_order": "randomized_block_across_scenarios",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E2",
+          "experiment": "E2_CAD_Deviation_Recovery",
+          "variants": ["RVC-CAD150", "RVC-CAD200", "RVC-BASE", "RVC-CAD300", "RVC-CAD350"],
+          "scenarios": ["S1"],
+          "trials_per_cell": 30,
+          "total_trials": 150,
+          "per_trial_timeout_s": 10.0,
+          "expected_ref_rd_wait_ms": 0.0,
+          "expected_ref_progression_ms": 250.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (RACOG-P-C)",
+          "repetition_order": "randomized_latin_block_across_variants",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E3",
+          "experiment": "E3_RD_Deviation_Recovery",
+          "variants": ["RVC-RD0", "RVC-BASE", "RVC-RD100", "RVC-RD150"],
+          "scenarios": ["S6"],
+          "trials_per_cell": 30,
+          "total_trials": 120,
+          "per_trial_timeout_s": 10.0,
+          "post_completion_dns_wait_ms": 650.0,
+          "expected_ref_rd_wait_ms": 50.0,
+          "expected_ref_progression_ms": 0.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (RACOG-P-C)",
+          "repetition_order": "randomized_latin_block_across_variants",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E4",
+          "experiment": "E4_Dispatch_Delay_Recovery",
+          "variants": ["RVC-BASE", "RVC-DISPATCH50", "RVC-DISPATCH100"],
+          "scenarios": ["S0"],
+          "trials_per_cell": 30,
+          "total_trials": 90,
+          "per_trial_timeout_s": 5.0,
+          "expected_ref_rd_wait_ms": 0.0,
+          "expected_ref_progression_ms": 0.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (RACOG-P-C)",
+          "repetition_order": "randomized_latin_block_across_variants",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E5",
+          "experiment": "E5_Service_Record_Readiness",
+          "variants": ["RVC-BASE", "RVC-WAITALL"],
+          "dns_service_rules": [
+            "https_0ms_nodata",
+            "https_25ms_nodata",
+            "https_50ms_nodata",
+            "https_100ms_nodata",
+            "https_drop_controlled"
+          ],
+          "svcb_control_check": {
+            "variant": "RVC-BASE",
+            "query_qtype": "SVCB",
+            "rule": "svcb_0ms_nodata",
+            "trials": 20
+          },
+          "scenarios": ["S0"],
+          "trials_per_cell": 20,
+          "total_trials": 220,
+          "per_trial_timeout_s": 10.0,
+          "waitall_drop_timeout_s": 1.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (SERVICE_AWARE vs A_AAAA_ONLY)",
+          "responder_binary": "research/racog/experimental_dns_responder.py",
+          "repetition_order": "randomized_across_variants_within_dns_rule",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E6",
+          "experiment": "E6_Explicit_Rejection_FR",
+          "variants": ["RVC-BASE", "RVC-FR-D10", "RVC-FR-D100"],
+          "scenarios": ["S2"],
+          "trials_per_cell": 30,
+          "total_trials": 90,
+          "per_trial_timeout_s": 5.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT & FR-D10 & FR-D100 (RACOG-P-C)",
+          "repetition_order": "randomized_latin_block_across_variants",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E7",
+          "experiment": "E7_Common_Mode_DNS_Invariance",
+          "variants": ["RVC-BASE"],
+          "common_mode_dns_delays_ms": [0, 100, 250, 500],
+          "shifted_qtypes": ["A", "AAAA", "HTTPS"],
+          "scenarios": ["S0"],
+          "trials_per_cell": 20,
+          "total_trials": 80,
+          "per_trial_timeout_s": 10.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (SERVICE_AWARE; HTTPS shifted parity required)",
+          "responder_binary": "research/racog/experimental_dns_responder.py",
+          "repetition_order": "randomized_across_common_mode_levels",
+          "mandatory": true
+        },
+        {
+          "cell_id": "E8",
+          "experiment": "E8_Boundary_Near_RD50",
+          "variants": ["RVC-BASE"],
+          "aaaa_delays_near_50ms": [48, 50, 52],
+          "scenarios": ["S0"],
+          "trials_per_cell": 20,
+          "total_trials": 60,
+          "per_trial_timeout_s": 5.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (SERVICE_AWARE)",
+          "repetition_order": "randomized_across_boundary_delays",
+          "mandatory": true
+        }
+      ]
+    },
+    {
+      "phase_id": "Gate_E_Exploratory_Real_Browsers",
+      "purpose": "Exploratory observation of external browser configurations (NOT ground truth; Chromium/Chrome HappyEyeballsV3 flag checked only as invocation metadata unless packet behavior differs).",
+      "cells": [
+        {
+          "cell_id": "E9",
+          "experiment": "E9_Real_Browsers",
+          "clients": [
+            "google-chrome-default",
+            "google-chrome-flag-HappyEyeballsV3",
+            "firefox-159.0"
+          ],
+          "scenarios": ["S0", "S1", "S2", "S3", "S4", "S6"],
+          "trials_per_cell": 20,
+          "total_trials": 360,
+          "per_trial_timeout_s": 15.0,
+          "reference_identity": "D04-TCP-RD50-CAD250-FT (RACOG-P-C exploratory)",
+          "repetition_order": "randomized_block_by_scenario_and_client",
+          "mandatory": false
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "pilot_executions": 270,
+    "confirmatory_calibration_probes": 1120,
+    "confirmatory_rvc_trials_e1_to_e8": 960,
+    "mandatory_total_executions": 2350,
+    "exploratory_e9_trials": 360,
+    "grand_total_executions": 2710
+  }
+}
