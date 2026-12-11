@@ -650,7 +650,7 @@ TIMESTAMP=1794900000
         )
         self.assertEqual(run_res.returncode, 0, run_res.stderr)
         for expected_action in [
-            "apply-scenario", "restore-baseline", "apply-dns", "restore-dns",
+            "apply-scenario", "apply-n3-impairment", "restore-baseline", "apply-dns", "restore-dns",
             "verify-baseline", "start-capture", "stop-capture", "check-auth",
             "setup-s5-counters", "read-s5-counters", "measure-s5",
             "launch-snap-browser", "start-nginx", "stop-nginx", "status-nginx",
@@ -5737,6 +5737,42 @@ class TestRootLevelPycacheCompatibility(TestDeployPrivilegedHelperTransactional)
         self.assertNotEqual(res_perm.returncode, 0)
         self.assertTrue(wlock.exists(), "Malformed lock must not be deleted automatically")
         wlock.chmod(0o644)
+
+    def test_apply_n3_impairment_sudoers_delegation_consistency_and_scope(self):
+        """Verify apply-n3-impairment sudoers delegation is present, consistent, and strictly scoped."""
+        script_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        expected_rule = (
+            "PS028_OPERATOR ALL=(root) NOPASSWD: "
+            "/usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-n3-impairment *"
+        )
+        # Must appear in both visudo pre-validation heredoc and staged sudoers heredoc
+        self.assertEqual(script_text.count(expected_rule), 2)
+
+        # Ensure pre-validation and staged sudoers rule sets match line-for-line
+        pre_block = script_text.split("if ! visudo -cf /dev/stdin << EOF", 1)[1].split("EOF", 1)[0]
+        stg_block = script_text.split('cat > "${STAGING_SUDOERS}" << EOF', 1)[1].split("EOF", 1)[0]
+        pre_rules = [ln.strip() for ln in pre_block.splitlines() if ln.strip().startswith("PS028_OPERATOR ")]
+        stg_rules = [ln.strip() for ln in stg_block.splitlines() if ln.strip().startswith("PS028_OPERATOR ")]
+        self.assertEqual(pre_rules, stg_rules)
+        self.assertIn(expected_rule, pre_rules)
+
+        # Verify no unrestricted python3 or ALL delegation
+        for rule in stg_rules:
+            self.assertIn("/usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py ", rule)
+            self.assertNotIn("ALL=(root) NOPASSWD: ALL", rule)
+
+        # Verify deployed sudoers file and StrictArgumentParser rejection of injected flags
+        res = self._run_deploy()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        sudoers_text = self.target_sudoers.read_text(encoding="utf-8")
+        self.assertIn(f"/usr/bin/python3 -I {self.target_dir}/privileged_helper.py apply-n3-impairment *", sudoers_text)
+
+        helper_bin = self.target_dir / "privileged_helper.py"
+        bad_res = subprocess.run(
+            ["python3", "-I", str(helper_bin), "apply-n3-impairment", "--ipv4-rtt-ms", "20", "--evil-flag", "1"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_res.returncode, 0)
 
 
 if __name__ == "__main__":
