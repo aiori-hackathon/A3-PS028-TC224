@@ -9,6 +9,7 @@ N3.1-C Deterministic Verification Suite:
   - Historical S0-S6, strict_partner, N3.1-A, N3.1-B, and 14-file helper closure
 """
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -138,13 +139,20 @@ class TestZeroLossAbsenceAndExecutionSafety(unittest.TestCase):
                  patch("lab.impair.clear_impairments"), \
                  patch("lab.impair.self_test_baseline", return_value=True), \
                  patch("lab.run_trial.run_browser") as mock_browser:
+                p1 = {"ipv4_rtt_ms": 20, "ipv6_rtt_ms": 300, "dns_a_delay_ms": 0, "dns_aaaa_delay_ms": 0, "ipv6_syn_packet_loss_pct": 0}
                 with self.assertRaises(run_trial.TrialExecutionError):
                     run_trial.run_trial(
-                        n3_params={"ipv4_rtt_ms": 20, "ipv6_rtt_ms": 300, "dns_a_delay_ms": 0, "dns_aaaa_delay_ms": 0, "ipv6_syn_packet_loss_pct": 0},
+                        n3_params=p1,
                         browser_pref="google-chrome",
                         trial_id="trial-n3-block",
                         output_dir=Path(tmp) / "t1",
                         is_simulation=False,
+                        n3_execution_context={
+                            "mode": "HOST_CALIBRATION",
+                            "condition_id": impair.canonical_n3_condition_id(p1)[0],
+                            "calibration_session_id": "cal-test-block",
+                            "owner_authorized": True,
+                        },
                     )
                 mock_browser.assert_not_called()
 
@@ -196,17 +204,27 @@ class TestZeroLossAbsenceAndExecutionSafety(unittest.TestCase):
                  patch("lab.privileged_helper.run_helper_action", side_effect=_read_ctr), \
                  patch("lab.run_trial.validate_pcap_file", return_value=(True, "a" * 64, 24, 10, "OK")), \
                  patch("lab.run_trial.dissect_pcap", return_value=fake_dissect):
+                p2 = {"ipv4_rtt_ms": 20, "ipv6_rtt_ms": 150, "dns_a_delay_ms": 0, "dns_aaaa_delay_ms": 0, "ipv6_syn_packet_loss_pct": 50}
                 res = run_trial.run_trial(
-                    n3_params={"ipv4_rtt_ms": 20, "ipv6_rtt_ms": 150, "dns_a_delay_ms": 0, "dns_aaaa_delay_ms": 0, "ipv6_syn_packet_loss_pct": 50},
+                    n3_params=p2,
                     browser_pref="google-chrome",
                     trial_id="trial-n3-ctr",
                     output_dir=out_dir,
                     is_simulation=False,
+                    n3_execution_context={
+                        "mode": "HOST_CALIBRATION",
+                        "condition_id": impair.canonical_n3_condition_id(p2)[0],
+                        "calibration_session_id": "cal-test-ctr",
+                        "owner_authorized": True,
+                    },
                 )
             self.assertEqual(call_order, ["read_counters", "read_counters", "clear_impairments"])
+            self.assertEqual(res["n3_execution_mode"], "HOST_CALIBRATION")
             self.assertEqual(res["n3_counter_evidence"]["status"], "COLLECTED_BEFORE_CLEANUP")
             self.assertEqual(res["n3_counter_evidence"]["delta_status"], "VALID_NONNEGATIVE_DELTA")
             self.assertEqual(res["n3_counter_evidence"]["counter_deltas"], {"syn_total": 3, "syn_dropped": 1, "syn_not_dropped": 2})
+            self.assertFalse(res["n3_counter_evidence"]["counter_continuity"]["continuity_established"])
+            self.assertFalse(res["n3_counter_evidence"]["counter_continuity"]["reset_history_verified"])
 
 
 class TestN3OutcomeAccountingAndResume(unittest.TestCase):
@@ -359,9 +377,8 @@ class TestN3OutcomeAccountingAndResume(unittest.TestCase):
                     is_simulation=True, resume=True, lock_file=Path(tmp) / "sim2.lock",
                 ).run()
 
-            # 3. Live readiness gate fails closed when helper/preflight not READY
-            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "live.lock"), \
-                 patch("lab.partner_preflight.run_partner_preflight", return_value={"overall_status": "ACTION_REQUIRED", "readiness_state": "HOST_PREREQUISITES_READY", "privileged_helper": {"deployment_ready": False, "status": "NOT_INSTALLED"}, "browsers": {"browsers": {}}}):
+            # 3. Live readiness gate fails closed when calibration_manifest is missing or helper/preflight not READY
+            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "live.lock"):
                 live_runner = n3c.N3CampaignRunner(
                     matrix=mat, campaign_id="n3-live-gate", output_dir=Path(tmp) / "n3_live",
                     is_simulation=False, lock_file=Path(tmp) / "live.lock",
@@ -399,12 +416,25 @@ class TestN3OutcomeAccountingAndResume(unittest.TestCase):
             return item
 
         with tempfile.TemporaryDirectory() as tmp:
+            cal_manifest = _make_test_calibration_manifest(mat, tmp)
+            ready_payload = {
+                "ready": True,
+                "calibration_manifest_sha256": hashlib.sha256(json.dumps(cal_manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                "helper_info": {"release_sha": "test-rel", "status": "VERIFIED"},
+                "browser_cohort": _make_test_browser_provenance(),
+                "reasons": [],
+            }
             with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
                  patch("lab.impair.self_test_baseline", return_value=True), \
+                 patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_payload), \
+                 patch("lab.partner_preflight.get_helper_deployment_status", return_value={"release_sha": "test-rel", "status": "VERIFIED"}), \
+                 patch("lab.partner_preflight.get_n3_browser_cohort_provenance", return_value=_make_test_browser_provenance()), \
                  patch("lab.run_trial.run_trial", side_effect=fake_run_trial):
                 runner = n3c.N3CampaignRunner(
                     matrix=mat, campaign_id="n3-retry-integ", output_dir=Path(tmp) / "n3_retry",
-                    is_simulation=False, require_live_readiness=False, lock_file=Path(tmp) / "l.lock",
+                    is_simulation=False, execution_mode="SCIENTIFIC_ACQUISITION",
+                    calibration_manifest=cal_manifest, verify_evidence_files=False,
+                    lock_file=Path(tmp) / "l.lock",
                 )
                 res = runner.run()
         acct = res["outcome_accounting"]
@@ -418,6 +448,259 @@ class TestN3OutcomeAccountingAndResume(unittest.TestCase):
         self.assertEqual(acct["eligible_partition"]["unresolved_outcomes"], 1)
         self.assertEqual(acct["qualified_outcomes"]["fallback_count"], 0)
         self.assertEqual(acct["exclusions_and_failures"]["instrumentation_invalid_attempts"], 3)
+
+
+def _make_test_browser_provenance(chrome_sha="c" * 64, chrome_ver="Google Chrome 157.0.8103.50"):
+    return {
+        "policy": "n3-browser-cohort-v1.0",
+        "strict_partner_pins_bypassed": True,
+        "all_required_browsers_ready": True,
+        "browsers": {
+            "google-chrome": {
+                "browser": "google-chrome",
+                "status": "FOUND",
+                "executable_path": "/opt/google/chrome/google-chrome",
+                "sha256": chrome_sha,
+                "version_output": chrome_ver,
+                "actual_runtime_identity_verified": True,
+            },
+            "firefox": {
+                "browser": "firefox",
+                "status": "FOUND",
+                "executable_path": "/usr/bin/firefox",
+                "sha256": "f" * 64,
+                "version_output": "Mozilla Firefox 133.0",
+                "actual_runtime_identity_verified": True,
+            },
+        },
+    }
+
+
+def _make_test_calibration_manifest(matrix, tmp_dir, *, commit_sha="a" * 40, tree_sha="b" * 40, release_sha="test-rel", chrome_sha="c" * 64):
+    ev_file = Path(tmp_dir) / "cal_evidence.json"
+    ev_file.write_text('{"rtt_ms":20.1}\n', encoding="utf-8")
+    ev_sha = n3c._sha256_file(ev_file)
+    return {
+        "schema_version": n3c.N3_CALIBRATION_READINESS_SCHEMA_VERSION,
+        "source_provenance": {"commit_sha": commit_sha, "tree_sha": tree_sha, "is_dirty": False},
+        "installed_helper": {"integrity_verified": True, "release_sha": release_sha, "helper_sha256": "h" * 64},
+        "host_environment": {"kernel_release": "6.6.87.2-microsoft-standard-WSL2", "distribution": "Ubuntu 24.04 LTS"},
+        "browser_cohort": {
+            "google-chrome": {"actual_runtime_identity_verified": True, "sha256": chrome_sha, "version_output": "Google Chrome 157.0.8103.50"},
+            "firefox": {"actual_runtime_identity_verified": True, "sha256": "f" * 64, "version_output": "Mozilla Firefox 133.0"},
+        },
+        "acquisition_protocol": matrix["acquisition_protocol"],
+        "calibrated_condition_ids": [c["condition_id"] for c in matrix["conditions"]],
+        "calibration_results": {
+            "rtt_verified": True,
+            "dns_verified": True,
+            "syn_loss_verified": True,
+            "nftables_json_verified": True,
+            "browser_acceptance_verified": True,
+        },
+        "baseline_and_invariance": {"baseline_verified": True, "host_invariance_verified": True},
+        "evidence_inventory": [{"path": str(ev_file), "sha256": ev_sha}],
+        "owner_approval": {
+            "approved_by": "owner",
+            "approval_timestamp_utc": "2026-12-11T00:00:00Z",
+            "approval_scope": "N3_SCIENTIFIC_ACQUISITION",
+        },
+        "unresolved_limitations": [],
+    }
+
+
+class TestN3CalibrationAuthorizationAndRuntimeIntegrity(unittest.TestCase):
+    def _small_matrix(self):
+        mat = n3c.build_n3_pilot_matrix(seed=42)
+        mat["conditions"] = mat["conditions"][:1]
+        mat["repetition_blocks"] = 1
+        mat["expected_planned_slots"] = 2
+        return n3c.validate_n3_matrix(mat)
+
+    def test_require_live_readiness_bypass_removed_and_offline_planning_blocked(self):
+        mat = self._small_matrix()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TypeError):
+                n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="bypass", output_dir=Path(tmp) / "o1",
+                    is_simulation=False, require_live_readiness=False,
+                )
+            with self.assertRaises(n3c.N3SafetyHaltError):
+                n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="offline", output_dir=Path(tmp) / "o2",
+                    is_simulation=False, execution_mode="OFFLINE_PLANNING",
+                )
+
+    def test_calibration_manifest_validation_blocks_missing_corrupt_synthetic_and_mismatch(self):
+        mat = self._small_matrix()
+        src = {"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False}
+        helper = {"release_sha": "test-rel", "installed_sha256": "h" * 64, "status": "VERIFIED"}
+        bprov = _make_test_browser_provenance()
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, reasons, _ = n3c.validate_n3_calibration_manifest(
+                None, matrix=mat, source_provenance=src, helper_info=helper, browser_cohort_info=bprov,
+            )
+            self.assertFalse(ok)
+            self.assertTrue(any("missing" in r.lower() for r in reasons))
+
+            cal = _make_test_calibration_manifest(mat, tmp)
+            ok2, reasons2, _ = n3c.validate_n3_calibration_manifest(
+                cal, matrix=mat, source_provenance=src, helper_info=helper, browser_cohort_info=bprov,
+            )
+            self.assertTrue(ok2, reasons2)
+
+            # Synthetic fixture rejected
+            syn = dict(cal, is_test_fixture=True)
+            ok3, _, _ = n3c.validate_n3_calibration_manifest(
+                syn, matrix=mat, source_provenance=src, helper_info=helper, browser_cohort_info=bprov,
+            )
+            self.assertFalse(ok3)
+
+            # Condition mismatch rejected
+            cond_bad = dict(cal, calibrated_condition_ids=["n3_other_cond"])
+            ok4, _, _ = n3c.validate_n3_calibration_manifest(
+                cond_bad, matrix=mat, source_provenance=src, helper_info=helper, browser_cohort_info=bprov,
+            )
+            self.assertFalse(ok4)
+
+            # Corrupted evidence file checksum rejected
+            Path(cal["evidence_inventory"][0]["path"]).write_text("CORRUPTED\n", encoding="utf-8")
+            ok5, reasons5, _ = n3c.validate_n3_calibration_manifest(
+                cal, matrix=mat, source_provenance=src, helper_info=helper, browser_cohort_info=bprov, verify_evidence_files=True,
+            )
+            self.assertFalse(ok5)
+            self.assertTrue(any("checksum" in r.lower() for r in reasons5))
+
+    def test_direct_run_trial_live_n3_bypass_blocked_and_host_calibration_separated(self):
+        p = {"ipv4_rtt_ms": 20, "ipv6_rtt_ms": 150, "dns_a_delay_ms": 0, "dns_aaaa_delay_ms": 0, "ipv6_syn_packet_loss_pct": 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            # Direct run_trial without n3_execution_context fails closed before impairment or browser launch
+            with self.assertRaises(run_trial.TrialExecutionError):
+                run_trial.run_trial(
+                    n3_params=p, browser_pref="google-chrome", trial_id="direct-bypass",
+                    output_dir=Path(tmp) / "t_bypass", is_simulation=False,
+                )
+
+            # Host calibration helper requires owner_authorized=True
+            with self.assertRaises(n3c.N3SafetyHaltError):
+                n3c.run_n3_host_calibration_trial(
+                    n3_params=p, browser_pref="google-chrome", trial_id="cal-unauth",
+                    output_dir=Path(tmp) / "t_unauth", calibration_session_id="cal-1", owner_authorized=False,
+                )
+
+            # Authorized host calibration forwards HOST_CALIBRATION context to run_trial
+            captured_ctx = {}
+            def _fake_rt(**kwargs):
+                captured_ctx.update(kwargs.get("n3_execution_context") or {})
+                return {"trial_id": kwargs["trial_id"], "n3_execution_mode": "HOST_CALIBRATION"}
+
+            with patch("lab.run_trial.run_trial", side_effect=_fake_rt):
+                res = n3c.run_n3_host_calibration_trial(
+                    n3_params=p, browser_pref="google-chrome", trial_id="cal-ok",
+                    output_dir=Path(tmp) / "t_ok", calibration_session_id="cal-session-1", owner_authorized=True,
+                )
+            self.assertEqual(res["n3_execution_mode"], "HOST_CALIBRATION")
+            self.assertEqual(captured_ctx["mode"], "HOST_CALIBRATION")
+            self.assertEqual(captured_ctx["calibration_session_id"], "cal-session-1")
+
+    def test_resume_rejects_changed_helper_calibration_or_browser_runtime(self):
+        mat = self._small_matrix()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "camp"
+            cal = _make_test_calibration_manifest(mat, tmp)
+            bprov = _make_test_browser_provenance()
+            ready_payload = {
+                "ready": True,
+                "calibration_manifest_sha256": hashlib.sha256(json.dumps(cal, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                "helper_info": {"release_sha": "test-rel", "status": "VERIFIED"},
+                "browser_cohort": bprov,
+                "reasons": [],
+            }
+            def _fake_rt(**kwargs):
+                out_d = Path(kwargs["output_dir"])
+                out_d.mkdir(parents=True, exist_ok=True)
+                res_obj = {
+                    "trial_id": kwargs["trial_id"],
+                    "scenario_id": n3c.impair.canonical_n3_condition_id(kwargs["n3_params"])[0],
+                    "validity_category": "VALID_LIVE_OBSERVATION",
+                    "classification": "IPV6_PRIMARY",
+                    "capture_metadata": {"pcap_valid": True},
+                    "cleanup_status": {"scenario_restored": True, "baseline_verified": True},
+                }
+                (out_d / "result.json").write_text(json.dumps(res_obj), encoding="utf-8")
+                return res_obj
+
+            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                 patch("lab.impair.self_test_baseline", return_value=True), \
+                 patch("lab.run_trial.run_trial", side_effect=_fake_rt), \
+                 patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_payload):
+                r1 = n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="n3-res-check", output_dir=out_dir,
+                    is_simulation=False, execution_mode="SCIENTIFIC_ACQUISITION",
+                    calibration_manifest=cal, verify_evidence_files=False,
+                    lock_file=Path(tmp) / "l.lock",
+                )
+                r1.run()
+
+            # Resume fails when helper release_sha changes
+            ready_changed_helper = dict(ready_payload, helper_info={"release_sha": "changed-rel", "status": "VERIFIED"})
+            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                 patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_changed_helper):
+                r2 = n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="n3-res-check", output_dir=out_dir,
+                    is_simulation=False, execution_mode="SCIENTIFIC_ACQUISITION",
+                    calibration_manifest=cal, verify_evidence_files=False,
+                    resume=True, lock_file=Path(tmp) / "l.lock",
+                )
+                with self.assertRaises(n3c.N3ResumeError):
+                    r2.run()
+
+            # Resume fails when browser executable SHA changes
+            bprov_changed = _make_test_browser_provenance(chrome_sha="d" * 64)
+            ready_changed_browser = dict(ready_payload, browser_cohort=bprov_changed)
+            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                 patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_changed_browser):
+                r3 = n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="n3-res-check", output_dir=out_dir,
+                    is_simulation=False, execution_mode="SCIENTIFIC_ACQUISITION",
+                    calibration_manifest=cal, verify_evidence_files=False,
+                    resume=True, lock_file=Path(tmp) / "l.lock",
+                )
+                with self.assertRaises(n3c.N3ResumeError):
+                    r3.run()
+
+            # Resume fails when calibration_manifest_sha256 changes
+            ready_changed_cal = dict(ready_payload, calibration_manifest_sha256="9" * 64)
+            with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                 patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_changed_cal):
+                r4 = n3c.N3CampaignRunner(
+                    matrix=mat, campaign_id="n3-res-check", output_dir=out_dir,
+                    is_simulation=False, execution_mode="SCIENTIFIC_ACQUISITION",
+                    calibration_manifest=cal, verify_evidence_files=False,
+                    resume=True, lock_file=Path(tmp) / "l.lock",
+                )
+                with self.assertRaises(n3c.N3ResumeError):
+                    r4.run()
+
+    def test_n3_browser_cohort_provenance_separate_from_strict_partner_pins(self):
+        from lab import partner_preflight as pp
+        self.assertEqual(pp.PINNED_BROWSERS["google-chrome"]["pinned_version"], "156.0.8078.73")
+        self.assertEqual(pp.PINNED_BROWSERS["firefox"]["pinned_version"], "159.0")
+        fake_ident = {
+            "resolved_path": "/opt/google/chrome/google-chrome",
+            "is_symlink": True,
+            "sha256": "e" * 64,
+        }
+        with patch("shutil.which", side_effect=lambda name: "/usr/bin/google-chrome" if name == "google-chrome" else None), \
+             patch("pathlib.Path.exists", new=lambda self_p: str(self_p) == "/usr/bin/google-chrome"), \
+             patch.object(pp, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch("lab.capture_telemetry.inspect_tool_identity", return_value=fake_ident):
+            prov = pp.get_n3_browser_cohort_provenance(required_browsers=["google-chrome", "firefox"])
+        self.assertEqual(prov["policy"], "ps028-n3-browser-cohort-v1.0")
+        self.assertFalse(prov["all_found"])
+        self.assertTrue(prov["browsers"]["google-chrome"]["found"])
+        self.assertEqual(prov["browsers"]["google-chrome"]["version_output"], "Google Chrome 157.0.8103.50")
+        self.assertEqual(prov["browsers"]["firefox"]["identity_status"], "NOT_FOUND")
 
 
 if __name__ == "__main__":

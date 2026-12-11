@@ -494,6 +494,114 @@ def get_browser_runtimes() -> Dict[str, Any]:
     }
 
 
+def get_n3_browser_cohort_provenance(
+    required_browsers: Tuple[str, ...] = ("google-chrome", "firefox"),
+    expected_versions: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """
+    Separate N3 browser-cohort provenance policy (N3.2-A0.5).
+    Does NOT enforce N1/N2 historical browser pins unless `expected_versions` is
+    explicitly supplied. Distinguishes launcher/wrapper scripts from ELF binaries
+    and never treats a launcher hash as proof of the actual running browser binary.
+    """
+    import lab.capture_telemetry as capture_telemetry
+
+    candidates_map = {
+        "google-chrome": [
+            shutil.which("google-chrome"),
+            shutil.which("google-chrome-stable"),
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+        ],
+        "firefox": [
+            shutil.which("firefox"),
+            "/opt/ps028-firefox-159.0/firefox",
+            "/usr/bin/firefox",
+            "/opt/firefox/firefox",
+            "/snap/bin/firefox",
+            str(Path.home() / "opt" / "firefox-measurement" / "firefox"),
+        ],
+    }
+
+    browsers: Dict[str, Any] = {}
+    all_found = True
+    all_runtime_verified = True
+    version_mismatches: List[str] = []
+
+    for bname in required_browsers:
+        cands = candidates_map.get(bname, [shutil.which(bname)])
+        chosen: Optional[Path] = None
+        for cand in cands:
+            if cand:
+                p = Path(cand)
+                if p.is_file() and os.access(str(p), os.X_OK):
+                    chosen = p
+                    break
+
+        if not chosen:
+            all_found = False
+            all_runtime_verified = False
+            browsers[bname] = {
+                "canonical_name": bname,
+                "found": False,
+                "executable_path": None,
+                "resolved_path": None,
+                "is_symlink": False,
+                "is_snap": False,
+                "binary_kind": "MISSING",
+                "sha256": None,
+                "version_output": None,
+                "actual_runtime_identity_verified": False,
+                "identity_status": "NOT_FOUND",
+            }
+            continue
+
+        ver_str = _query_binary_version(str(chosen), "--version")
+        ident = capture_telemetry.inspect_tool_identity(str(chosen), query_version=False)
+        is_snap = bool(ident.get("is_snap") or _is_snap_path(chosen))
+        bkind = ident.get("binary_kind")
+        actual_verified = (bkind == "ELF_BINARY" and ident.get("sha256") is not None and not is_snap)
+        if not actual_verified:
+            all_runtime_verified = False
+
+        if bkind == "WRAPPER_SCRIPT":
+            id_status = "WRAPPER_SCRIPT_LAUNCHER_ONLY_PENDING_N3_2_A3"
+        elif is_snap:
+            id_status = "SNAP_CONFINED_PENDING_N3_2_A3"
+        elif actual_verified:
+            id_status = "ELF_BINARY_VERIFIED"
+        else:
+            id_status = "PARTIAL_OR_UNVERIFIED"
+
+        exp_v = (expected_versions or {}).get(bname)
+        if exp_v and (not ver_str or exp_v not in ver_str):
+            version_mismatches.append(f"{bname}: expected '{exp_v}', got '{ver_str}'")
+
+        browsers[bname] = {
+            "canonical_name": bname,
+            "found": True,
+            "executable_path": str(chosen),
+            "resolved_path": ident.get("resolved_path"),
+            "is_symlink": bool(ident.get("is_symlink")),
+            "is_snap": is_snap,
+            "binary_kind": bkind,
+            "sha256": ident.get("sha256"),
+            "version_output": ver_str,
+            "actual_runtime_identity_verified": actual_verified,
+            "identity_status": id_status,
+        }
+
+    return {
+        "policy": "ps028-n3-browser-cohort-v1.0",
+        "required_browsers": list(required_browsers),
+        "browsers": browsers,
+        "all_found": all_found,
+        "all_runtime_identity_verified": all_runtime_verified,
+        "version_mismatches": version_mismatches,
+        "cohort_ready": all_found and all_runtime_verified and len(version_mismatches) == 0,
+    }
+
+
 def get_system_capabilities() -> Dict[str, Any]:
     """Inspects network capabilities and permissions without modifying host state."""
     ip_forward_v4 = False

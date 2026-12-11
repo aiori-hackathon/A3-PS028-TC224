@@ -42,6 +42,12 @@ N3_MANIFEST_SCHEMA_VERSION = "ps028-n3-campaign-manifest-v1.0"
 N3_CALIBRATION_READINESS_SCHEMA_VERSION = "ps028-n3-calibration-readiness-v1.0"
 RANDOMIZATION_ALGORITHM_ID = "ps028-fisher-yates-block-v1"
 
+ALLOWED_EXECUTION_MODES = frozenset({
+    "OFFLINE_PLANNING",
+    "HOST_CALIBRATION",
+    "SCIENTIFIC_ACQUISITION",
+})
+
 ALLOWED_EXPERIMENT_PURPOSES = frozenset({"pilot", "exploratory", "confirmatory"})
 SUPPORTED_N3_BROWSERS = frozenset({"google-chrome", "firefox"})
 MAX_N3_REPETITION_BLOCKS = 100
@@ -611,38 +617,169 @@ def _acquire_campaign_lock(lock_path: Path):
         os.close(fd)
 
 
+def validate_n3_calibration_manifest(
+    calibration_manifest: Any,
+    *,
+    matrix: Dict[str, Any],
+    source_provenance: Dict[str, Any],
+    helper_info: Optional[Dict[str, Any]] = None,
+    browser_cohort_info: Optional[Dict[str, Any]] = None,
+    verify_evidence_files: bool = True,
+) -> Tuple[bool, List[str], Optional[str]]:
+    """
+    Validate a calibration readiness manifest against ps028-n3-calibration-readiness-v1.0.
+    Never accepts a bare PASS marker or synthetic/test-fixture manifest for live acquisition.
+    Returns (is_valid, reasons, canonical_manifest_sha256).
+    """
+    reasons: List[str] = []
+    if type(calibration_manifest) is not dict:
+        return False, ["calibration_manifest must be a JSON object (missing or non-dict fails closed)"], None
+
+    if calibration_manifest.get("is_test_fixture") is True or calibration_manifest.get("is_simulation") is True:
+        reasons.append("Synthetic or test-fixture calibration manifest cannot authorize scientific acquisition")
+
+    if calibration_manifest.get("schema_version") != N3_CALIBRATION_READINESS_SCHEMA_VERSION:
+        reasons.append(
+            f"Unsupported calibration_manifest schema_version {calibration_manifest.get('schema_version')!r}"
+        )
+
+    required_keys = {
+        "schema_version",
+        "source_provenance",
+        "installed_helper",
+        "host_environment",
+        "browser_cohort",
+        "acquisition_protocol",
+        "calibrated_condition_ids",
+        "calibration_results",
+        "baseline_and_invariance",
+        "evidence_inventory",
+        "owner_approval",
+        "unresolved_limitations",
+    }
+    missing = sorted(required_keys - set(calibration_manifest.keys()))
+    if missing:
+        reasons.append(f"Calibration manifest missing required fields: {missing}")
+
+    sp = calibration_manifest.get("source_provenance") or {}
+    if sp.get("commit_sha") != source_provenance.get("commit_sha"):
+        reasons.append("Calibration manifest source commit_sha mismatch")
+    if sp.get("tree_sha") != source_provenance.get("tree_sha"):
+        reasons.append("Calibration manifest source tree_sha mismatch")
+    if sp.get("is_dirty") is not False:
+        reasons.append("Calibration manifest requires clean committed source (is_dirty=False)")
+
+    ih = calibration_manifest.get("installed_helper") or {}
+    if ih.get("integrity_verified") is not True:
+        reasons.append("Calibration manifest installed_helper.integrity_verified must be True")
+    if helper_info is not None:
+        if ih.get("release_sha") != helper_info.get("release_sha"):
+            reasons.append("Calibration manifest installed_helper.release_sha mismatch")
+        if helper_info.get("installed_sha256") and ih.get("helper_sha256") != helper_info.get("installed_sha256"):
+            reasons.append("Calibration manifest installed_helper.helper_sha256 mismatch")
+
+    he = calibration_manifest.get("host_environment") or {}
+    if not he.get("kernel_release") or not he.get("distribution"):
+        reasons.append("Calibration manifest host_environment missing kernel_release or distribution")
+
+    bc = calibration_manifest.get("browser_cohort") or {}
+    req_browsers = matrix.get("browsers") or []
+    for bname in req_browsers:
+        b_cal = bc.get(bname)
+        if not isinstance(b_cal, dict) or b_cal.get("actual_runtime_identity_verified") is not True or not b_cal.get("sha256"):
+            reasons.append(f"Calibration manifest missing verified runtime identity for browser '{bname}'")
+        elif browser_cohort_info is not None:
+            cur_b = (browser_cohort_info.get("browsers") or {}).get(bname) or {}
+            if cur_b.get("sha256") and b_cal.get("sha256") != cur_b.get("sha256"):
+                reasons.append(f"Browser '{bname}' SHA-256 mismatch vs calibration manifest")
+            if cur_b.get("version_output") and b_cal.get("version_output") != cur_b.get("version_output"):
+                reasons.append(f"Browser '{bname}' version mismatch vs calibration manifest")
+
+    if calibration_manifest.get("acquisition_protocol") != matrix.get("acquisition_protocol"):
+        reasons.append("Calibration manifest acquisition_protocol mismatch")
+
+    cal_conds = set(calibration_manifest.get("calibrated_condition_ids") or [])
+    req_conds = {c["condition_id"] for c in matrix.get("conditions", [])}
+    if not req_conds.issubset(cal_conds):
+        reasons.append(f"Calibration manifest missing conditions: {sorted(req_conds - cal_conds)}")
+
+    cr = calibration_manifest.get("calibration_results") or {}
+    for rk in ("rtt_verified", "dns_verified", "syn_loss_verified", "nftables_json_verified", "browser_acceptance_verified"):
+        if cr.get(rk) is not True:
+            reasons.append(f"Calibration result '{rk}' is not verified True")
+
+    bi = calibration_manifest.get("baseline_and_invariance") or {}
+    if bi.get("baseline_verified") is not True or bi.get("host_invariance_verified") is not True:
+        reasons.append("Calibration baseline_verified and host_invariance_verified must both be True")
+
+    inv = calibration_manifest.get("evidence_inventory")
+    if not isinstance(inv, list) or not inv:
+        reasons.append("Calibration manifest evidence_inventory must be a non-empty list")
+    else:
+        for item in inv:
+            if not isinstance(item, dict) or not item.get("path") or not item.get("sha256"):
+                reasons.append(f"Malformed evidence_inventory entry: {item!r}")
+                break
+            if verify_evidence_files:
+                ep = Path(item["path"])
+                if not ep.is_file() or _sha256_file(ep) != item["sha256"]:
+                    reasons.append(f"Calibration evidence file missing or checksum mismatch: {ep}")
+                    break
+
+    oa = calibration_manifest.get("owner_approval") or {}
+    if not oa.get("approved_by") or not oa.get("approval_timestamp_utc") or oa.get("approval_scope") != "N3_SCIENTIFIC_ACQUISITION":
+        reasons.append("Calibration manifest missing valid owner_approval attestation")
+
+    if not isinstance(calibration_manifest.get("unresolved_limitations"), list):
+        reasons.append("Calibration manifest must explicitly list unresolved_limitations")
+
+    canon_sha = hashlib.sha256(
+        json.dumps(calibration_manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return (len(reasons) == 0), reasons, canon_sha
+
+
 def evaluate_n3_live_readiness(
     *,
     matrix: Dict[str, Any],
     source_provenance: Dict[str, Any],
     calibration_manifest: Optional[Dict[str, Any]] = None,
+    verify_evidence_files: bool = True,
 ) -> Dict[str, Any]:
     """
-    Fail-closed N3 live-acquisition & calibration-readiness gate.
-    Binds source commit/tree, installed helper integrity, browser runtimes,
-    and optional calibration manifest without fabricating PASS markers.
+    Fail-closed N3 scientific-acquisition readiness gate.
+    Requires verified installed helper, N3 browser-cohort provenance, and a
+    validated calibration_manifest covering all intended conditions.
     """
     import lab.partner_preflight as partner_preflight
 
     reasons: List[str] = []
-    preflight = partner_preflight.run_partner_preflight()
-    helper_info = preflight.get("privileged_helper") or {}
-    browsers_info = preflight.get("browsers") or {}
+    os_info = partner_preflight.get_os_and_kernel()
+    helper_info = partner_preflight.get_helper_deployment_status()
+    req_browsers = tuple(matrix.get("browsers") or ("google-chrome", "firefox"))
+    browser_cohort = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=req_browsers)
+
     helper_ok = bool(helper_info.get("deployment_ready", helper_info.get("ready", False)))
     if not helper_ok:
         reasons.append(f"Installed privileged helper not ready (status={helper_info.get('status')})")
-    if preflight.get("overall_status") != "READY":
-        reasons.append(f"Partner preflight overall_status={preflight.get('overall_status')} (readiness={preflight.get('readiness_state')})")
+    if not os_info.get("compatible"):
+        reasons.append("Host OS/kernel not compatible")
+    if not browser_cohort.get("cohort_ready"):
+        reasons.append(
+            f"N3 browser cohort not ready (all_found={browser_cohort.get('all_found')}, "
+            f"runtime_verified={browser_cohort.get('all_runtime_identity_verified')})"
+        )
 
-    if calibration_manifest is not None:
-        if calibration_manifest.get("source_commit_sha") != source_provenance.get("commit_sha"):
-            reasons.append("Calibration manifest source_commit_sha mismatch")
-        if calibration_manifest.get("source_tree_sha") != source_provenance.get("tree_sha"):
-            reasons.append("Calibration manifest source_tree_sha mismatch")
-        cal_conds = set(calibration_manifest.get("calibrated_condition_ids") or [])
-        req_conds = {c["condition_id"] for c in matrix.get("conditions", [])}
-        if not req_conds.issubset(cal_conds):
-            reasons.append(f"Calibration manifest missing conditions: {sorted(req_conds - cal_conds)}")
+    cal_ok, cal_reasons, cal_sha = validate_n3_calibration_manifest(
+        calibration_manifest,
+        matrix=matrix,
+        source_provenance=source_provenance,
+        helper_info=helper_info,
+        browser_cohort_info=browser_cohort,
+        verify_evidence_files=verify_evidence_files,
+    )
+    if not cal_ok:
+        reasons.extend(cal_reasons)
 
     ready = len(reasons) == 0
     return {
@@ -651,12 +788,55 @@ def evaluate_n3_live_readiness(
         "status": "READY" if ready else "NOT_READY_FAIL_CLOSED",
         "reasons": reasons,
         "source_provenance": source_provenance,
-        "helper_status": helper_info.get("status"),
-        "helper_sha256": helper_info.get("installed_sha256"),
-        "browser_runtimes": browsers_info.get("browsers"),
-        "host_os": preflight.get("os_and_kernel"),
-        "calibration_manifest_bound": calibration_manifest is not None,
+        "helper_info": {
+            "status": helper_info.get("status"),
+            "release_sha": helper_info.get("release_sha"),
+            "helper_sha256": helper_info.get("installed_sha256"),
+            "deployment_ready": helper_ok,
+        },
+        "browser_cohort": browser_cohort,
+        "host_os": os_info,
+        "calibration_manifest_sha256": cal_sha,
     }
+
+
+def run_n3_host_calibration_trial(
+    *,
+    n3_params: Dict[str, Any],
+    browser_pref: str,
+    calibration_session_id: str,
+    output_dir: Path,
+    owner_authorized: bool,
+    trial_id: Optional[str] = None,
+    include_counters: bool = True,
+    lock_file: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Separately authorized HOST_CALIBRATION execution pathway.
+    Does not require a pre-existing calibration_manifest and never writes
+    n3_campaign_manifest.json pilot/research records.
+    """
+    if owner_authorized is not True or not str(calibration_session_id or "").strip():
+        raise N3SafetyHaltError("HOST_CALIBRATION requires explicit owner_authorized=True and calibration_session_id")
+    v = impair.validate_n3_parameters(n3_params)
+    cid, _, _ = impair.canonical_n3_condition_id(v)
+    return run_trial.run_trial(
+        scenario_id="S0",
+        browser_pref=browser_pref,
+        trial_id=trial_id,
+        output_dir=output_dir,
+        is_simulation=False,
+        skip_baseline_check=False,
+        lock_file=lock_file,
+        n3_params=v,
+        n3_include_counters=include_counters,
+        n3_execution_context={
+            "mode": "HOST_CALIBRATION",
+            "condition_id": cid,
+            "calibration_session_id": calibration_session_id,
+            "owner_authorized": True,
+        },
+    )
 
 
 class N3CampaignRunner:
@@ -677,18 +857,27 @@ class N3CampaignRunner:
         trial_timeout: float = 30.0,
         lock_file: Optional[Path] = None,
         lock_timeout: float = 10.0,
-        require_live_readiness: bool = True,
+        execution_mode: str = "SCIENTIFIC_ACQUISITION",
         calibration_manifest: Optional[Dict[str, Any]] = None,
+        verify_evidence_files: bool = True,
     ):
+        if execution_mode not in ALLOWED_EXECUTION_MODES:
+            raise N3CampaignError(f"Invalid execution_mode {execution_mode!r}; allowed: {sorted(ALLOWED_EXECUTION_MODES)}")
+        if not is_simulation and execution_mode != "SCIENTIFIC_ACQUISITION":
+            raise N3SafetyHaltError(
+                f"Live N3CampaignRunner requires execution_mode='SCIENTIFIC_ACQUISITION', got {execution_mode!r}"
+            )
         self.matrix = validate_n3_matrix(matrix)
         self.is_simulation = bool(is_simulation)
+        self.execution_mode = execution_mode
         self.resume = bool(resume)
         self.browser_timeout = float(browser_timeout)
         self.trial_timeout = float(trial_timeout)
         self.lock_file = concurrency.resolve_lab_lock_file(lock_file, is_live=not self.is_simulation)
         self.lock_timeout = float(lock_timeout)
-        self.require_live_readiness = bool(require_live_readiness)
         self.calibration_manifest = calibration_manifest
+        self.verify_evidence_files = bool(verify_evidence_files)
+        self._live_readiness: Optional[Dict[str, Any]] = None
 
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.campaign_id = campaign_id or f"n3-{self.matrix['experiment_purpose']}-{ts}"
@@ -718,6 +907,24 @@ class N3CampaignRunner:
                 raise N3ResumeError("Acquisition source Git commit mismatch on resume")
             if manifest.get("source_provenance", {}).get("tree_sha") != self.source_provenance.get("tree_sha"):
                 raise N3ResumeError("Acquisition source Git tree mismatch on resume")
+            if not self.is_simulation and self._live_readiness is not None:
+                if manifest.get("calibration_manifest_sha256") != self._live_readiness.get("calibration_manifest_sha256"):
+                    raise N3ResumeError("Calibration manifest SHA-256 mismatch on resume")
+                exp_helper = manifest.get("helper_provenance") or {}
+                cur_helper = self._live_readiness.get("helper_info") or {}
+                if exp_helper.get("release_sha") != cur_helper.get("release_sha") or exp_helper.get("helper_sha256") != cur_helper.get("helper_sha256"):
+                    raise N3ResumeError("Installed privileged helper identity mismatch on resume")
+                exp_browsers = (manifest.get("browser_cohort_provenance") or {}).get("browsers") or {}
+                cur_browsers = (self._live_readiness.get("browser_cohort") or {}).get("browsers") or {}
+                for bname in self.matrix.get("browsers", []):
+                    eb = exp_browsers.get(bname) or {}
+                    cb = cur_browsers.get(bname) or {}
+                    if eb.get("sha256") != cb.get("sha256") or eb.get("version_output") != cb.get("version_output"):
+                        raise N3ResumeError(
+                            f"Browser '{bname}' runtime identity changed on resume "
+                            f"(expected version={eb.get('version_output')!r} sha={eb.get('sha256')!r}, "
+                            f"got version={cb.get('version_output')!r} sha={cb.get('sha256')!r})"
+                        )
 
             if not self.schedule_path.is_file():
                 raise N3ResumeError(f"Persisted schedule missing at {self.schedule_path}")
@@ -796,6 +1003,10 @@ class N3CampaignRunner:
             "schedule_sha256": schedule["schedule_sha256"],
             "matrix": self.matrix,
             "source_provenance": self.source_provenance,
+            "execution_mode": self.execution_mode,
+            "calibration_manifest_sha256": (self._live_readiness or {}).get("calibration_manifest_sha256"),
+            "helper_provenance": (self._live_readiness or {}).get("helper_info"),
+            "browser_cohort_provenance": (self._live_readiness or {}).get("browser_cohort"),
             "slots": slots,
             "outcome_accounting": compute_n3_outcome_accounting(slots),
             "cleanup_state": {"last_baseline_verified": None, "safety_halted": False},
@@ -805,15 +1016,16 @@ class N3CampaignRunner:
         return manifest
 
     def run(self) -> Dict[str, Any]:
-        if not self.is_simulation and self.require_live_readiness:
-            readiness = evaluate_n3_live_readiness(
+        if not self.is_simulation:
+            self._live_readiness = evaluate_n3_live_readiness(
                 matrix=self.matrix,
                 source_provenance=self.source_provenance,
                 calibration_manifest=self.calibration_manifest,
+                verify_evidence_files=self.verify_evidence_files,
             )
-            if not readiness["ready"]:
+            if not self._live_readiness["ready"]:
                 raise N3SafetyHaltError(
-                    f"Live N3 acquisition readiness gate failed closed: {'; '.join(readiness['reasons'])}"
+                    f"Live N3 acquisition readiness gate failed closed: {'; '.join(self._live_readiness['reasons'])}"
                 )
 
         with _acquire_campaign_lock(self.campaign_lock_path):
@@ -886,6 +1098,13 @@ class N3CampaignRunner:
                         cleanup_outcome=cleanup_out,
                         n3_params=slot["parameters"],
                         n3_include_counters=bool(self.matrix["acquisition_protocol"].get("include_syn_counters", True)),
+                        n3_execution_context=None if self.is_simulation else {
+                            "mode": "SCIENTIFIC_ACQUISITION",
+                            "condition_id": slot["condition_id"],
+                            "calibration_manifest": self.calibration_manifest,
+                            "source_provenance": self.source_provenance,
+                            "verify_evidence_files": self.verify_evidence_files,
+                        },
                     )
                     outcome = classify_n3_trial_outcome(t_res, cleanup_status=t_res.get("cleanup_status"))
                     attempt_rec["execution_state"] = "FINISHED"

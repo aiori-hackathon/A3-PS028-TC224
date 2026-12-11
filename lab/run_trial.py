@@ -5848,6 +5848,7 @@ def run_trial(
     cleanup_outcome: Optional[Dict[str, Any]] = None,
     n3_params: Optional[Dict[str, Any]] = None,
     n3_include_counters: bool = True,
+    n3_execution_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one complete integrated measurement trial:
@@ -5876,6 +5877,43 @@ def run_trial(
         n3_validated_params = impair.validate_n3_parameters(n3_params)
         n3_condition_id, _, _ = impair.canonical_n3_condition_id(n3_validated_params)
         sc_clean = n3_condition_id
+        if not is_simulation:
+            if not isinstance(n3_execution_context, dict):
+                raise TrialExecutionError(
+                    "Direct live N3 run_trial invocation requires a verified n3_execution_context "
+                    "(mode='HOST_CALIBRATION' or 'SCIENTIFIC_ACQUISITION')"
+                )
+            ctx_mode = n3_execution_context.get("mode")
+            if ctx_mode not in ("HOST_CALIBRATION", "SCIENTIFIC_ACQUISITION"):
+                raise TrialExecutionError(
+                    f"Unsupported N3 live execution mode {ctx_mode!r}; expected 'HOST_CALIBRATION' or 'SCIENTIFIC_ACQUISITION'"
+                )
+            if n3_execution_context.get("condition_id") != n3_condition_id:
+                raise TrialExecutionError(
+                    f"N3 execution context condition_id mismatch: {n3_execution_context.get('condition_id')!r} != {n3_condition_id!r}"
+                )
+            if ctx_mode == "HOST_CALIBRATION":
+                if not n3_execution_context.get("owner_authorized") or not str(n3_execution_context.get("calibration_session_id") or "").strip():
+                    raise TrialExecutionError(
+                        "HOST_CALIBRATION mode requires owner_authorized=True and non-empty calibration_session_id"
+                    )
+            elif ctx_mode == "SCIENTIFIC_ACQUISITION":
+                cal_manifest = n3_execution_context.get("calibration_manifest")
+                if not isinstance(cal_manifest, dict):
+                    raise TrialExecutionError(
+                        "SCIENTIFIC_ACQUISITION mode requires a verified calibration_manifest in n3_execution_context"
+                    )
+                import lab.n3_campaign as n3_campaign
+                readiness = n3_campaign.evaluate_n3_live_readiness(
+                    matrix={"conditions": [{"condition_id": n3_condition_id, "parameters": n3_validated_params}], "browsers": [browser_pref] if browser_pref else ["google-chrome"]},
+                    source_provenance=n3_execution_context.get("source_provenance") or capture_telemetry.collect_git_source_provenance(REPO_ROOT),
+                    calibration_manifest=cal_manifest,
+                    verify_evidence_files=bool(n3_execution_context.get("verify_evidence_files", True)),
+                )
+                if not readiness.get("ready"):
+                    raise TrialExecutionError(
+                        f"N3 SCIENTIFIC_ACQUISITION readiness gate failed closed: {'; '.join(readiness.get('reasons') or [])}"
+                    )
     else:
         sc_clean = scenario_id.upper()
         if sc_clean not in ALLOWED_SCENARIOS:
@@ -6154,7 +6192,20 @@ def run_trial(
                                 "counters": post_c,
                                 "counter_deltas": deltas,
                                 "delta_status": delta_status,
-                                "traffic_scope_note": "INTERVAL_BETWEEN_PRE_AND_POST_BROWSER_SNAPSHOTS_IN_ISOLATED_NETNS",
+                                "counter_continuity": {
+                                    "snapshot_ordering": ["pre_browser", "post_browser"],
+                                    "configuration_identity": n3_condition_id,
+                                    "counter_identities": ["syn_total", "syn_dropped", "syn_not_dropped"],
+                                    "reset_history_verified": False,
+                                    "continuity_established": False,
+                                    "continuity_note": (
+                                        "ARITHMETIC_DELTA_ONLY_COUNTER_HANDLES_AND_RESET_HISTORY_UNVERIFIED"
+                                    ),
+                                },
+                                "traffic_scope_note": (
+                                    "INTERVAL_BETWEEN_PRE_AND_POST_BROWSER_SNAPSHOTS_IN_ISOLATED_NETNS_"
+                                    "NOT_PROVEN_BROWSER_EXCLUSIVE"
+                                ),
                             }
                         except Exception as ctr_exc:
                             n3_counter_evidence = {
@@ -6691,6 +6742,8 @@ def run_trial(
             result["n3_condition_id"] = n3_condition_id
             result["n3_impairment_evidence"] = n3_impairment_evidence
             result["n3_counter_evidence"] = n3_counter_evidence
+            if not is_simulation and isinstance(n3_execution_context, dict):
+                result["n3_execution_mode"] = n3_execution_context.get("mode")
 
         if (tdir / "netlog.json").is_file():
             result["evidence_paths"]["browser_netlog"] = _serialize_evidence_path(tdir / "netlog.json")
