@@ -30,6 +30,8 @@ const MIME_TYPES = {
 
 const TRUSTED_V12_MANIFEST_SHA256 =
   'ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3';
+const TRUSTED_RACOG_MANIFEST_SHA256 =
+  '792c100581c0080c92e0f448570d6a0e11591581d215a2f96c16563302b359db';
 
 function resolveExpectedSmokeMode() {
   const explicit = (process.env.PS028_SMOKE_MODE || '').trim().toLowerCase();
@@ -104,6 +106,27 @@ async function main() {
       '/evidence HTML contains EvidenceExplorer Astro island mount',
       hasEvidenceMount,
       'Found explorer heading and evidence-explorer island chunk'
+    );
+
+    const racogRes = await fetch(`${baseUrl}/racog`);
+    const racogHtml = await racogRes.text();
+    record(
+      1.15,
+      '/racog HTML contains RacogDashboard Astro island mount',
+      racogRes.status === 200 && racogHtml.includes('RACOG &amp; Connection') && racogHtml.includes('racog-dashboard'),
+      `status=${racogRes.status}`
+    );
+
+    const racogSumsRes = await fetch(`${baseUrl}/data/racog/SHA256SUMS`);
+    record(1.16, '/data/racog/SHA256SUMS HTTP 200 response', racogSumsRes.status === 200);
+    const racogSumsSha = Buffer.from(
+      await crypto.subtle.digest('SHA-256', await racogSumsRes.arrayBuffer()),
+    ).toString('hex');
+    record(
+      1.17,
+      'RACOG SHA256SUMS matches trusted manifest digest',
+      racogSumsSha === TRUSTED_RACOG_MANIFEST_SHA256,
+      `sha256=${racogSumsSha.slice(0, 16)}...`
     );
 
     if (expectedMode === 'release') {
