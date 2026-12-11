@@ -757,7 +757,38 @@ def evaluate_n3_live_readiness(
     os_info = partner_preflight.get_os_and_kernel()
     helper_info = partner_preflight.get_helper_deployment_status()
     req_browsers = tuple(matrix.get("browsers") or ("google-chrome", "firefox"))
-    browser_cohort = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=req_browsers)
+
+    # Extract calibration runtime process evidence only from validated calibration_manifest
+    # (never trusting unverified caller dictionaries or simulation records).
+    runtime_process_evidence: Dict[str, Any] = {}
+    if isinstance(calibration_manifest, dict) and calibration_manifest.get("is_test_fixture") is not True and calibration_manifest.get("is_simulation") is not True:
+        cal_bc = calibration_manifest.get("browser_cohort") or {}
+        for bname in req_browsers:
+            b_cal = cal_bc.get(bname)
+            if isinstance(b_cal, dict) and b_cal.get("actual_runtime_identity_verified") is True:
+                if "namespace_verified" in b_cal and b_cal.get("namespace_verified") is not True:
+                    continue
+                if b_cal.get("expected_netns") and b_cal.get("namespace_verified") is not True:
+                    continue
+                rt_ev = b_cal.get("runtime_process_evidence")
+                if isinstance(rt_ev, dict):
+                    if ("namespace_verified" in rt_ev and rt_ev.get("namespace_verified") is not True) or (
+                        rt_ev.get("expected_netns") and rt_ev.get("namespace_verified") is not True
+                    ):
+                        continue
+                    runtime_process_evidence[bname] = rt_ev
+                elif b_cal.get("actual_runtime_executable") and b_cal.get("actual_runtime_executable_sha256") and b_cal.get("observed_pid") and b_cal.get("acquisition_id"):
+                    runtime_process_evidence[bname] = {
+                        "pid": b_cal.get("observed_pid"),
+                        "acquisition_id": b_cal.get("acquisition_id"),
+                        "proc_exe": b_cal.get("actual_runtime_executable"),
+                        "sha256": b_cal.get("actual_runtime_executable_sha256"),
+                    }
+
+    browser_cohort = partner_preflight.get_n3_browser_cohort_provenance(
+        required_browsers=req_browsers,
+        runtime_process_evidence=runtime_process_evidence if runtime_process_evidence else None,
+    )
 
     helper_ok = bool(helper_info.get("deployment_ready", helper_info.get("ready", False)))
     if not helper_ok:
@@ -1104,6 +1135,7 @@ class N3CampaignRunner:
                             "calibration_manifest": self.calibration_manifest,
                             "source_provenance": self.source_provenance,
                             "verify_evidence_files": self.verify_evidence_files,
+                            "expected_browser_sha256": (self._live_readiness.get("browser_cohort") or {}).get("browsers", {}).get(slot["browser"], {}).get("candidate_executable_sha256"),
                         },
                     )
                     outcome = classify_n3_trial_outcome(t_res, cleanup_status=t_res.get("cleanup_status"))

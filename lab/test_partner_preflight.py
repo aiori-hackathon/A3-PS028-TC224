@@ -901,6 +901,199 @@ class TestPartnerPreflight(unittest.TestCase):
             self.assertIn("readiness_state", data)
             self.assertIn("overall_status", data)
 
+    def test_n3_browser_cohort_wrapper_to_elf_and_runtime_process_gate(self):
+        """
+        Verify portable wrapper-to-ELF discovery, distinct launcher/ELF/runtime fields,
+        missing/invalid/ambiguous ELF rejection, runtime /proc/<pid>/exe requirement,
+        and preservation of strict_partner browser pins.
+        """
+        self.assertEqual(partner_preflight.PINNED_BROWSERS["google-chrome"]["pinned_version"], "156.0.8078.73")
+        self.assertEqual(partner_preflight.PINNED_BROWSERS["firefox"]["pinned_version"], "159.0")
+
+        elf_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"fake-elf-body"
+        elf_sha = hashlib.sha256(elf_bytes).hexdigest()
+        wrap_bytes = b"#!/bin/sh\nexec \"$HERE/chrome\" \"$@\"\n"
+        wrap_sha = hashlib.sha256(wrap_bytes).hexdigest()
+
+        # 1. Symlink -> wrapper -> ELF (without runtime process evidence -> False!)
+        chrome_dir = self.temp_dir / "opt_chrome"
+        chrome_dir.mkdir()
+        wrapper = chrome_dir / "google-chrome"
+        wrapper.write_bytes(wrap_bytes)
+        wrapper.chmod(0o755)
+        chrome_elf = chrome_dir / "chrome"
+        chrome_elf.write_bytes(elf_bytes)
+        chrome_elf.chmod(0o755)
+        symlink_ep = self.temp_dir / "usr_bin_google_chrome"
+        symlink_ep.symlink_to(wrapper)
+
+        # Direct ELF for firefox
+        ff_elf = self.temp_dir / "firefox"
+        ff_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"fake-ff-body"
+        ff_sha = hashlib.sha256(ff_bytes).hexdigest()
+        ff_elf.write_bytes(ff_bytes)
+        ff_elf.chmod(0o755)
+
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", side_effect=lambda p, f: "Google Chrome 157.0.8103.50" if "chrome" in p else "Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_static = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"))
+
+        c_rec = prov_static["browsers"]["google-chrome"]
+        self.assertEqual(c_rec["command_entrypoint"], str(symlink_ep))
+        self.assertEqual(c_rec["resolved_launcher"], str(wrapper))
+        self.assertEqual(c_rec["launcher_type"], "WRAPPER_SCRIPT")
+        self.assertEqual(c_rec["launcher_sha256"], wrap_sha)
+        self.assertEqual(c_rec["candidate_elf_executable"], str(chrome_elf))
+        self.assertEqual(c_rec["candidate_executable_sha256"], elf_sha)
+        self.assertIsNone(c_rec["actual_runtime_executable"])
+        self.assertIsNone(c_rec["actual_runtime_executable_sha256"])
+        # Static ELF alone MUST NOT mark actual_runtime_identity_verified=True
+        self.assertFalse(c_rec["actual_runtime_identity_verified"])
+        self.assertEqual(c_rec["runtime_verification_status"], "STATIC_ELF_DISCOVERED_PENDING_RUNTIME_PROCESS_EVIDENCE")
+        self.assertFalse(prov_static["cohort_ready"])
+
+        # Direct ELF firefox also requires runtime process evidence
+        f_rec = prov_static["browsers"]["firefox"]
+        self.assertIsNone(f_rec["resolved_launcher"])
+        self.assertEqual(f_rec["candidate_elf_executable"], str(ff_elf))
+        self.assertEqual(f_rec["candidate_executable_sha256"], ff_sha)
+        self.assertFalse(f_rec["actual_runtime_identity_verified"])
+
+        # 2. Valid runtime process evidence (/proc/<pid>/exe + sha256 + acquisition_id) -> verified!
+        rt_ev = {
+            "google-chrome": {"pid": 12345, "acquisition_id": "trial-cal-1", "proc_exe": str(chrome_elf), "sha256": elf_sha},
+            "firefox": {"pid": 12346, "acquisition_id": "trial-cal-2", "proc_exe": str(ff_elf), "sha256": ff_sha},
+        }
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", side_effect=lambda p, f: "Google Chrome 157.0.8103.50" if "chrome" in p else "Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_rt = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"), runtime_process_evidence=rt_ev)
+        self.assertTrue(prov_rt["cohort_ready"])
+        self.assertTrue(prov_rt["browsers"]["google-chrome"]["actual_runtime_identity_verified"])
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["actual_runtime_executable"], str(chrome_elf))
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["actual_runtime_executable_sha256"], elf_sha)
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["runtime_verification_status"], "RUNTIME_PROCESS_IDENTITY_VERIFIED")
+
+        # 3. Changed checksum / runtime exe mismatch -> RUNTIME_IDENTITY_MISMATCH
+        rt_bad = {
+            "google-chrome": {"pid": 12345, "acquisition_id": "trial-cal-1", "proc_exe": str(chrome_elf), "sha256": "0" * 64},
+            "firefox": {"pid": 12346, "acquisition_id": "trial-cal-2", "proc_exe": "/tmp/other_firefox", "sha256": ff_sha},
+        }
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="v1"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_bad = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"), runtime_process_evidence=rt_bad)
+        self.assertFalse(prov_bad["cohort_ready"])
+        self.assertEqual(prov_bad["browsers"]["google-chrome"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+        self.assertEqual(prov_bad["browsers"]["firefox"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+
+        # 4. Ambiguous candidate ELF (both chrome and google-chrome-bin exist) -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        ambig = chrome_dir / "google-chrome-bin"
+        ambig.write_bytes(elf_bytes)
+        ambig.chmod(0o755)
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_ambig = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_ambig["browsers"]["google-chrome"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+        ambig.unlink()
+
+        # 5. Invalid candidate ELF (non-ELF bytes) -> INVALID_CANDIDATE_ELF
+        chrome_elf.write_bytes(b"NOT_AN_ELF_BINARY\n")
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_inv = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_inv["browsers"]["google-chrome"]["runtime_verification_status"], "INVALID_CANDIDATE_ELF")
+
+        # 6. Missing candidate ELF -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        chrome_elf.unlink()
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_miss = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_miss["browsers"]["google-chrome"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+
+    def test_live_subprocess_runtime_provenance_direct_wrapper_early_exit_and_pid_reuse(self):
+        """
+        Genuine subprocess tests for observe_browser_runtime_provenance / execute_browser_subprocess
+        (distinguished from real-browser acceptance): direct ELF, wrapper-to-ELF, early exit,
+        PID-reuse guard, and extract_runtime_process_evidence_from_trial_results.
+        """
+        import os
+        import sys
+        import threading
+        from lab import run_trial
+
+        # 1. Direct ELF subprocess (/usr/bin/python3)
+        rt_direct = {}
+        rc, _, _, to = run_trial.execute_browser_subprocess(
+            cmd=[sys.executable, "-c", "import time; time.sleep(0.25)"],
+            timeout=5.0,
+            runtime_provenance_out=rt_direct,
+            acquisition_id="acq-direct-1",
+            browser_name="google-chrome",
+            expected_netns=None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertFalse(to)
+        self.assertTrue(rt_direct.get("runtime_identity_verified"), rt_direct)
+        self.assertEqual(rt_direct.get("runtime_identity_status"), "OBSERVED_RUNTIME_ELF")
+        self.assertEqual(rt_direct.get("acquisition_id"), "acq-direct-1")
+        self.assertIsNotNone(rt_direct.get("sha256"))
+        self.assertIsNotNone(rt_direct.get("observed_starttime"))
+
+        # 2. Wrapper-to-ELF subprocess (/bin/sh -> python3)
+        rt_wrap = {}
+        rc2, _, _, _ = run_trial.execute_browser_subprocess(
+            cmd=["/bin/sh", "-c", f'"{sys.executable}" -c "import time; time.sleep(0.25)"'],
+            timeout=5.0,
+            runtime_provenance_out=rt_wrap,
+            acquisition_id="acq-wrap-2",
+            browser_name="google-chrome",
+            expected_netns=None,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertTrue(rt_wrap.get("runtime_identity_verified"), rt_wrap)
+        self.assertTrue(rt_wrap.get("wrapper_transition_observed"))
+
+        # 3. Early exit before observation / PID reuse guard
+        ev = threading.Event()
+        ev.set()
+        early = run_trial.observe_browser_runtime_provenance(
+            root_pid=99999999,
+            root_starttime="12345",
+            command_entrypoint="/usr/bin/google-chrome",
+            acquisition_id="acq-early-3",
+            browser_name="google-chrome",
+            expected_netns="ps028-cl",
+            stop_event=ev,
+        )
+        self.assertFalse(early["runtime_identity_verified"])
+        self.assertEqual(early["runtime_identity_status"], "EARLY_EXIT_BEFORE_OBSERVATION")
+
+        # PID reuse guard: mismatched starttime on live PID (os.getpid())
+        reuse = run_trial.observe_browser_runtime_provenance(
+            root_pid=os.getpid(),
+            root_starttime="WRONG_STARTTIME_0",
+            command_entrypoint="/usr/bin/google-chrome",
+            acquisition_id="acq-reuse-4",
+            browser_name="google-chrome",
+            expected_netns="ps028-cl",
+            stop_event=ev,
+        )
+        self.assertFalse(reuse["runtime_identity_verified"])
+        self.assertEqual(reuse["runtime_identity_status"], "PID_REUSE_DETECTED")
+
+        # 4. extract_runtime_process_evidence_from_trial_results ignores simulations
+        extracted = partner_preflight.extract_runtime_process_evidence_from_trial_results([
+            {"trial_id": "sim1", "is_simulation": True, "n3_execution_mode": "HOST_CALIBRATION", "browser": {"name": "google-chrome", "runtime_provenance": rt_direct}},
+            {"trial_id": "cal1", "is_simulation": False, "n3_execution_mode": "HOST_CALIBRATION", "browser": {"name": "google-chrome", "runtime_provenance": rt_direct}},
+        ])
+        self.assertIn("google-chrome", extracted)
+        self.assertEqual(extracted["google-chrome"]["acquisition_id"], "acq-direct-1")
+
 
 if __name__ == "__main__":
     unittest.main()

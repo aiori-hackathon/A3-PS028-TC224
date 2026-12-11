@@ -5321,12 +5321,223 @@ def create_contained_subprocess(
     return proc
 
 
+def _is_elf_file(path_obj: Path) -> bool:
+    try:
+        with open(path_obj, "rb") as fh:
+            return fh.read(4) == b"\x7fELF"
+    except Exception:
+        return False
+
+
+def _hash_proc_exe_with_starttime_guard(pid: int, expected_starttime: Optional[str]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Open /proc/<pid>/exe once, verify starttime + (st_dev, st_ino) + readlink
+    both before and after hashing to prevent PID-reuse and execve-replacement races.
+    Returns (proc_exe, sha256, error_code).
+    """
+    proc_exe_link = Path(f"/proc/{pid}/exe")
+    try:
+        id_before = get_process_identity(pid)
+        if not id_before or not id_before.get("valid", True):
+            return None, None, "PROCESS_EXITED"
+        if expected_starttime is not None and id_before.get("starttime") != expected_starttime:
+            return None, None, "PID_REUSE_DETECTED"
+        exe_before = os.readlink(proc_exe_link)
+        fd = os.open(str(proc_exe_link), os.O_RDONLY)
+        try:
+            st_open = os.fstat(fd)
+            h = hashlib.sha256()
+            with os.fdopen(fd, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        id_after = get_process_identity(pid)
+        if not id_after or not id_after.get("valid", True):
+            return exe_before, None, "PROCESS_EXITED_DURING_HASH"
+        if id_after.get("starttime") != id_before.get("starttime"):
+            return None, None, "PID_REUSE_DETECTED"
+        exe_after = os.readlink(proc_exe_link)
+        st_after = os.stat(proc_exe_link)
+        if exe_after != exe_before or (st_open.st_dev, st_open.st_ino) != (st_after.st_dev, st_after.st_ino):
+            return None, None, "EXECUTABLE_CHANGED_DURING_OBSERVATION"
+        return exe_after, h.hexdigest(), None
+    except FileNotFoundError:
+        return None, None, "PROCESS_EXITED"
+    except PermissionError:
+        return None, None, "PERMISSION_DENIED"
+    except OSError as exc:
+        return None, None, f"OS_ERROR:{exc.errno}"
+
+
+def observe_browser_runtime_provenance(
+    *,
+    root_pid: int,
+    root_starttime: Optional[str],
+    command_entrypoint: str,
+    acquisition_id: Optional[str],
+    browser_name: Optional[str],
+    expected_netns: Optional[str],
+    stop_event: threading.Event,
+) -> Dict[str, Any]:
+    """
+    Observe actual running browser executable identity via /proc/<pid>/exe
+    for root_pid or its session/process-group descendants while the process is active.
+    Distinguishes wrapper scripts/shells from actual ELF browser binaries and guards
+    against PID reuse via starttime verification.
+    """
+    result: Dict[str, Any] = {
+        "acquisition_id": acquisition_id,
+        "requested_browser_name": browser_name,
+        "command_entrypoint": command_entrypoint,
+        "expected_netns": expected_netns,
+        "root_pid": root_pid,
+        "root_starttime": root_starttime,
+        "observed_pid": None,
+        "observed_starttime": None,
+        "observed_netns": None,
+        "namespace_verified": None,
+        "proc_exe": None,
+        "sha256": None,
+        "observed_at_utc": None,
+        "wrapper_transition_observed": False,
+        "runtime_identity_verified": False,
+        "runtime_identity_status": "EARLY_EXIT_BEFORE_OBSERVATION",
+    }
+
+    expected_ns_stat: Optional[Tuple[int, int]] = None
+    if expected_netns:
+        netns_bind = Path("/var/run/netns") / expected_netns
+        try:
+            if netns_bind.exists():
+                st_ns = os.stat(netns_bind)
+                expected_ns_stat = (st_ns.st_dev, st_ns.st_ino)
+        except OSError:
+            expected_ns_stat = None
+
+    shell_basenames = {"sh", "dash", "bash", "zsh", "ip", "setpriv", "sudo", "python3"}
+    observed_elf_candidates: Dict[str, Dict[str, Any]] = {}
+    saw_wrapper = False
+
+    for _ in range(100):
+        # Collect PIDs in the same session/process-group or descendant tree of root_pid
+        tree_pids: List[int] = [root_pid]
+        try:
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                cand_pid = int(entry.name)
+                if cand_pid == root_pid:
+                    continue
+                ident = get_process_identity(cand_pid)
+                if not ident or not ident.get("valid", True):
+                    continue
+                if ident.get("pgid") == root_pid or ident.get("sid") == root_pid or ident.get("ppid") == root_pid:
+                    tree_pids.append(cand_pid)
+        except Exception:
+            pass
+
+        for cpid in tree_pids:
+            ident = get_process_identity(cpid)
+            if not ident or not ident.get("valid", True):
+                continue
+            if cpid == root_pid and root_starttime is not None and ident.get("starttime") != root_starttime:
+                result["runtime_identity_status"] = "PID_REUSE_DETECTED"
+                return result
+            st_ticks = ident.get("starttime")
+            exe_target, sha_hex, err = _hash_proc_exe_with_starttime_guard(cpid, st_ticks)
+            if err in ("PID_REUSE_DETECTED", "EXECUTABLE_CHANGED_DURING_OBSERVATION"):
+                result["runtime_identity_status"] = err
+                return result
+            if exe_target is None or sha_hex is None:
+                continue
+            bname_base = Path(exe_target).name
+            if bname_base in shell_basenames:
+                saw_wrapper = True
+                continue
+            # Check /proc/<cpid>/exe is an ELF binary
+            if not _is_elf_file(Path(f"/proc/{cpid}/exe")):
+                saw_wrapper = True
+                continue
+            ns_val = None
+            ns_verified: Optional[bool] = None
+            try:
+                ns_path = Path(f"/proc/{cpid}/ns/net")
+                ns_val = os.readlink(ns_path)
+                if expected_ns_stat is not None:
+                    proc_ns_st = os.stat(ns_path)
+                    ns_verified = ((proc_ns_st.st_dev, proc_ns_st.st_ino) == expected_ns_stat)
+            except Exception:
+                if expected_ns_stat is not None:
+                    ns_verified = False
+            if exe_target not in observed_elf_candidates:
+                observed_elf_candidates[exe_target] = {
+                    "pid": cpid,
+                    "starttime": st_ticks,
+                    "proc_exe": exe_target,
+                    "sha256": sha_hex,
+                    "netns": ns_val,
+                    "namespace_verified": ns_verified,
+                    "observed_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
+
+        if len(observed_elf_candidates) == 1:
+            rec = next(iter(observed_elf_candidates.values()))
+            if expected_netns:
+                ns_ok = (rec["namespace_verified"] is True)
+                if rec["namespace_verified"] is True:
+                    rt_status = "OBSERVED_RUNTIME_ELF"
+                elif rec["namespace_verified"] is False:
+                    rt_status = "NAMESPACE_MISMATCH"
+                else:
+                    rt_status = "NAMESPACE_UNVERIFIED"
+            else:
+                ns_ok = (rec["namespace_verified"] is not False)
+                rt_status = "OBSERVED_RUNTIME_ELF" if ns_ok else "NAMESPACE_MISMATCH"
+            result.update({
+                "observed_pid": rec["pid"],
+                "observed_starttime": rec["starttime"],
+                "observed_netns": rec["netns"],
+                "namespace_verified": rec["namespace_verified"],
+                "proc_exe": rec["proc_exe"],
+                "sha256": rec["sha256"],
+                "observed_at_utc": rec["observed_at_utc"],
+                "wrapper_transition_observed": saw_wrapper or (rec["pid"] != root_pid),
+                "runtime_identity_verified": ns_ok,
+                "runtime_identity_status": rt_status,
+            })
+            return result
+        if len(observed_elf_candidates) > 1:
+            result["runtime_identity_status"] = "AMBIGUOUS_RUNTIME_EXECUTABLE"
+            result["observed_candidates"] = list(observed_elf_candidates.keys())
+            return result
+
+        if stop_event.is_set():
+            break
+        time.sleep(0.03)
+
+    if saw_wrapper and not observed_elf_candidates:
+        result["runtime_identity_status"] = "WRAPPER_ONLY_NO_ELF_OBSERVED"
+    return result
+
+
 def execute_browser_subprocess(
     cmd: List[str],
     env: Optional[Dict[str, str]] = None,
     timeout: float = 15.0,
     coordinator: Optional[Any] = None,
-    start_new_session: bool = True
+    start_new_session: bool = True,
+    runtime_provenance_out: Optional[Dict[str, Any]] = None,
+    acquisition_id: Optional[str] = None,
+    browser_name: Optional[str] = None,
+    expected_netns: Optional[str] = None,
 ) -> Tuple[int, str, str, bool]:
     """
     Executes a browser subprocess with controlled lifecycle, subreaper containment,
@@ -5360,6 +5571,23 @@ def execute_browser_subprocess(
     stderr = ""
     exit_code = -1
 
+    rt_stop = threading.Event()
+    rt_thread = None
+    if runtime_provenance_out is not None:
+        def _rt_obs():
+            obs = observe_browser_runtime_provenance(
+                root_pid=proc.pid,
+                root_starttime=proc._ps028_leader_starttime,
+                command_entrypoint=str(cmd[0]) if cmd else "",
+                acquisition_id=acquisition_id,
+                browser_name=browser_name,
+                expected_netns=expected_netns,
+                stop_event=rt_stop,
+            )
+            runtime_provenance_out.update(obs)
+        rt_thread = threading.Thread(target=_rt_obs, daemon=True)
+        rt_thread.start()
+
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         exit_code = proc.returncode
@@ -5378,6 +5606,9 @@ def execute_browser_subprocess(
         terminate_process_group(proc, timeout=1.5, escalate_to_kill=True, coordinator=coordinator)
         raise
     finally:
+        rt_stop.set()
+        if rt_thread is not None:
+            rt_thread.join(timeout=1.5)
         reaped = terminate_process_group(
             proc,
             timeout=1.0,
@@ -5404,7 +5635,8 @@ def run_browser(
     is_simulation: bool = False,
     extra_args: Optional[List[str]] = None,
     coordinator: Optional[Any] = None,
-    raw_cmd_override: Optional[List[str]] = None
+    raw_cmd_override: Optional[List[str]] = None,
+    acquisition_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes a real browser inside the client namespace with a clean process,
@@ -5536,13 +5768,18 @@ def run_browser(
         watcher_thread = threading.Thread(target=_firefox_telemetry_watcher, daemon=True)
         watcher_thread.start()
 
+    runtime_prov_observed: Dict[str, Any] = {}
     try:
         exit_code, stdout, stderr, timed_out = execute_browser_subprocess(
             cmd=cmd,
             env=browser_env,
             timeout=timeout,
             coordinator=coordinator,
-            start_new_session=True
+            start_new_session=True,
+            runtime_provenance_out=runtime_prov_observed,
+            acquisition_id=acquisition_id,
+            browser_name=browser_name,
+            expected_netns=netns,
         )
         if is_snap and exit_code == 71:
             raise SnapMountError(stderr.strip() or "Snap mount setup failed")
@@ -5633,6 +5870,7 @@ def run_browser(
         "http_status": http_status,
         "success": success,
         "winning_family": winning_family,
+        "runtime_provenance": runtime_prov_observed if runtime_prov_observed else None,
         "netlog_path": str(netlog_path) if netlog_path.is_file() else None,
         "telemetry_path": telemetry_path
     }
@@ -5868,6 +6106,7 @@ def run_trial(
     outcome.update(restoration_required=False, restoration_attempted=False, scenario_restored=None,
                    baseline_verification_attempted=False, baseline_verified=None, profile_cleaned=None,
                    capture_stopped=None, errors=[])
+    import lab.capture_telemetry as capture_telemetry
     n3_validated_params: Optional[Dict[str, int]] = None
     n3_condition_id: Optional[str] = None
     n3_impairment_evidence: Optional[Dict[str, Any]] = None
@@ -5921,7 +6160,6 @@ def run_trial(
 
     start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t_start = time.time()
-    import lab.capture_telemetry as capture_telemetry
     start_clock_anchor = capture_telemetry.sample_clock_anchor()
     lifecycle_events: Dict[str, Any] = {}
     helper_start_telemetry: Optional[Dict[str, Any]] = None
@@ -6100,7 +6338,8 @@ def run_trial(
                     is_simulation=False,
                     extra_args=extra_browser_args,
                     coordinator=coordinator,
-                    raw_cmd_override=raw_cmd_override
+                    raw_cmd_override=raw_cmd_override,
+                    acquisition_id=tid,
                 )
                 browser_end_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 lifecycle_events["browser_completion_boundary"] = {
@@ -6385,6 +6624,7 @@ def run_trial(
 
         # Treat invalid PCAP or zero-packet capture as an evidence/measurement failure
         is_measurement_failure = False
+        runtime_prov_fail_reason: Optional[str] = None
         if not is_simulation:
             # For every LIVE trial, an invalid PCAP or zero-packet capture must invalidate
             # network evidence and force classification INCONCLUSIVE, regardless of browser
@@ -6561,12 +6801,48 @@ def run_trial(
             }
 
         # 9. Classify Happy Eyeballs Fallback
+        if (
+            not is_simulation
+            and isinstance(n3_execution_context, dict)
+            and n3_execution_context.get("mode") == "SCIENTIFIC_ACQUISITION"
+        ):
+            rt_prov = browser_result.get("runtime_provenance")
+            rt_failures = []
+            if not isinstance(rt_prov, dict):
+                rt_failures.append("missing runtime_provenance")
+            else:
+                if rt_prov.get("runtime_identity_verified") is not True:
+                    rt_failures.append(
+                        f"runtime_identity_verified={rt_prov.get('runtime_identity_verified')!r} "
+                        f"(status={rt_prov.get('verification_status')!r})"
+                    )
+                if rt_prov.get("namespace_verified") is not True:
+                    rt_failures.append(
+                        f"namespace_verified={rt_prov.get('namespace_verified')!r} "
+                        f"(expected={rt_prov.get('expected_netns')!r})"
+                    )
+                expected_sha = n3_execution_context.get("expected_browser_sha256")
+                if isinstance(expected_sha, str) and expected_sha.strip():
+                    actual_sha = rt_prov.get("sha256")
+                    if actual_sha != expected_sha:
+                        rt_failures.append(
+                            f"runtime sha256 mismatch: actual={actual_sha!r} != expected={expected_sha!r}"
+                        )
+            if rt_failures:
+                is_measurement_failure = True
+                runtime_prov_fail_reason = (
+                    "Measurement failure: Scientific acquisition runtime provenance verification failed "
+                    f"({'; '.join(rt_failures)})."
+                )
+
         fail_reason = None
         if capture_shutdown_unconfirmed:
             fail_reason = (
                 f"Measurement failure: Capture shutdown unconfirmed ({capture_shutdown_error}). "
                 "Per PS-028 specification, network evidence is invalid and fallback cannot be evaluated."
             )
+        elif runtime_prov_fail_reason:
+            fail_reason = runtime_prov_fail_reason
         classification = classify_fallback(
             dissection,
             http_outcome,
@@ -6663,6 +6939,7 @@ def run_trial(
                 "name": bname,
                 "executable": bpath,
                 "version": bver,
+                "runtime_provenance": browser_result.get("runtime_provenance"),
                 "exit_code": browser_result.get("exit_code"),
                 "timed_out": browser_result.get("timed_out", False),
                 "duration_ms": browser_result.get("duration_ms"),

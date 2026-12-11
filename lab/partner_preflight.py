@@ -494,15 +494,74 @@ def get_browser_runtimes() -> Dict[str, Any]:
     }
 
 
+def _discover_wrapper_elf_candidate(bname: str, resolved_launcher: Path) -> Optional[Path]:
+    """
+    Portably discover the underlying ELF binary referenced by a browser wrapper script
+    (e.g. /opt/google/chrome/google-chrome -> /opt/google/chrome/chrome) without
+    hardcoding version numbers or hashes.
+    """
+    candidates: List[Path] = []
+    if bname == "google-chrome":
+        candidates.append(resolved_launcher.parent / "chrome")
+        candidates.append(resolved_launcher.parent / "google-chrome-bin")
+    elif bname == "firefox":
+        candidates.append(resolved_launcher.parent / "firefox-bin")
+        candidates.append(resolved_launcher.parent / "firefox")
+
+    # Also inspect wrapper exec target lines safely (no execution) for "$HERE/<bin>"
+    try:
+        text = resolved_launcher.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r'["\']?(?:\$HERE|\$\{HERE\})/([A-Za-z0-9._-]+)["\']?', text):
+            cand = resolved_launcher.parent / m.group(1)
+            if cand not in candidates:
+                candidates.append(cand)
+    except Exception:
+        pass
+
+    valid_elves: List[Path] = []
+    for cand in candidates:
+        if cand != resolved_launcher and cand.is_file() and os.access(str(cand), os.X_OK):
+            valid_elves.append(cand)
+    if len(valid_elves) == 1:
+        return valid_elves[0]
+    if len(valid_elves) > 1:
+        # Ambiguous multiple candidates: return None so caller flags ambiguity
+        return None
+    return None
+
+
+def _query_package_provenance(bname: str) -> Optional[Dict[str, Any]]:
+    """Read-only dpkg-query provenance for native browser packages."""
+    pkg_names = ["google-chrome-stable", "google-chrome"] if bname == "google-chrome" else [bname, f"{bname}-esr"]
+    for pkg in pkg_names:
+        try:
+            res = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Status}", pkg],
+                capture_output=True, text=True, timeout=3.0,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parts = res.stdout.strip().split("\t")
+                return {
+                    "package": parts[0] if len(parts) > 0 else pkg,
+                    "version": parts[1] if len(parts) > 1 else None,
+                    "status": parts[2] if len(parts) > 2 else None,
+                }
+        except Exception:
+            pass
+    return None
+
+
 def get_n3_browser_cohort_provenance(
     required_browsers: Tuple[str, ...] = ("google-chrome", "firefox"),
     expected_versions: Optional[Dict[str, str]] = None,
+    runtime_process_evidence: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Separate N3 browser-cohort provenance policy (N3.2-A0.5).
+    Separate N3 browser-cohort provenance policy (N3.2-A0.5 / N3.2-A closure).
     Does NOT enforce N1/N2 historical browser pins unless `expected_versions` is
-    explicitly supplied. Distinguishes launcher/wrapper scripts from ELF binaries
-    and never treats a launcher hash as proof of the actual running browser binary.
+    explicitly supplied. Distinguishes command entrypoint, wrapper launcher,
+    candidate ELF binary, and actual runtime `/proc/<pid>/exe` process evidence.
+    Never marks `actual_runtime_identity_verified=True` solely from static ELF bytes.
     """
     import lab.capture_telemetry as capture_telemetry
 
@@ -534,7 +593,7 @@ def get_n3_browser_cohort_provenance(
         for cand in cands:
             if cand:
                 p = Path(cand)
-                if p.is_file() and os.access(str(p), os.X_OK):
+                if p.exists() and p.is_file() and os.access(str(p), os.X_OK):
                     chosen = p
                     break
 
@@ -544,14 +603,24 @@ def get_n3_browser_cohort_provenance(
             browsers[bname] = {
                 "canonical_name": bname,
                 "found": False,
+                "command_entrypoint": None,
                 "executable_path": None,
                 "resolved_path": None,
+                "resolved_launcher": None,
+                "launcher_type": None,
+                "launcher_sha256": None,
+                "candidate_elf_executable": None,
+                "candidate_executable_sha256": None,
+                "actual_runtime_executable": None,
+                "actual_runtime_executable_sha256": None,
                 "is_symlink": False,
                 "is_snap": False,
                 "binary_kind": "MISSING",
                 "sha256": None,
                 "version_output": None,
+                "package_provenance": None,
                 "actual_runtime_identity_verified": False,
+                "runtime_verification_status": "NOT_FOUND",
                 "identity_status": "NOT_FOUND",
             }
             continue
@@ -560,18 +629,68 @@ def get_n3_browser_cohort_provenance(
         ident = capture_telemetry.inspect_tool_identity(str(chosen), query_version=False)
         is_snap = bool(ident.get("is_snap") or _is_snap_path(chosen))
         bkind = ident.get("binary_kind")
-        actual_verified = (bkind == "ELF_BINARY" and ident.get("sha256") is not None and not is_snap)
-        if not actual_verified:
-            all_runtime_verified = False
+        resolved_str = ident.get("resolved_path") or str(chosen)
+
+        resolved_launcher: Optional[str] = None
+        launcher_type: Optional[str] = None
+        launcher_sha256: Optional[str] = None
+        candidate_elf: Optional[str] = None
+        candidate_elf_sha256: Optional[str] = None
+        cand_kind: Optional[str] = None
 
         if bkind == "WRAPPER_SCRIPT":
-            id_status = "WRAPPER_SCRIPT_LAUNCHER_ONLY_PENDING_N3_2_A3"
-        elif is_snap:
-            id_status = "SNAP_CONFINED_PENDING_N3_2_A3"
-        elif actual_verified:
-            id_status = "ELF_BINARY_VERIFIED"
+            resolved_launcher = resolved_str
+            launcher_type = "WRAPPER_SCRIPT"
+            launcher_sha256 = ident.get("sha256")
+            elf_path = _discover_wrapper_elf_candidate(bname, Path(resolved_str))
+            if elf_path is not None:
+                elf_ident = capture_telemetry.inspect_tool_identity(str(elf_path), query_version=False)
+                is_snap = is_snap or bool(elf_ident.get("is_snap") or _is_snap_path(elf_path))
+                cand_kind = elf_ident.get("binary_kind")
+                candidate_elf = elf_ident.get("resolved_path") or str(elf_path)
+                if cand_kind == "ELF_BINARY":
+                    candidate_elf_sha256 = elf_ident.get("sha256")
+        elif bkind == "ELF_BINARY":
+            cand_kind = "ELF_BINARY"
+            candidate_elf = resolved_str
+            candidate_elf_sha256 = ident.get("sha256")
+
+        # Require authentic runtime process evidence (/proc/<pid>/exe) to mark verified
+        actual_runtime_exe: Optional[str] = None
+        actual_runtime_sha: Optional[str] = None
+        actual_verified = False
+        proc_ev = (runtime_process_evidence or {}).get(bname) if isinstance(runtime_process_evidence, dict) else None
+
+        if is_snap:
+            rt_status = "SNAP_CONFINED_UNVERIFIED"
+        elif bkind == "WRAPPER_SCRIPT" and candidate_elf is None:
+            rt_status = "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS"
+        elif cand_kind != "ELF_BINARY" or candidate_elf_sha256 is None:
+            rt_status = "INVALID_CANDIDATE_ELF"
+        elif isinstance(proc_ev, dict) and proc_ev.get("is_test_fixture") is not True:
+            pid_val = proc_ev.get("pid")
+            acq_id = proc_ev.get("acquisition_id")
+            proc_exe = proc_ev.get("proc_exe")
+            proc_sha = proc_ev.get("sha256")
+            if (
+                isinstance(pid_val, int) and pid_val > 0
+                and isinstance(acq_id, str) and bool(acq_id.strip())
+                and proc_exe == candidate_elf
+                and proc_sha == candidate_elf_sha256
+            ):
+                actual_verified = True
+                actual_runtime_exe = proc_exe
+                actual_runtime_sha = proc_sha
+                rt_status = "RUNTIME_PROCESS_IDENTITY_VERIFIED"
+            else:
+                actual_runtime_exe = proc_exe if isinstance(proc_exe, str) else None
+                actual_runtime_sha = proc_sha if isinstance(proc_sha, str) else None
+                rt_status = "RUNTIME_IDENTITY_MISMATCH"
         else:
-            id_status = "PARTIAL_OR_UNVERIFIED"
+            rt_status = "STATIC_ELF_DISCOVERED_PENDING_RUNTIME_PROCESS_EVIDENCE"
+
+        if not actual_verified:
+            all_runtime_verified = False
 
         exp_v = (expected_versions or {}).get(bname)
         if exp_v and (not ver_str or exp_v not in ver_str):
@@ -580,15 +699,25 @@ def get_n3_browser_cohort_provenance(
         browsers[bname] = {
             "canonical_name": bname,
             "found": True,
+            "command_entrypoint": str(chosen),
             "executable_path": str(chosen),
-            "resolved_path": ident.get("resolved_path"),
+            "resolved_path": resolved_str,
+            "resolved_launcher": resolved_launcher,
+            "launcher_type": launcher_type,
+            "launcher_sha256": launcher_sha256,
+            "candidate_elf_executable": candidate_elf,
+            "candidate_executable_sha256": candidate_elf_sha256,
+            "actual_runtime_executable": actual_runtime_exe,
+            "actual_runtime_executable_sha256": actual_runtime_sha,
             "is_symlink": bool(ident.get("is_symlink")),
             "is_snap": is_snap,
-            "binary_kind": bkind,
-            "sha256": ident.get("sha256"),
+            "binary_kind": cand_kind or bkind,
+            "sha256": candidate_elf_sha256 or ident.get("sha256"),
             "version_output": ver_str,
+            "package_provenance": _query_package_provenance(bname),
             "actual_runtime_identity_verified": actual_verified,
-            "identity_status": id_status,
+            "runtime_verification_status": rt_status,
+            "identity_status": rt_status,
         }
 
     return {
@@ -600,6 +729,51 @@ def get_n3_browser_cohort_provenance(
         "version_mismatches": version_mismatches,
         "cohort_ready": all_found and all_runtime_verified and len(version_mismatches) == 0,
     }
+
+
+def extract_runtime_process_evidence_from_trial_results(
+    trial_results: List[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Extract verified per-browser runtime process evidence from genuine
+    HOST_CALIBRATION trial result records. Rejects simulation records,
+    missing acquisition IDs, or unverified runtime provenance.
+    """
+    evidence: Dict[str, Dict[str, Any]] = {}
+    for res in trial_results:
+        if not isinstance(res, dict):
+            continue
+        if res.get("is_simulation") is True:
+            continue
+        if res.get("n3_execution_mode") != "HOST_CALIBRATION":
+            continue
+        b_info = res.get("browser") or {}
+        bname = b_info.get("name")
+        rt_prov = b_info.get("runtime_provenance") or {}
+        if not bname or not isinstance(rt_prov, dict):
+            continue
+        if rt_prov.get("runtime_identity_verified") is not True:
+            continue
+        if rt_prov.get("expected_netns") and rt_prov.get("namespace_verified") is not True:
+            continue
+        if rt_prov.get("namespace_verified") is not None and rt_prov.get("namespace_verified") is not True:
+            continue
+        pid = rt_prov.get("observed_pid")
+        acq_id = rt_prov.get("acquisition_id") or res.get("trial_id")
+        proc_exe = rt_prov.get("proc_exe")
+        sha256 = rt_prov.get("sha256")
+        if isinstance(pid, int) and pid > 0 and acq_id and proc_exe and sha256:
+            evidence[bname] = {
+                "pid": pid,
+                "starttime": rt_prov.get("observed_starttime"),
+                "acquisition_id": acq_id,
+                "proc_exe": proc_exe,
+                "sha256": sha256,
+                "netns": rt_prov.get("observed_netns"),
+                "observed_at_utc": rt_prov.get("observed_at_utc"),
+                "wrapper_transition_observed": bool(rt_prov.get("wrapper_transition_observed")),
+            }
+    return evidence
 
 
 def get_system_capabilities() -> Dict[str, Any]:

@@ -486,8 +486,24 @@ def _make_test_calibration_manifest(matrix, tmp_dir, *, commit_sha="a" * 40, tre
         "installed_helper": {"integrity_verified": True, "release_sha": release_sha, "helper_sha256": "h" * 64},
         "host_environment": {"kernel_release": "6.6.87.2-microsoft-standard-WSL2", "distribution": "Ubuntu 24.04 LTS"},
         "browser_cohort": {
-            "google-chrome": {"actual_runtime_identity_verified": True, "sha256": chrome_sha, "version_output": "Google Chrome 157.0.8103.50"},
-            "firefox": {"actual_runtime_identity_verified": True, "sha256": "f" * 64, "version_output": "Mozilla Firefox 133.0"},
+            "google-chrome": {
+                "actual_runtime_identity_verified": True,
+                "sha256": chrome_sha,
+                "version_output": "Google Chrome 157.0.8103.50",
+                "actual_runtime_executable": "/opt/google/chrome/chrome",
+                "actual_runtime_executable_sha256": chrome_sha,
+                "observed_pid": 12345,
+                "acquisition_id": "cal-chrome-01",
+            },
+            "firefox": {
+                "actual_runtime_identity_verified": True,
+                "sha256": "f" * 64,
+                "version_output": "Mozilla Firefox 133.0",
+                "actual_runtime_executable": "/usr/lib/firefox/firefox",
+                "actual_runtime_executable_sha256": "f" * 64,
+                "observed_pid": 12346,
+                "acquisition_id": "cal-firefox-01",
+            },
         },
         "acquisition_protocol": matrix["acquisition_protocol"],
         "calibrated_condition_ids": [c["condition_id"] for c in matrix["conditions"]],
@@ -701,6 +717,332 @@ class TestN3CalibrationAuthorizationAndRuntimeIntegrity(unittest.TestCase):
         self.assertTrue(prov["browsers"]["google-chrome"]["found"])
         self.assertEqual(prov["browsers"]["google-chrome"]["version_output"], "Google Chrome 157.0.8103.50")
         self.assertEqual(prov["browsers"]["firefox"]["identity_status"], "NOT_FOUND")
+
+    def test_evaluate_n3_live_readiness_runtime_provenance_integration_and_fail_closed(self):
+        mat = self._small_matrix()
+        with tempfile.TemporaryDirectory() as tmp:
+            cal = _make_test_calibration_manifest(mat, tmp)
+            bprov_ok = _make_test_browser_provenance()
+            bprov_ok["cohort_ready"] = True
+            bprov_ok["all_found"] = True
+            bprov_ok["all_runtime_identity_verified"] = True
+            bprov_ok["browsers"]["google-chrome"]["candidate_executable_path"] = "/opt/google/chrome/chrome"
+            bprov_ok["browsers"]["google-chrome"]["candidate_executable_sha256"] = "c" * 64
+            bprov_ok["browsers"]["firefox"]["candidate_executable_path"] = "/usr/lib/firefox/firefox"
+            bprov_ok["browsers"]["firefox"]["candidate_executable_sha256"] = "f" * 64
+
+            def _fake_cohort_prov(required_browsers=None, runtime_process_evidence=None):
+                if not runtime_process_evidence or "google-chrome" not in runtime_process_evidence:
+                    bprov_bad = json.loads(json.dumps(bprov_ok))
+                    bprov_bad["cohort_ready"] = False
+                    bprov_bad["all_runtime_identity_verified"] = False
+                    bprov_bad["browsers"]["google-chrome"]["actual_runtime_identity_verified"] = False
+                    return bprov_bad
+                return bprov_ok
+
+            with patch("lab.partner_preflight.get_n3_browser_cohort_provenance", side_effect=_fake_cohort_prov), \
+                 patch("lab.partner_preflight.get_helper_deployment_status", return_value={
+                     "deployment_ready": True, "ready": True, "status": "VERIFIED",
+                     "release_sha": "test-rel", "installed_sha256": "h" * 64,
+                 }):
+                ready = n3c.evaluate_n3_live_readiness(
+                    matrix=mat,
+                    source_provenance={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+                    calibration_manifest=cal,
+                    verify_evidence_files=True,
+                )
+                self.assertTrue(ready["ready"], ready.get("reasons"))
+
+                # Missing runtime evidence in calibration manifest must fail closed
+                cal_missing_rt = json.loads(json.dumps(cal))
+                cal_missing_rt["browser_cohort"]["google-chrome"]["actual_runtime_identity_verified"] = False
+                not_ready = n3c.evaluate_n3_live_readiness(
+                    matrix=mat,
+                    source_provenance={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+                    calibration_manifest=cal_missing_rt,
+                    verify_evidence_files=True,
+                )
+                self.assertFalse(not_ready["ready"])
+
+                # Installed browser ELF mismatch must fail closed
+                cal_mismatch = json.loads(json.dumps(cal))
+                cal_mismatch["browser_cohort"]["google-chrome"]["sha256"] = "e" * 64
+                cal_mismatch["browser_cohort"]["google-chrome"]["actual_runtime_executable_sha256"] = "e" * 64
+                not_ready_mismatch = n3c.evaluate_n3_live_readiness(
+                    matrix=mat,
+                    source_provenance={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+                    calibration_manifest=cal_mismatch,
+                    verify_evidence_files=True,
+                )
+                self.assertFalse(not_ready_mismatch["ready"])
+                self.assertTrue(any("mismatch" in r for r in not_ready_mismatch["reasons"]))
+
+    def test_run_trial_scientific_acquisition_fails_closed_on_invalid_runtime_provenance(self):
+        import lab.run_trial as rt
+        mat = self._small_matrix()
+        cond = mat["conditions"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            cal = _make_test_calibration_manifest(mat, tmp)
+            ready_ok = {
+                "ready": True,
+                "reasons": [],
+                "calibration_manifest_sha256": "m" * 64,
+                "browser_cohort": _make_test_browser_provenance(),
+                "installed_helper": {"integrity_verified": True, "release_sha": "test-rel", "helper_sha256": "h" * 64},
+                "source_provenance": {"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+            }
+            ctx = {
+                "mode": "SCIENTIFIC_ACQUISITION",
+                "condition_id": cond["condition_id"],
+                "calibration_manifest": cal,
+                "verify_evidence_files": False,
+                "expected_browser_sha256": "c" * 64,
+            }
+            bad_cases = [
+                None,
+                {"runtime_identity_verified": False, "verification_status": "EXECUTABLE_READLINK_UNAVAILABLE", "sha256": "c" * 64, "namespace_verified": True},
+                {"runtime_identity_verified": True, "verification_status": "VERIFIED", "sha256": "d" * 64, "namespace_verified": True},
+                {"runtime_identity_verified": True, "verification_status": "NAMESPACE_MISMATCH", "sha256": "c" * 64, "namespace_verified": False, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "NAMESPACE_UNVERIFIED", "sha256": "c" * 64, "namespace_verified": None, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": 0, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": 1, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": "false", "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": "true", "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": {"ok": True}, "expected_netns": "ps028-cl"},
+                {"runtime_identity_verified": True, "verification_status": "OBSERVED_RUNTIME_ELF", "sha256": "c" * 64, "namespace_verified": ["true"], "expected_netns": "ps028-cl"},
+            ]
+            for idx, bad_rt in enumerate(bad_cases):
+                tdir = Path(tmp) / f"trial_{idx}"
+                pcap_file = tdir / "capture.pcap"
+                pcap_file.parent.mkdir(parents=True, exist_ok=True)
+                pcap_file.write_bytes(b"fake-pcap")
+                fake_browser_res = {
+                    "success": True,
+                    "http_status": 200,
+                    "winning_family": "IPv6",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "duration_ms": 50.0,
+                    "stdout": "OK",
+                    "stderr": "",
+                    "runtime_provenance": bad_rt,
+                }
+                with patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_ok), \
+                     patch("lab.run_trial.validate_lab_readiness", return_value={
+                         "status": "PASS", "errors": [],
+                         "checks": {"browser": {"valid": True, "name": "google-chrome", "path": "/usr/bin/google-chrome", "version": "157.0"}},
+                     }), \
+                     patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                     patch("lab.concurrency.acquire_lab_lock", return_value=unittest.mock.MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: None)), \
+                     patch("lab.impair.apply_n3_impairment", return_value={"status": "applied", "condition_id": cond["condition_id"], "verification_status": "CONFIGURED_AND_READBACK_VERIFIED"}), \
+                     patch("lab.impair.clear_impairments", return_value={"status": "restored"}), \
+                     patch("lab.impair.self_test_baseline", return_value=True), \
+                     patch("lab.run_trial.start_packet_capture", return_value={"pid": 999}), \
+                     patch("lab.run_trial.confirm_capture_ready", return_value=True), \
+                     patch("lab.run_trial.run_browser", return_value=fake_browser_res), \
+                     patch("lab.run_trial.stop_packet_capture", return_value=None), \
+                     patch("lab.run_trial.validate_pcap_file", return_value=(True, "p" * 64, 128, 10, "ok")), \
+                     patch("lab.run_trial.dissect_pcap", return_value={
+                         "dns": {"queries": [], "responses": []},
+                         "ipv6": {"syn_count": 1, "first_syn_time": 1.0, "syn_ack_received": True, "syn_ack_time": 1.02, "server_rst_received": False, "client_rst_sent": False, "rst_received": False, "tcp_handshake_completed": True, "connection_established": True, "http_observed": True},
+                         "ipv4": {"syn_count": 0, "first_syn_time": None, "syn_ack_received": False, "syn_ack_time": None, "server_rst_received": False, "client_rst_sent": False, "rst_received": False, "tcp_handshake_completed": False, "connection_established": False, "http_observed": False},
+                         "metrics": {},
+                     }), \
+                     patch("lab.run_trial.classify_fallback", side_effect=lambda *a, **kw: {
+                         "classification": "INCONCLUSIVE" if kw.get("is_measurement_failure") else "NATIVE_IPV6",
+                         "reason": kw.get("failure_reason") or "ok",
+                         "ipv6_attempt": True, "ipv4_attempt": False, "ipv6_success": True, "ipv4_success": False, "fallback_occurred": False,
+                     }):
+                    res = rt.run_trial(
+                        scenario_id=None,
+                        n3_params=cond["parameters"],
+                        n3_execution_context=ctx,
+                        browser_pref="google-chrome",
+                        trial_id=None,
+                        output_dir=tdir,
+                        is_simulation=False,
+                    )
+                    self.assertEqual(res["validity_category"], "MEASUREMENT_FAILURE", f"case {idx}: {res}")
+                    self.assertEqual(res["classification"], "INCONCLUSIVE", f"case {idx}: {res}")
+                    self.assertIn("runtime provenance", res["classification_reason"].lower())
+
+            # Positive control: explicit Boolean True namespace_verified + matching sha256 -> VALID_LIVE
+            tdir_ok = Path(tmp) / "trial_ok"
+            tdir_ok.mkdir(parents=True, exist_ok=True)
+            (tdir_ok / "capture.pcap").write_bytes(b"fake-pcap")
+            good_browser_res = {
+                "success": True,
+                "http_status": 200,
+                "winning_family": "IPv6",
+                "exit_code": 0,
+                "timed_out": False,
+                "duration_ms": 50.0,
+                "stdout": "OK",
+                "stderr": "",
+                "runtime_provenance": {
+                    "runtime_identity_verified": True,
+                    "verification_status": "OBSERVED_RUNTIME_ELF",
+                    "sha256": "c" * 64,
+                    "namespace_verified": True,
+                    "expected_netns": "ps028-cl",
+                },
+            }
+            with patch("lab.n3_campaign.evaluate_n3_live_readiness", return_value=ready_ok), \
+                 patch("lab.run_trial.validate_lab_readiness", return_value={
+                     "status": "PASS", "errors": [],
+                     "checks": {"browser": {"valid": True, "name": "google-chrome", "path": "/usr/bin/google-chrome", "version": "157.0"}},
+                 }), \
+                 patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                 patch("lab.concurrency.acquire_lab_lock", return_value=unittest.mock.MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: None)), \
+                 patch("lab.impair.apply_n3_impairment", return_value={"status": "applied", "condition_id": cond["condition_id"], "verification_status": "CONFIGURED_AND_READBACK_VERIFIED"}), \
+                 patch("lab.impair.clear_impairments", return_value={"status": "restored"}), \
+                 patch("lab.impair.self_test_baseline", return_value=True), \
+                 patch("lab.run_trial.start_packet_capture", return_value={"pid": 999}), \
+                 patch("lab.run_trial.confirm_capture_ready", return_value=True), \
+                 patch("lab.run_trial.run_browser", return_value=good_browser_res), \
+                 patch("lab.run_trial.stop_packet_capture", return_value=None), \
+                 patch("lab.run_trial.validate_pcap_file", return_value=(True, "p" * 64, 128, 10, "ok")), \
+                 patch("lab.run_trial.dissect_pcap", return_value={
+                     "dns": {"queries": [], "responses": []},
+                     "ipv6": {"syn_count": 1, "first_syn_time": 1.0, "syn_ack_received": True, "syn_ack_time": 1.02, "server_rst_received": False, "client_rst_sent": False, "rst_received": False, "tcp_handshake_completed": True, "connection_established": True, "http_observed": True},
+                     "ipv4": {"syn_count": 0, "first_syn_time": None, "syn_ack_received": False, "syn_ack_time": None, "server_rst_received": False, "client_rst_sent": False, "rst_received": False, "tcp_handshake_completed": False, "connection_established": False, "http_observed": False},
+                     "metrics": {},
+                 }), \
+                 patch("lab.run_trial.classify_fallback", side_effect=lambda *a, **kw: {
+                     "classification": "INCONCLUSIVE" if kw.get("is_measurement_failure") else "NATIVE_IPV6",
+                     "reason": kw.get("failure_reason") or "ok",
+                     "ipv6_attempt": True, "ipv4_attempt": False, "ipv6_success": True, "ipv4_success": False, "fallback_occurred": False,
+                 }):
+                res_ok = rt.run_trial(
+                    scenario_id=None,
+                    n3_params=cond["parameters"],
+                    n3_execution_context=ctx,
+                    browser_pref="google-chrome",
+                    trial_id=None,
+                    output_dir=tdir_ok,
+                    is_simulation=False,
+                )
+                self.assertEqual(res_ok["validity_category"], "VALID_LIVE")
+                self.assertEqual(res_ok["classification"], "NATIVE_IPV6")
+
+    def test_observe_browser_runtime_provenance_absent_netns_and_stat_failure_fail_closed(self):
+        import os
+        import subprocess
+        import sys
+        import threading
+        import lab.run_trial as rt
+
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.0)"])
+        try:
+            l_ident = rt.get_process_identity(proc.pid)
+            ev_absent = threading.Event()
+            obs_absent = rt.observe_browser_runtime_provenance(
+                root_pid=proc.pid,
+                root_starttime=l_ident["starttime"],
+                acquisition_id="acq-ns-absent",
+                browser_name="google-chrome",
+                command_entrypoint=sys.executable,
+                expected_netns="ps028-nonexistent-ns-check",
+                stop_event=ev_absent,
+            )
+            self.assertIsNone(obs_absent["namespace_verified"])
+            self.assertFalse(obs_absent["runtime_identity_verified"])
+            self.assertEqual(obs_absent["runtime_identity_status"], "NAMESPACE_UNVERIFIED")
+
+            # Also verify stat failure on expected netns bind mount fails closed as NAMESPACE_UNVERIFIED
+            real_stat = os.stat
+            def _stat_fail_netns(path, *a, **kw):
+                if "ps028-stat-fail" in str(path):
+                    raise OSError("simulated stat failure")
+                return real_stat(path, *a, **kw)
+
+            ev_stat = threading.Event()
+            with patch("pathlib.Path.exists", return_value=True), \
+                 patch("os.stat", side_effect=_stat_fail_netns):
+                obs_stat_fail = rt.observe_browser_runtime_provenance(
+                    root_pid=proc.pid,
+                    root_starttime=l_ident["starttime"],
+                    acquisition_id="acq-ns-stat-fail",
+                    browser_name="google-chrome",
+                    command_entrypoint=sys.executable,
+                    expected_netns="ps028-stat-fail",
+                    stop_event=ev_stat,
+                )
+            self.assertIsNone(obs_stat_fail["namespace_verified"])
+            self.assertFalse(obs_stat_fail["runtime_identity_verified"])
+            self.assertEqual(obs_stat_fail["runtime_identity_status"], "NAMESPACE_UNVERIFIED")
+
+            # Preserved non-scientific behavior when expected_netns is None
+            ev_none = threading.Event()
+            obs_non_sci = rt.observe_browser_runtime_provenance(
+                root_pid=proc.pid,
+                root_starttime=l_ident["starttime"],
+                acquisition_id="acq-non-sci",
+                browser_name="google-chrome",
+                command_entrypoint=sys.executable,
+                expected_netns=None,
+                stop_event=ev_none,
+            )
+            self.assertTrue(obs_non_sci["runtime_identity_verified"])
+            self.assertEqual(obs_non_sci["runtime_identity_status"], "OBSERVED_RUNTIME_ELF")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_unverified_namespace_rejected_in_calibration_extraction_and_readiness(self):
+        from lab import partner_preflight as pp
+        mat = self._small_matrix()
+
+        # Calibration trial result with expected_netns set and namespace_verified=None/False/malformed must be rejected
+        for bad_ns in (None, False, 0, "true"):
+            extracted = pp.extract_runtime_process_evidence_from_trial_results([
+                {
+                    "trial_id": "cal_bad_ns",
+                    "is_simulation": False,
+                    "n3_execution_mode": "HOST_CALIBRATION",
+                    "browser": {
+                        "name": "google-chrome",
+                        "runtime_provenance": {
+                            "runtime_identity_verified": True,
+                            "observed_pid": 1234,
+                            "acquisition_id": "cal_bad_ns",
+                            "proc_exe": "/opt/google/chrome/chrome",
+                            "sha256": "c" * 64,
+                            "expected_netns": "ps028-cl",
+                            "namespace_verified": bad_ns,
+                        },
+                    },
+                }
+            ])
+            self.assertEqual(extracted, {}, f"Expected rejection for namespace_verified={bad_ns!r}")
+
+        # Readiness evaluation must also reject unverified namespace in calibration_manifest browser_cohort
+        with tempfile.TemporaryDirectory() as tmp:
+            cal = _make_test_calibration_manifest(mat, tmp)
+            cal["browser_cohort"]["google-chrome"]["expected_netns"] = "ps028-cl"
+            cal["browser_cohort"]["google-chrome"]["namespace_verified"] = None
+            bprov_unverified = _make_test_browser_provenance()
+            bprov_unverified["cohort_ready"] = False
+            bprov_unverified["all_found"] = True
+            bprov_unverified["all_runtime_identity_verified"] = False
+
+            def _check_no_unverified_rt(required_browsers=None, runtime_process_evidence=None):
+                self.assertNotIn("google-chrome", runtime_process_evidence or {})
+                return bprov_unverified
+
+            with patch("lab.partner_preflight.get_n3_browser_cohort_provenance", side_effect=_check_no_unverified_rt), \
+                 patch("lab.partner_preflight.get_helper_deployment_status", return_value={
+                     "deployment_ready": True, "ready": True, "status": "VERIFIED",
+                     "release_sha": "test-rel", "installed_sha256": "h" * 64,
+                 }):
+                ready = n3c.evaluate_n3_live_readiness(
+                    matrix=mat,
+                    source_provenance={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+                    calibration_manifest=cal,
+                    verify_evidence_files=True,
+                )
+                self.assertFalse(ready["ready"])
 
 
 if __name__ == "__main__":
