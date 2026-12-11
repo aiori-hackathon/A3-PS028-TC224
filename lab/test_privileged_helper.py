@@ -3835,10 +3835,10 @@ class TestPartnerPrivilegedHelperIntegration(unittest.TestCase):
         self.assertEqual(cmd[5], "verify-baseline")
 
     def test_build_parser_registers_all_twenty_subcommands(self):
-        """Parser must register and accept all 24 authorized subcommands."""
+        """Parser must register and accept all 25 authorized subcommands."""
         parser = priv_helper.build_parser()
         expected_subcommands = {
-            "apply-scenario", "restore-baseline", "apply-dns", "restore-dns",
+            "apply-scenario", "apply-n3-impairment", "restore-baseline", "apply-dns", "restore-dns",
             "verify-baseline", "start-capture", "stop-capture", "check-auth",
             "setup-s5-counters", "read-s5-counters", "measure-s5", "measure-s5-worker",
             "probe-dns", "probe-ping", "probe-http", "probe-tcp-connect",

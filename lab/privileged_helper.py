@@ -2655,6 +2655,212 @@ def apply_scenario_privileged(
             raise PrivilegedHelperError(f"Failed to apply scenario {sc_clean}: {exc}") from exc
 
 
+def _tc_delay_matches_ms(tc_output: str, expected_ms: int) -> bool:
+    """Verify tc qdisc show output matches expected delay in ms (supports 1000ms / 1s / 1.0s)."""
+    if "netem" not in tc_output:
+        return False
+    m = re.search(r"\bdelay\s+(\d+(?:\.\d+)?)(us|ms|s)\b", tc_output)
+    if not m:
+        return False
+    val = float(m.group(1))
+    unit = m.group(2)
+    actual_ms = val / 1000.0 if unit == "us" else (val * 1000.0 if unit == "s" else val)
+    return abs(actual_ms - float(expected_ms)) < 0.05
+
+
+def apply_n3_impairment_privileged(
+    *,
+    ipv4_rtt_ms: Any,
+    ipv6_rtt_ms: Any,
+    dns_a_delay_ms: Any,
+    dns_aaaa_delay_ms: Any,
+    ipv6_syn_packet_loss_pct: Any,
+    include_counters: bool = True,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """
+    Server-side validated, transactional N3.1-B multidimensional impairment application.
+    Performs independent parameter validation, baseline reset, tc/nftables/DNS composition,
+    configuration readback verification, and fail-closed rollback on partial failure.
+    """
+    try:
+        v = impair.validate_n3_parameters({
+            "ipv4_rtt_ms": ipv4_rtt_ms,
+            "ipv6_rtt_ms": ipv6_rtt_ms,
+            "dns_a_delay_ms": dns_a_delay_ms,
+            "dns_aaaa_delay_ms": dns_aaaa_delay_ms,
+            "ipv6_syn_packet_loss_pct": ipv6_syn_packet_loss_pct,
+        })
+    except impair.ImpairmentError as exc:
+        raise PrivilegedHelperError(f"N3 parameter validation failed: {exc}") from exc
+
+    if type(include_counters) is not bool:
+        raise PrivilegedHelperError(f"include_counters must be bool, got {type(include_counters).__name__}")
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file",
+            allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    condition_id, _, cond_sha = impair.canonical_n3_condition_id(v)
+    rtt_plan = impair.compute_n3_directional_delays(v["ipv4_rtt_ms"], v["ipv6_rtt_ms"])
+    nft_spec = impair.build_n3_nftables_script(v["ipv6_syn_packet_loss_pct"], include_counters=include_counters)
+
+    stage_outcomes: Dict[str, Any] = {
+        "baseline_reset": "PENDING",
+        "tc_netem": "PENDING",
+        "nftables": "PENDING",
+        "dns": "PENDING",
+    }
+    readback: Dict[str, Any] = {"tc_qdisc": {}, "nftables": None, "dns_config": None}
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        try:
+            restore_baseline_privileged(
+                caller_holds_lock=True,
+                lock_file=lock_file,
+                lock_timeout=lock_timeout,
+                is_test_fixture=is_test_fixture,
+            )
+            stage_outcomes["baseline_reset"] = "OK"
+        except Exception as exc:
+            stage_outcomes["baseline_reset"] = f"FAILED: {exc}"
+            err = PrivilegedHelperError(f"Initial N3 baseline reset failed (fail-closed): {exc}")
+            err.cleanup_errors = [f"Initial N3 baseline reset failed: {exc}"]
+            raise err from exc
+
+        try:
+            # Stage 1: tc netem directional delays + readback
+            impair.apply_netem_delays(rtt_plan["delays"], dry_run=False)
+            for iface, delay_str in rtt_plan["delays"].items():
+                netns = impair.INTERFACE_MAPPING[iface]
+                exp_ms = int(delay_str[:-2])
+                rc, stdout, stderr = impair.execute_netns_cmd(
+                    netns, ["tc", "qdisc", "show", "dev", iface], check=False
+                )
+                readback["tc_qdisc"][f"{netns}/{iface}"] = stdout.strip()
+                if rc != 0 or not _tc_delay_matches_ms(stdout, exp_ms):
+                    raise PrivilegedHelperError(
+                        f"tc readback mismatch on {netns}/{iface}: expected {delay_str}, got {stdout.strip() or stderr.strip()!r}"
+                    )
+            stage_outcomes["tc_netem"] = "READBACK_VERIFIED"
+
+            # Stage 2: nftables IPv6 SYN packet loss + counters + readback
+            if nft_spec["script"]:
+                rc, stdout, stderr = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "-f", "-"],
+                    check=False,
+                    stdin_data=nft_spec["script"],
+                )
+                if rc != 0:
+                    raise PrivilegedHelperError(
+                        f"nftables N3 apply failed: {stderr.strip() or stdout.strip()}"
+                    )
+                rc_rb, out_rb, err_rb = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "-j", "list", "table", impair.NFT_FAMILY, impair.NFT_TABLE_NAME],
+                    check=False,
+                )
+                if rc_rb != 0:
+                    raise PrivilegedHelperError(
+                        f"nftables N3 JSON readback failed (rc={rc_rb}): {err_rb.strip() or out_rb.strip()}"
+                    )
+                try:
+                    nft_verified = impair.verify_n3_nftables_readback(
+                        out_rb,
+                        ipv6_syn_packet_loss_pct=v["ipv6_syn_packet_loss_pct"],
+                        include_counters=include_counters,
+                    )
+                except impair.ImpairmentError as rb_exc:
+                    raise PrivilegedHelperError(f"nftables N3 semantic readback mismatch: {rb_exc}") from rb_exc
+                readback["nftables"] = nft_verified
+                stage_outcomes["nftables"] = "READBACK_VERIFIED"
+            else:
+                rc_abs, out_abs, _ = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "list", "table", impair.NFT_FAMILY, impair.NFT_TABLE_NAME],
+                    check=False,
+                )
+                if rc_abs == 0:
+                    raise PrivilegedHelperError(
+                        f"nftables N3 readback mismatch: expected table {impair.NFT_TABLE_NAME} absent for 0% no-counters, found: {out_abs.strip()}"
+                    )
+                readback["nftables"] = {"verified": True, "table_absent": True}
+                stage_outcomes["nftables"] = "VERIFIED_ABSENT_ZERO_PCT_NO_COUNTERS"
+
+            # Stage 3: DNS A / AAAA delays + readback
+            if v["dns_a_delay_ms"] > 0 or v["dns_aaaa_delay_ms"] > 0:
+                impair.apply_dns_delays(
+                    a_delay_ms=v["dns_a_delay_ms"],
+                    aaaa_delay_ms=v["dns_aaaa_delay_ms"],
+                    dry_run=False,
+                )
+            cfg = impair.load_dns_config()
+            act_a = cfg.get("rules", {}).get("A", {}).get("delay_ms")
+            act_aaaa = cfg.get("rules", {}).get("AAAA", {}).get("delay_ms")
+            readback["dns_config"] = {"A_delay_ms": act_a, "AAAA_delay_ms": act_aaaa}
+            if act_a != v["dns_a_delay_ms"] or act_aaaa != v["dns_aaaa_delay_ms"]:
+                raise PrivilegedHelperError(
+                    f"DNS readback mismatch: expected A={v['dns_a_delay_ms']}ms, "
+                    f"AAAA={v['dns_aaaa_delay_ms']}ms; got A={act_a}ms, AAAA={act_aaaa}ms"
+                )
+            stage_outcomes["dns"] = "READBACK_VERIFIED"
+
+            impair.save_state(
+                condition_id,
+                {
+                    "mode": "N3_PARAMETERIZED",
+                    "schema_version": impair.N3_IMPAIRMENT_SCHEMA_VERSION,
+                    "condition_sha256": cond_sha,
+                    "parameters": v,
+                },
+                dry_run=False,
+            )
+            evidence = impair.build_n3_impairment_evidence(
+                params=v,
+                condition_id=condition_id,
+                condition_sha256=cond_sha,
+                rtt_plan=rtt_plan,
+                stage_outcomes=stage_outcomes,
+                readback=readback,
+                nft_spec=nft_spec,
+                dns_identity={
+                    "config_path": str(impair.DNS_CONFIG_FILE),
+                    "A_delay_ms": act_a,
+                    "AAAA_delay_ms": act_aaaa,
+                },
+                verification_status="CONFIGURED_AND_READBACK_VERIFIED",
+                rollback_status={"rollback_attempted": False, "baseline_restored": None},
+                is_dry_run=False,
+            )
+            evidence["status"] = "OK"
+            return evidence
+
+        except Exception as exc:
+            try:
+                restore_baseline_privileged(
+                    caller_holds_lock=True,
+                    lock_file=lock_file,
+                    lock_timeout=lock_timeout,
+                    is_test_fixture=is_test_fixture,
+                )
+            except Exception as rollback_exc:
+                err = PrivilegedHelperError(
+                    f"Failed to apply N3 impairment {condition_id}: {exc}; "
+                    f"AND rollback baseline restoration FAILED: {rollback_exc}"
+                )
+                err.cleanup_errors = [f"N3 rollback failed: {rollback_exc}"]
+                raise err from exc
+            raise PrivilegedHelperError(
+                f"Failed to apply N3 impairment {condition_id} (rolled back to baseline): {exc}"
+            ) from exc
+
+
 def restore_baseline_privileged(
     caller_holds_lock: bool = False,
     lock_file: Optional[Path] = None,
@@ -4144,6 +4350,12 @@ def setup_s5_counters_privileged(
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file):
+        active_state = impair.get_current_state()
+        if isinstance(active_state, dict) and active_state.get("metadata", {}).get("mode") == "N3_PARAMETERIZED":
+            raise PrivilegedHelperError(
+                f"Refusing to flush nftables forward chain for S5 counters while N3 parameterized "
+                f"impairment '{active_state.get('active_scenario')}' is active"
+            )
         ip_family_str = "ip6" if c_obj.version == 6 else "ip"
         common_filter = (
             f'oifname "{oifname}" {ip_family_str} saddr {str(c_obj)} {ip_family_str} daddr {str(t_obj)} '
@@ -6967,6 +7179,18 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             lock_file=lock_p,
             is_test_fixture=is_test_fixture,
         )
+    elif args.action == "apply-n3-impairment":
+        return apply_n3_impairment_privileged(
+            ipv4_rtt_ms=args.ipv4_rtt_ms,
+            ipv6_rtt_ms=args.ipv6_rtt_ms,
+            dns_a_delay_ms=args.dns_a_delay_ms,
+            dns_aaaa_delay_ms=args.dns_aaaa_delay_ms,
+            ipv6_syn_packet_loss_pct=args.ipv6_syn_loss_pct,
+            include_counters=not args.no_counters,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
     elif args.action == "apply-dns":
         if not (0 <= args.a_delay <= 2000):
             raise PrivilegedHelperError(f"Invalid a_delay {args.a_delay}: must be between 0 and 2000")
@@ -7378,6 +7602,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore = subparsers.add_parser("restore-baseline", help="Restore clean baseline")
     p_restore.add_argument("--caller-holds-lock", action="store_true")
     p_restore.add_argument("--lock-file", default=None)
+
+    # apply-n3-impairment
+    p_n3 = subparsers.add_parser("apply-n3-impairment", help="Apply parameterized N3.1-B network/DNS impairments")
+    p_n3.add_argument("--ipv4-rtt-ms", type=int, required=True)
+    p_n3.add_argument("--ipv6-rtt-ms", type=int, required=True)
+    p_n3.add_argument("--dns-a-delay-ms", type=int, required=True)
+    p_n3.add_argument("--dns-aaaa-delay-ms", type=int, required=True)
+    p_n3.add_argument("--ipv6-syn-loss-pct", type=int, required=True)
+    p_n3.add_argument("--no-counters", action="store_true")
+    p_n3.add_argument("--caller-holds-lock", action="store_true")
+    p_n3.add_argument("--lock-file", default=None)
 
     # apply-dns
     p_apply_dns = subparsers.add_parser("apply-dns", help="Apply DNS delays")
