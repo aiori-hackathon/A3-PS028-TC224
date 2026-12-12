@@ -59,3 +59,6 @@ Optional flag: `--skip-figures` omits R4 SVG/PNG generation (tabular R1–R3 out
 - **DNS timeline intervals**: Timeline-derived DNS intervals (`earliest DNS_RESPONSE - earliest DNS_QUERY`) are not necessarily transaction-ID-correlated DNS RTT.
 - **Pooled comparisons**: Pooled outcome and timing estimates are exploratory summaries of the fixed 280-slot matrix.
 - **S5 packet-drop attribution**: Recorded SYN retransmission evidence does not support retransmission recovery as the dominant observed explanation for low S5 fallback rates; multiple distinct IPv6 connection opportunities are consistent with direct IPv6 outcomes, while individual dropped-packet attribution remains unresolved.
+
+## 7. Separate Research Extension: RACOG v0.3
+- See [`racog/README.md`](racog/README.md) for the experimental **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)** methodology extension (separate from the accepted R1–R5 comparative publication; prospective live validation pending).

@@ -1,0 +1,2436 @@
+{
+  "rows": [
+    {
+      "delta_f_ms": -237.50996589660645,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -236.7604044494629,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R007",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 2.4900341033935547,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.2395955505371106,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R007",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -87.50996589660645,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -86.7604044494629,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R007",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -238.34490776062012,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -237.38363061523438,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R013",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.6550922393798828,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.616369384765626,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R013",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -88.34490776062012,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -87.38363061523438,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R013",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.0599250793457,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.3954790649414,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R028",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9400749206542969,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.604520935058595,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R028",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.0599250793457,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.39547906494141,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R028",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.1169910430908203,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.7506810607910097,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R022",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.11699104309082,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 241.750681060791,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R022",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.11699104309082,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 151.750681060791,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R022",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -149.04093742370605,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -148.32737718200684,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R010",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 90.95906257629395,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 91.67262281799316,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R010",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 0.9590625762939453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.6726228179931582,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R010",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.7430782318115234,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.9945107879638613,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R002",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.74307823181152,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.99451078796386,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R002",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.74307823181152,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.99451078796386,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R002",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 1.8739700317382812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.3626290740966738,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R025",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.87397003173828,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.36262907409667,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R025",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.87397003173828,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.36262907409667,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R025",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.96106719970703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.9995516357422,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R024",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.03893280029297,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.0004483642578,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R024",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.0389328002929688,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.0004483642578066,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R024",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.9710063934326172,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.034326690673822,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R018",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.97100639343262,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.03432669067382,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R018",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.97100639343262,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.03432669067382,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R018",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.86093139648438,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.90632997131348,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R002",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.13906860351562,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.09367002868652,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R002",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.139068603515625,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.0936700286865175,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R002",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.85401725769043,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.69056115722657,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R000",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.14598274230957,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.30943884277343,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R000",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.1459827423095703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.3094388427734316,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R000",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.276897430419922,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.5764905395507753,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R015",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.27689743041992,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.57649053955078,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R015",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.27689743041992,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.57649053955078,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R015",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.38488960266113,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.72163568115235,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R025",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6151103973388672,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.2783643188476574,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R025",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.38488960266113,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.72163568115235,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R025",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.4209747314453125,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.3786755981445253,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R019",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.4209747314453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.37867559814453,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R019",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.4209747314453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.37867559814453,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R019",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.64492416381836,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.37847123718262,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R028",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.35507583618164,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.62152876281738,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R028",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.3550758361816406,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.621528762817377,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R028",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -238.95502090454102,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.72449670410157,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R029",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.0449790954589844,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.2755032958984387,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R029",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -88.95502090454102,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.72449670410157,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R029",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.4309883117675781,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.4375649871826113,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R014",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.43098831176758,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.4375649871826,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R014",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.43098831176758,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.4375649871826,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R014",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -238.74378204345703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.06956086730958,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R019",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.2562179565429688,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.9304391326904309,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R019",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -88.74378204345703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.06956086730958,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R019",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -238.84892463684082,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.2095125732422,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R020",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.1510753631591797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.7904874267578137,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R020",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -88.84892463684082,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.2095125732422,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R020",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.497030258178711,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.8975469055175722,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R028",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.4970302581787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 241.89754690551757,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R028",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.4970302581787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 151.89754690551757,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R028",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.759126663208,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -148.03459916687012,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R021",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.24087333679199,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 91.96540083312988,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R021",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.2408733367919922,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.965400833129877,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R021",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -239.13097381591797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.8375071105957,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R009",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.8690261840820312,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.162492889404298,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R009",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.13097381591797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.83750711059571,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R009",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -148.81610870361328,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -148.34263597106934,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R012",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.18389129638672,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 91.65736402893066,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R012",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.1838912963867188,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.6573640289306582,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R012",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 3.2341480255126953,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 4.507276672363275,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R009",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 243.2341480255127,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 244.50727667236328,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R009",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 153.2341480255127,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 154.50727667236328,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R009",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -149.12700653076172,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -148.57747827148438,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R026",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 90.87299346923828,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 91.42252172851562,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R026",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 0.8729934692382812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.422521728515619,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R026",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.3179779052734375,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.159330505371088,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R017",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.31797790527344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.1593305053711,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R017",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.31797790527344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.1593305053711,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R017",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.15696144104004,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.57167039489747,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R024",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.8430385589599609,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.4283296051025403,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R024",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.15696144104004,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.57167039489747,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R024",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 2.8829574584960938,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 4.133436340332025,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R010",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.8829574584961,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 244.13343634033203,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R010",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.8829574584961,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 154.13343634033203,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R010",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -147.92799949645996,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.20235238647462,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R022",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.07200050354004,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.79764761352538,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R022",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.072000503540039,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.7976476135253847,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R022",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.465963363647461,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.913375991821283,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R008",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.46596336364746,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.91337599182128,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R008",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.46596336364746,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.91337599182128,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R008",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -147.7959156036377,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.7025545654297,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R029",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.2040843963623,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.2974454345703,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R029",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.2040843963623047,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.2974454345703066,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R029",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.89216423034668,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.44165216064454,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R011",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.10783576965332,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.55834783935546,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R011",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.1078357696533203,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.558347839355463,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R011",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.3430118560791016,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.6266309204101503,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R021",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.3430118560791,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.62663092041015,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R021",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.3430118560791,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.62663092041015,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R021",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 1.8270015716552734,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.754423278808588,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R016",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.82700157165527,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.7544232788086,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R016",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.82700157165527,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.7544232788086,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R016",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.17007446289062,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.64057336425782,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R015",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.829925537109375,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.3594266357421887,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R015",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.17007446289062,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.64057336425782,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R015",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.5211105346679688,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.926561492919916,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R011",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.52111053466797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.92656149291992,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R011",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.52111053466797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.92656149291992,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R011",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -147.53198623657227,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.4274195251465,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R017",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.46801376342773,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.57258047485351,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R017",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.4680137634277344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.5725804748535097,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R017",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 3.690958023071289,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 5.1355096282958925,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R012",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 243.6909580230713,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 245.1355096282959,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R012",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 153.6909580230713,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 155.1355096282959,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R012",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.01700973510742,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.01758561706544,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R004",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9829902648925781,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.9824143829345715,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R004",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.01700973510742,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.01758561706544,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R004",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.619100570678711,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.50146116638183,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R024",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.6191005706787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.50146116638183,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R024",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.6191005706787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.50146116638183,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R024",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.38393592834473,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.29844270324708,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R021",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6160640716552734,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.7015572967529309,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R021",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.38393592834473,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.29844270324708,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R021",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.497030258178711,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.920601028442377,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R027",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.4970302581787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.92060102844238,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R027",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.4970302581787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.92060102844238,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R027",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.11190032958984,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.15753732299805,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R003",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.8880996704101562,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.8424626770019543,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R003",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.11190032958984,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.15753732299805,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R003",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.5189647674560547,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.4986001434326113,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R001",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.51896476745605,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.4986001434326,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R001",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.51896476745605,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.4986001434326,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R001",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.78296852111816,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.42448602294922,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R027",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.21703147888184,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.57551397705078,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R027",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.217031478881836,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.5755139770507753,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R027",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -238.9359474182129,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.45055375671387,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R002",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.0640525817871094,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.549446243286134,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R002",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -88.93594741821289,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.45055375671387,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R002",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -147.66907691955566,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.05047975158692,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R008",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.33092308044434,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.94952024841308,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R008",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.330923080444336,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.94952024841308,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R008",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -242.10810661315918,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -239.04636178588868,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R023",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -2.1081066131591797,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 0.9536382141113293,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R023",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -92.10810661315918,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -89.04636178588868,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R023",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 2.1779537200927734,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 4.04259886169433,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R000",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.17795372009277,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 244.04259886169433,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R000",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.17795372009277,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 154.04259886169433,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R000",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -147.72987365722656,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.5363768157959,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R005",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.27012634277344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.4636231842041,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R005",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.2701263427734375,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.4636231842040957,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R005",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -147.89509773254395,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.7345026550293,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R015",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.10490226745605,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.2654973449707,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R015",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.1049022674560547,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.265497344970697,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R015",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.6109943389892578,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.652380126953119,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R007",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.61099433898926,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.65238012695312,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R007",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.61099433898926,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.65238012695312,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R007",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.32814598083496,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.9295366821289,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R008",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6718540191650391,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.070463317871095,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R008",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.32814598083496,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.92953668212891,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R008",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.8661022186279297,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.8094979705810488,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R026",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.86610221862793,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.80949797058105,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R026",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.86610221862793,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.80949797058105,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R026",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.05396461486816,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.49752221679688,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R027",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9460353851318359,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.5024777832031262,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R027",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.05396461486816,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.49752221679688,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R027",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -148.44298362731934,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.3446157989502,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R020",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.55701637268066,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.6553842010498,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R020",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.557016372680664,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.6553842010497988,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R020",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.463174819946289,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.2985669555664003,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R004",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.4631748199463,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.2985669555664,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R004",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.4631748199463,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.2985669555664,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R004",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.08019065856934,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.4546068725586,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R018",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9198093414306641,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.5453931274414074,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R018",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.08019065856934,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.4546068725586,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R018",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.27688598632812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.81247315979004,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R016",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.723114013671875,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.1875268402099621,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R016",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.27688598632812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.81247315979004,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R016",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -148.7729549407959,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.10643563842774,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R018",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.2270450592041,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.89356436157226,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R018",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.2270450592041016,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.8935643615722597,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R018",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -239.27688598632812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.82344041442872,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R026",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.723114013671875,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.1765595855712903,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R026",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.27688598632812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.82344041442872,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R026",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.20893669128418,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.58859811401368,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R022",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.7910633087158203,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.4114018859863293,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R022",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.20893669128418,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.58859811401368,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R022",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -147.61614799499512,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.47963319396973,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R009",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.38385200500488,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.52036680603027,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R009",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.383852005004883,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.5203668060302675,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R009",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.30303192138672,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.56133828735352,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R006",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.69696807861328,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.43866171264648,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R006",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.6969680786132812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.4386617126464785,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R006",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -239.0921115875244,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.66536889648438,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R005",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9078884124755859,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.3346311035156262,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R005",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.09211158752441,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.66536889648438,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R005",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -148.90098571777344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -148.37148461914063,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R025",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.09901428222656,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 91.62851538085937,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R025",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.0990142822265625,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.628515380859369,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R025",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -239.16196823120117,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.69540963745118,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R006",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.8380317687988281,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.3045903625488293,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R006",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.16196823120117,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.69540963745118,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R006",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 1.1768341064453125,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.5326940002441347,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R005",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.1768341064453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.53269400024413,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R005",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.1768341064453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.53269400024413,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R005",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.06207084655762,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.4856012878418,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R014",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9379291534423828,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.5143987121582043,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R014",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.06207084655762,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.4856012878418,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R014",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 2.613067626953125,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.69164671325683,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R020",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.61306762695312,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.69164671325683,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R020",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.61306762695312,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.69164671325683,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R020",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -147.5839614868164,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.55926499938965,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R013",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 92.4160385131836,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.44073500061035,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R013",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.4160385131835938,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.4407350006103457,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R013",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 2.480030059814453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 4.430505889892572,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R013",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.48003005981445,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 244.43050588989257,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R013",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.48003005981445,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 154.43050588989257,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R013",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.18096160888672,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.25735459899903,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R019",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.81903839111328,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.74264540100097,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R019",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.8190383911132812,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.7426454010009707,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R019",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.32496643066406,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.1755770263672,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R001",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.67503356933594,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.8244229736328,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R001",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.6750335693359375,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.8244229736328066,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R001",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -239.3209934234619,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.71162210083008,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R012",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6790065765380859,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.288377899169923,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R012",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.32099342346191,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.71162210083008,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R012",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.09711837768555,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.0414274749756,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R001",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.9028816223144531,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.9585725250244153,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R001",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.09711837768555,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.04142747497559,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R001",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -149.04093742370605,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.95139108276368,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R003",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 90.95906257629395,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.04860891723632,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R003",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 0.9590625762939453,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.048608917236322,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R003",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.4181137084960938,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.045366424560541,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R023",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.4181137084961,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 242.04536642456054,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R023",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.4181137084961,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 152.04536642456054,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R023",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.35580253601074,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.9104631958008,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R010",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6441974639892578,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.08953680419922,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R010",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.35580253601074,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.91046319580079,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R010",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.2439842224121,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -239.0654352722168,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R017",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.7560157775878906,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 0.9345647277832043,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R017",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.24398422241211,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -89.0654352722168,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R017",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 2.122163772583008,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.210518020629877,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R006",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 242.122163772583,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.21051802062988,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R006",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 152.122163772583,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.21051802062988,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R006",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -239.33815956115723,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -238.83154664611817,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R000",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.6618404388427734,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 1.1684533538818371,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R000",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.33815956115723,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -88.83154664611817,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R000",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -239.2587661743164,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -239.0044001159668,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R011",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": 0.7412338256835938,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 0.9955998840332043,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R011",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -89.2587661743164,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -89.0044001159668,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D10-S2-R011",
+      "variant_id": "RVC-FR-D10"
+    },
+    {
+      "delta_f_ms": -148.83804321289062,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.41542611694337,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R014",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.16195678710938,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.58457388305663,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R014",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.161956787109375,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.5845738830566347,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R014",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.3229846954345703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.2574864807128847,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R003",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.32298469543457,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.25748648071288,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R003",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.32298469543457,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.25748648071288,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R003",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": -148.1950283050537,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.1934584197998,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R007",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.80497169494629,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.80654158020019,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R007",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.804971694946289,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.8065415802001894,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R007",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.4389305114746,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -146.61958489990235,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R016",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.56106948852539,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 93.38041510009765,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R016",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.5610694885253906,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.3804151000976503,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R016",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.83995056152344,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.60043893432618,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R023",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.16004943847656,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.39956106567382,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R023",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.1600494384765625,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.399561065673822,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R023",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": -148.8358974456787,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": -147.64669213867188,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R004",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 91.16410255432129,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 92.35330786132812,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R004",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.164102554321289,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 2.353307861328119,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-FR-D100-S2-R004",
+      "variant_id": "RVC-FR-D100"
+    },
+    {
+      "delta_f_ms": 1.7349720001220703,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 3.1497212829589785,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FT",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R029",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 241.73497200012207,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 243.14972128295898,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D10",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R029",
+      "variant_id": "RVC-BASE"
+    },
+    {
+      "delta_f_ms": 151.73497200012207,
+      "eligibility": "ELIGIBLE",
+      "gp_ms": 153.14972128295898,
+      "note": "FR is a parameterized sensitivity reference, not uniquely mandated by IETF RFC/draft.",
+      "reference_policy_id": "D04-TCP-RD50-CAD250-FR-D100",
+      "trial_id": "CONF-E6-RVC-BASE-S2-R029",
+      "variant_id": "RVC-BASE"
+    }
+  ],
+  "schema_version": "ps028-racog-e6-sensitivity-v1",
+  "total_rows": 270
+}

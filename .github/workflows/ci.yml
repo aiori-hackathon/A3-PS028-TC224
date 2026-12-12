@@ -57,6 +57,74 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install --require-hashes -r requirements.lock
 
+      - name: Secure hosted Python import directories for RACOG
+        run: |
+          env -u PYTHONPATH -u PYTHONHOME python3 -I -B - << 'EOF'
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          if os.environ.get("GITHUB_ACTIONS") != "true":
+              raise RuntimeError("Expected GitHub Actions environment")
+
+          if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+              raise RuntimeError("Expected disposable GitHub-hosted runner")
+
+          cache = Path(os.environ["RUNNER_TOOL_CACHE"]).resolve()
+          prefix = Path(sys.base_prefix).resolve()
+
+          if not prefix.is_relative_to(cache / "Python"):
+              raise RuntimeError(f"Unexpected Python installation: {prefix}")
+
+          print(f"[INFO] Python installation: {prefix}")
+
+          for raw in sys.path:
+              if not raw or raw == ".":
+                  raise RuntimeError(f"Unsafe import path: {raw!r}")
+
+              path = Path(raw)
+
+              if not path.is_dir():
+                  continue
+
+              resolved = path.resolve()
+              mode = resolved.stat().st_mode
+
+              print(f"[BEFORE] {resolved}: {oct(stat.S_IMODE(mode))}")
+
+              if mode & stat.S_IWOTH:
+                  if not resolved.is_relative_to(prefix):
+                      raise RuntimeError(
+                          f"Unsafe directory outside Python installation: {resolved}"
+                      )
+
+                  subprocess.run(
+                      ["sudo", "-n", "chmod", "o-w", "--", str(resolved)],
+                      check=True
+                  )
+
+              new_mode = resolved.stat().st_mode
+
+              if new_mode & stat.S_IWOTH:
+                  raise RuntimeError(f"Permission remediation failed: {resolved}")
+
+              print(f"[AFTER] {resolved}: {oct(stat.S_IMODE(new_mode))}")
+
+          root = Path.cwd().resolve()
+          sys.path.insert(0, str(root))
+
+          from research.racog.reanalysis_gateway import audit_runtime_sys_path
+
+          ok, errors = audit_runtime_sys_path(root)
+
+          if not ok:
+              raise RuntimeError(f"RACOG runtime audit failed: {errors}")
+
+          print("[PASS] RACOG runtime import-path audit passed")
+          EOF
+
       - name: Python environment and dependency diagnostics
         run: |
           python3 -c "
@@ -104,7 +172,35 @@ jobs:
 
       - name: Run comparative research unit and regression tests
         run: |
-          python3 -B -m unittest discover -s research -p "test_*.py" -v
+          env -u PYTHONPATH -u PYTHONHOME python3 -I -B - << 'EOF'
+          import sys, unittest
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd().resolve()))
+          suite = unittest.defaultTestLoader.discover("research", pattern="test_*.py")
+          count = suite.countTestCases()
+          print(f"[INFO] Discovered {count} research tests")
+          if count == 0:
+              sys.exit(1)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          EOF
+
+      - name: Run RACOG v0.3 deterministic unit tests (fail on zero tests)
+        run: |
+          env -u PYTHONPATH -u PYTHONHOME python3 -I -B - << 'EOF'
+          import sys, unittest
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd().resolve()))
+          suite = unittest.defaultTestLoader.discover("research/racog/tests", pattern="test_*.py")
+          count = suite.countTestCases()
+          print(f"[INFO] Discovered {count} RACOG unit tests")
+          if count == 0:
+              print("[ERROR] Zero RACOG unit tests discovered", file=sys.stderr)
+              sys.exit(1)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful():
+              sys.exit(1)
+          EOF
 
       - name: Verify comparative scientific publication integrity
         working-directory: publications/comparative-research-v1.0.0
@@ -196,12 +292,19 @@ jobs:
           npm run test:browser
           npm run test:reproducibility
 
-      - name: Verify approved v1.2 release dataset & N2 test suites
+      - name: Verify approved v1.2 & RACOG v0.3 release datasets and test suites
         run: |
           cd research/release-data/n2-v1.2
           ACTUAL_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
           if [ "${ACTUAL_SHA}" != "ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3" ]; then
             echo "[ERROR] Untrusted v1.2 SHA256SUMS digest: ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          sha256sum -c --quiet SHA256SUMS
+          cd "${{ github.workspace }}/research/release-data/racog-v0.3"
+          RACOG_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
+          if [ "${RACOG_SHA}" != "792c100581c0080c92e0f448570d6a0e11591581d215a2f96c16563302b359db" ]; then
+            echo "[ERROR] Untrusted RACOG v0.3 SHA256SUMS digest: ${RACOG_SHA}" >&2
             exit 1
           fi
           sha256sum -c --quiet SHA256SUMS
@@ -212,17 +315,22 @@ jobs:
             test/n2-analytics.test.mjs \
             test/n2-comparative-research.test.mjs
 
-      - name: Build and verify explicit v1.2 release artifact
+      - name: Build and verify integrated v1.2 + RACOG v0.3 release artifact
         working-directory: setup/webtester
         env:
           PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+          PS028_RACOG_DATA_DIR: ${{ github.workspace }}/research/release-data/racog-v0.3
         run: |
           npm run build:release
           PS028_RELEASE_BUILD=1 npm run test:smoke
           node test/n2-release-browser.test.mjs
+          PS028_RELEASE_BUILD=1 node test/racog-browser.test.mjs
           test ! -e dist/data/demo_bundle.json
           test ! -e dist/data/demo_bundle.json.provenance.json
           test -f dist/data/n2/SHA256SUMS
+          test -f dist/data/racog/SHA256SUMS
+          test -f dist/data/racog/racog_summary.json
+          test -f dist/racog/index.html
 
   artifacts-validation:
     name: Submission Artifacts & PDF Validation
@@ -332,20 +440,28 @@ jobs:
         working-directory: setup/webtester
         run: npm ci
 
-      - name: Verify approved v1.2 release dataset integrity
-        working-directory: research/release-data/n2-v1.2
+      - name: Verify approved v1.2 & RACOG v0.3 release dataset integrity
         run: |
+          cd "${{ github.workspace }}/research/release-data/n2-v1.2"
           ACTUAL_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
           if [ "${ACTUAL_SHA}" != "ed61435ffddce420d976323f5838b2e10806eae86aaa977e56a2b6a5281c12c3" ]; then
             echo "[ERROR] Untrusted v1.2 SHA256SUMS digest: ${ACTUAL_SHA}" >&2
             exit 1
           fi
           sha256sum -c --quiet SHA256SUMS
+          cd "${{ github.workspace }}/research/release-data/racog-v0.3"
+          RACOG_SHA=$(sha256sum SHA256SUMS | awk '{print $1}')
+          if [ "${RACOG_SHA}" != "792c100581c0080c92e0f448570d6a0e11591581d215a2f96c16563302b359db" ]; then
+            echo "[ERROR] Untrusted RACOG v0.3 SHA256SUMS digest: ${RACOG_SHA}" >&2
+            exit 1
+          fi
+          sha256sum -c --quiet SHA256SUMS
 
-      - name: Prepare approved v1.2 release data
+      - name: Prepare approved v1.2 & RACOG v0.3 release data
         working-directory: setup/webtester
         env:
           PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+          PS028_RACOG_DATA_DIR: ${{ github.workspace }}/research/release-data/racog-v0.3
           PS028_RELEASE_BUILD: '1'
         run: npm run prepare:data
 
@@ -365,12 +481,16 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           PS028_N2_DATA_DIR: ${{ github.workspace }}/research/release-data/n2-v1.2
+          PS028_RACOG_DATA_DIR: ${{ github.workspace }}/research/release-data/racog-v0.3
           PS028_RELEASE_BUILD: '1'
         run: |
           vercel build --prod
           test ! -e setup/webtester/dist/data/demo_bundle.json
           test ! -e setup/webtester/dist/data/demo_bundle.json.provenance.json
           test -f setup/webtester/dist/data/n2/SHA256SUMS
+          test -f setup/webtester/dist/data/racog/SHA256SUMS
+          test -f setup/webtester/dist/data/racog/racog_summary.json
+          test -f setup/webtester/dist/racog/index.html
 
       - name: Deploy project artifacts to Vercel
         env:

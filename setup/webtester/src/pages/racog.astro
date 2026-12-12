@@ -1,0 +1,17 @@
+---
+import PageLayout from "@/layouts/main.astro";
+import Header from "@/components/header.astro";
+import { RacogDashboard } from "@/components/research/racog/racog-dashboard.tsx";
+---
+
+<PageLayout title="RACOG & Connection Opportunity Analysis - Happy Eyeballs Webtester">
+  <Header titleLine1="RACOG & Connection" titleLine2="Opportunity Analysis">
+    <p class="text-black">
+      Conventional timing metrics describe how long dual-stack connections take to establish. RACOG evaluates observed packet-level TCP connection completion against a declared readiness-aware reference policy and decomposes the resulting signed opportunity gap.
+    </p>
+  </Header>
+
+  <div class="mt-8">
+    <RacogDashboard client:load />
+  </div>
+</PageLayout>
