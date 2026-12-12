@@ -25,6 +25,8 @@ class TestExportN3PublicData(unittest.TestCase):
                 scan_privacy(bad, "test")
 
     def test_deterministic_export_and_exact_counts(self):
+        if not (DEFAULT_PRIV_ROOT / "n33-confirmation-scientific-acceptance").exists():
+            self.skipTest("Private acceptance evidence not present on this host")
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
             r1 = export_public_bundle(DEFAULT_PRIV_ROOT, Path(d1))
             r2 = export_public_bundle(DEFAULT_PRIV_ROOT, Path(d2))
