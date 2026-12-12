@@ -6144,7 +6144,11 @@ def run_trial(
                     )
                 import lab.n3_campaign as n3_campaign
                 readiness = n3_campaign.evaluate_n3_live_readiness(
-                    matrix={"conditions": [{"condition_id": n3_condition_id, "parameters": n3_validated_params}], "browsers": [browser_pref] if browser_pref else ["google-chrome"]},
+                    matrix={
+                        "conditions": [{"condition_id": n3_condition_id, "parameters": n3_validated_params}],
+                        "browsers": [browser_pref] if browser_pref else ["google-chrome"],
+                        "acquisition_protocol": n3_execution_context.get("acquisition_protocol"),
+                    },
                     source_provenance=n3_execution_context.get("source_provenance") or capture_telemetry.collect_git_source_provenance(REPO_ROOT),
                     calibration_manifest=cal_manifest,
                     verify_evidence_files=bool(n3_execution_context.get("verify_evidence_files", True)),

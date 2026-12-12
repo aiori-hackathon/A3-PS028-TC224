@@ -1044,6 +1044,107 @@ class TestN3CalibrationAuthorizationAndRuntimeIntegrity(unittest.TestCase):
                 )
                 self.assertFalse(ready["ready"])
 
+    def test_campaign_to_trial_acquisition_protocol_propagation_and_all_60_slots(self):
+        import lab.run_trial as rt
+        mat = n3c.build_n3_pilot_matrix(seed=20261211)
+        sched = n3c.materialize_n3_schedule(mat)
+        self.assertEqual(len(sched["slots"]), 60)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cal = _make_test_calibration_manifest(mat, tmp)
+            bprov_ok = _make_test_browser_provenance()
+            bprov_ok["cohort_ready"] = True
+            bprov_ok["all_found"] = True
+            bprov_ok["all_runtime_identity_verified"] = True
+            bprov_ok["browsers"]["google-chrome"]["candidate_executable_path"] = "/opt/google/chrome/chrome"
+            bprov_ok["browsers"]["firefox"]["candidate_executable_path"] = "/usr/lib/firefox/firefox"
+
+            with patch("lab.partner_preflight.get_n3_browser_cohort_provenance", return_value=bprov_ok), \
+                 patch("lab.partner_preflight.get_helper_deployment_status", return_value={
+                     "deployment_ready": True, "ready": True, "status": "VERIFIED",
+                     "release_sha": "test-rel", "installed_sha256": "h" * 64,
+                 }), \
+                 patch("lab.capture_telemetry.collect_git_source_provenance", return_value={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False}):
+                # Verify all 60 slots pass the trial-level readiness gate when acquisition_protocol is propagated
+                for slot in sched["slots"]:
+                    trial_matrix = {
+                        "conditions": [{"condition_id": slot["condition_id"], "parameters": slot["parameters"]}],
+                        "browsers": [slot["browser"]],
+                        "acquisition_protocol": mat["acquisition_protocol"],
+                    }
+                    r_slot = n3c.evaluate_n3_live_readiness(
+                        matrix=trial_matrix,
+                        source_provenance={"commit_sha": "a" * 40, "tree_sha": "b" * 40, "is_dirty": False},
+                        calibration_manifest=cal,
+                        verify_evidence_files=True,
+                    )
+                    self.assertTrue(r_slot["ready"], f"{slot['slot_id']}: {r_slot['reasons']}")
+
+                # Verify N3CampaignRunner passes acquisition_protocol in n3_execution_context and run_trial gate accepts it
+                orig_run_trial = rt.run_trial
+                seen_contexts = []
+                def _fake_run_trial(**kwargs):
+                    ctx = kwargs.get("n3_execution_context") or {}
+                    seen_contexts.append(ctx)
+                    # Exercise the real run_trial readiness gate with missing/mismatched/valid acquisition_protocol
+                    bad_ctx_missing = dict(ctx)
+                    bad_ctx_missing.pop("acquisition_protocol", None)
+                    with self.assertRaises(rt.TrialExecutionError):
+                        orig_run_trial(
+                            scenario_id="S0",
+                            n3_params=kwargs["n3_params"],
+                            n3_execution_context=bad_ctx_missing,
+                            browser_pref=kwargs["browser_pref"],
+                            is_simulation=False,
+                        )
+                    bad_ctx_mismatch = dict(ctx, acquisition_protocol={"protocol_id": "other"})
+                    with self.assertRaises(rt.TrialExecutionError):
+                        orig_run_trial(
+                            scenario_id="S0",
+                            n3_params=kwargs["n3_params"],
+                            n3_execution_context=bad_ctx_mismatch,
+                            browser_pref=kwargs["browser_pref"],
+                            is_simulation=False,
+                        )
+                    # Valid context passes the gate (stop at validate_lab_readiness so no live lab needed)
+                    with patch("lab.run_trial.validate_lab_readiness", side_effect=RuntimeError("STOP_AFTER_GATE")):
+                        with self.assertRaisesRegex(RuntimeError, "STOP_AFTER_GATE"):
+                            orig_run_trial(
+                                scenario_id="S0",
+                                n3_params=kwargs["n3_params"],
+                                n3_execution_context=ctx,
+                                browser_pref=kwargs["browser_pref"],
+                                is_simulation=False,
+                            )
+                    return {
+                        "trial_id": kwargs["trial_id"],
+                        "validity_category": "VALID_LIVE",
+                        "classification": "DIRECT_IPV6",
+                        "browser_version": "157.0",
+                        "capture_metadata": {"pcap_sha256": "p" * 64},
+                        "cleanup_status": {"cleanup_failed": False, "baseline_verified": True, "errors": []},
+                    }
+
+                small = self._small_matrix()
+                cal_small = _make_test_calibration_manifest(small, tmp)
+                with patch("lab.concurrency.resolve_lab_lock_file", return_value=Path(tmp) / "l.lock"), \
+                     patch("lab.impair.self_test_baseline", return_value=True), \
+                     patch("lab.run_trial.run_trial", side_effect=_fake_run_trial):
+                    runner = n3c.N3CampaignRunner(
+                        matrix=small,
+                        campaign_id="proto-prop-test",
+                        output_dir=Path(tmp) / "camp",
+                        is_simulation=False,
+                        execution_mode="SCIENTIFIC_ACQUISITION",
+                        calibration_manifest=cal_small,
+                        verify_evidence_files=True,
+                        lock_file=Path(tmp) / "l.lock",
+                    )
+                    runner.run()
+                self.assertGreaterEqual(len(seen_contexts), 2)
+                for c in seen_contexts:
+                    self.assertEqual(c.get("acquisition_protocol"), small["acquisition_protocol"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1133,6 +1133,7 @@ class N3CampaignRunner:
                         n3_execution_context=None if self.is_simulation else {
                             "mode": "SCIENTIFIC_ACQUISITION",
                             "condition_id": slot["condition_id"],
+                            "acquisition_protocol": self.matrix["acquisition_protocol"],
                             "calibration_manifest": self.calibration_manifest,
                             "source_provenance": self.source_provenance,
                             "verify_evidence_files": self.verify_evidence_files,
