@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" style="background:#fff;font-family:Arial,sans-serif">
+<text x="380.0" y="24" text-anchor="middle" font-size="13" font-weight="bold" fill="#111">Fig 4: N3.4 Measured AAAA Response Median vs. Delay</text>
+<line x1="98.5" y1="42" x2="98.5" y2="386" stroke="#e5e7eb"/>
+<text x="98.5" y="402" text-anchor="middle" font-size="10" fill="#333">0</text>
+<line x1="343.7" y1="42" x2="343.7" y2="386" stroke="#e5e7eb"/>
+<text x="343.7" y="402" text-anchor="middle" font-size="10" fill="#333">100</text>
+<line x1="711.5" y1="42" x2="711.5" y2="386" stroke="#e5e7eb"/>
+<text x="711.5" y="402" text-anchor="middle" font-size="10" fill="#333">250</text>
+<line x1="74" y1="386.0" x2="736" y2="386.0" stroke="#e5e7eb"/>
+<text x="66" y="389.0" text-anchor="end" font-size="10" fill="#333">0.00</text>
+<line x1="74" y1="300.0" x2="736" y2="300.0" stroke="#e5e7eb"/>
+<text x="66" y="303.0" text-anchor="end" font-size="10" fill="#333">70.00</text>
+<line x1="74" y1="214.0" x2="736" y2="214.0" stroke="#e5e7eb"/>
+<text x="66" y="217.0" text-anchor="end" font-size="10" fill="#333">140.00</text>
+<line x1="74" y1="128.0" x2="736" y2="128.0" stroke="#e5e7eb"/>
+<text x="66" y="131.0" text-anchor="end" font-size="10" fill="#333">210.00</text>
+<line x1="74" y1="42.0" x2="736" y2="42.0" stroke="#e5e7eb"/>
+<text x="66" y="45.0" text-anchor="end" font-size="10" fill="#333">280.00</text>
+<rect x="74" y="42" width="662" height="344" fill="none" stroke="#333"/>
+<text x="405.0" y="428" text-anchor="middle" font-size="11">Configured AAAA Delay (ms)</text>
+<text x="18" y="214.0" text-anchor="middle" font-size="11" transform="rotate(-90 18 214.0)">Measured AAAA Latency (ms)</text>
+<polyline fill="none" stroke="#1f77b4" stroke-width="2.2" points="98.5,385.0 343.7,261.2 711.5,76.7"/>
+<circle cx="98.5" cy="385.0" r="3.5" fill="#1f77b4"/>
+<circle cx="343.7" cy="261.2" r="3.5" fill="#1f77b4"/>
+<circle cx="711.5" cy="76.7" r="3.5" fill="#1f77b4"/>
+<polyline fill="none" stroke="#d62728" stroke-width="2.2" points="98.5,385.0 343.7,260.9 711.5,76.8"/>
+<circle cx="98.5" cy="385.0" r="3.5" fill="#d62728"/>
+<circle cx="343.7" cy="260.9" r="3.5" fill="#d62728"/>
+<circle cx="711.5" cy="76.8" r="3.5" fill="#d62728"/>
+<rect x="86" y="54" width="220" height="48" fill="#fff" fill-opacity="0.9" stroke="#ccc"/>
+<line x1="94" y1="65" x2="112" y2="65" stroke="#1f77b4" stroke-width="2.2"/>
+<text x="118" y="69" font-size="10">Chrome 300ms</text>
+<line x1="94" y1="83" x2="112" y2="83" stroke="#d62728" stroke-width="2.2"/>
+<text x="118" y="87" font-size="10">Firefox 300ms</text>
+</svg>

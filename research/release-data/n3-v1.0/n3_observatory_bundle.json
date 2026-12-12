@@ -1,0 +1,3655 @@
+{
+  "campaigns_kept_separate": true,
+  "dataset_id": "ps028-n3-confirmatory-observatory-v1.0",
+  "multidimensional_phase_states": {
+    "interpolated_state_label": "CONDITIONAL_INTERPOLATION",
+    "measured_slices": [
+      "N3.3: RTT (200-600 ms)",
+      "N3.4: RTT (300, 450 ms) x AAAA delay (0, 100, 250 ms)",
+      "N3.5: RTT (150, 300 ms) x SYN loss (0, 50, 100%)"
+    ],
+    "modelled_state_label": "UNFITTED_DUE_TO_SEPARATION",
+    "unmeasured_state_label": "UNMEASURED"
+  },
+  "n33_crossover": {
+    "browsers": {
+      "firefox": {
+        "block_bootstrap_95ci_ms": [
+          417.05,
+          430.26
+        ],
+        "linear_interp_crossover_ms": 422.06,
+        "observed_discrete_bracket_ms": [
+          400,
+          425
+        ]
+      },
+      "google-chrome": {
+        "block_bootstrap_95ci_ms": [
+          311.11,
+          313.89
+        ],
+        "linear_interp_crossover_ms": 312.5,
+        "observed_discrete_bracket_ms": [
+          300,
+          325
+        ]
+      }
+    },
+    "cells": [
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.5,
+          "max": 406.45,
+          "median": 401.07,
+          "min": 400.89,
+          "n": 30,
+          "q10": 400.95,
+          "q90": 402.97
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 200,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.15,
+          "max": 202.15,
+          "median": 200.27,
+          "min": 200.18,
+          "n": 30,
+          "q10": 200.2,
+          "q90": 201.0
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.15,
+          "max": 202.15,
+          "median": 200.27,
+          "min": 200.18,
+          "n": 30,
+          "q10": 200.2,
+          "q90": 201.0
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.5,
+          "max": 608.68,
+          "median": 601.25,
+          "min": 600.88,
+          "n": 30,
+          "q10": 600.93,
+          "q90": 602.17
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.33,
+          "max": 302.49,
+          "median": 300.31,
+          "min": 300.13,
+          "n": 30,
+          "q10": 300.17,
+          "q90": 300.76
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.33,
+          "max": 302.49,
+          "median": 300.31,
+          "min": 300.13,
+          "n": 30,
+          "q10": 300.17,
+          "q90": 300.76
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.38,
+          "max": 660.4,
+          "median": 651.19,
+          "min": 650.89,
+          "n": 30,
+          "q10": 650.97,
+          "q90": 651.8
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 325,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.24,
+          "max": 326.23,
+          "median": 325.26,
+          "min": 325.15,
+          "n": 30,
+          "q10": 325.16,
+          "q90": 325.78
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.24,
+          "max": 326.23,
+          "median": 325.26,
+          "min": 325.15,
+          "n": 30,
+          "q10": 325.16,
+          "q90": 325.78
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.42,
+          "max": 703.12,
+          "median": 701.18,
+          "min": 700.91,
+          "n": 30,
+          "q10": 700.94,
+          "q90": 702.33
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 350,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.14,
+          "max": 351.61,
+          "median": 350.23,
+          "min": 350.12,
+          "n": 30,
+          "q10": 350.13,
+          "q90": 350.97
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.14,
+          "max": 351.61,
+          "median": 350.23,
+          "min": 350.12,
+          "n": 30,
+          "q10": 350.13,
+          "q90": 350.97
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.67,
+          "max": 759.27,
+          "median": 751.4,
+          "min": 750.91,
+          "n": 30,
+          "q10": 751.0,
+          "q90": 753.31
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 375,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.17,
+          "max": 378.3,
+          "median": 375.25,
+          "min": 375.13,
+          "n": 30,
+          "q10": 375.14,
+          "q90": 375.41
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.17,
+          "max": 378.3,
+          "median": 375.25,
+          "min": 375.13,
+          "n": 30,
+          "q10": 375.14,
+          "q90": 375.41
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 7.32,
+          "max": 399.82,
+          "median": 387.74,
+          "min": 380.51,
+          "n": 11,
+          "q10": 380.67,
+          "q90": 394.01
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 4.49,
+          "max": 823.37,
+          "median": 801.59,
+          "min": 800.95,
+          "n": 30,
+          "q10": 800.97,
+          "q90": 814.19
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 400,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.13,
+          "max": 402.89,
+          "median": 400.2,
+          "min": 400.12,
+          "n": 30,
+          "q10": 400.14,
+          "q90": 400.65
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.13,
+          "max": 402.89,
+          "median": 400.2,
+          "min": 400.12,
+          "n": 30,
+          "q10": 400.14,
+          "q90": 400.65
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 23.38,
+          "max": 421.08,
+          "median": 402.68,
+          "min": 360.67,
+          "n": 29,
+          "q10": 379.09,
+          "q90": 411.33
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 13,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 426.04,
+          "max": 865.02,
+          "median": 444.11,
+          "min": 401.7,
+          "n": 30,
+          "q10": 420.02,
+          "q90": 855.25
+        },
+        "eligible": 30,
+        "fallback_prob": 0.5667,
+        "fallback_sensitivity_bounds": [
+          0.5667,
+          0.5667
+        ],
+        "fallback_wilson_95ci": [
+          0.392,
+          0.7262
+        ],
+        "ipv4_count": 17,
+        "ipv4_prob": 0.5667,
+        "ipv4_sensitivity_bounds": [
+          0.5667,
+          0.5667
+        ],
+        "ipv4_wilson_95ci": [
+          0.392,
+          0.7262
+        ],
+        "ipv6_rtt_ms": 425,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 17,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 405.03,
+          "max": 426.34,
+          "median": 20.29,
+          "min": 20.12,
+          "n": 30,
+          "q10": 20.14,
+          "q90": 425.61
+        },
+        "t_setup_total_ms": {
+          "iqr": 21.04,
+          "max": 426.34,
+          "median": 423.11,
+          "min": 380.81,
+          "n": 30,
+          "q10": 399.24,
+          "q90": 425.61
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 17.8,
+          "max": 424.5,
+          "median": 399.54,
+          "min": 378.58,
+          "n": 30,
+          "q10": 381.21,
+          "q90": 410.15
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 15.21,
+          "max": 467.81,
+          "median": 441.44,
+          "min": 424.51,
+          "n": 30,
+          "q10": 425.81,
+          "q90": 451.86
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.15,
+          "max": 21.86,
+          "median": 20.22,
+          "min": 20.11,
+          "n": 30,
+          "q10": 20.13,
+          "q90": 21.16
+        },
+        "t_setup_total_ms": {
+          "iqr": 17.88,
+          "max": 446.23,
+          "median": 420.31,
+          "min": 398.82,
+          "n": 30,
+          "q10": 401.37,
+          "q90": 430.53
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 24.89,
+          "max": 431.11,
+          "median": 400.27,
+          "min": 361.96,
+          "n": 30,
+          "q10": 381.43,
+          "q90": 417.06
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 24.13,
+          "max": 471.98,
+          "median": 443.72,
+          "min": 402.9,
+          "n": 30,
+          "q10": 422.39,
+          "q90": 459.14
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 600,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.23,
+          "max": 21.73,
+          "median": 20.22,
+          "min": 20.12,
+          "n": 30,
+          "q10": 20.13,
+          "q90": 21.38
+        },
+        "t_setup_total_ms": {
+          "iqr": 24.77,
+          "max": 451.24,
+          "median": 421.11,
+          "min": 382.14,
+          "n": 30,
+          "q10": 401.57,
+          "q90": 438.11
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": null,
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 30,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 6.76,
+          "max": 678.58,
+          "median": 402.88,
+          "min": 401.29,
+          "n": 30,
+          "q10": 401.99,
+          "q90": 419.52
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1135
+        ],
+        "ipv6_rtt_ms": 200,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 0,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.31,
+          "max": 207.57,
+          "median": 200.59,
+          "min": 200.15,
+          "n": 30,
+          "q10": 200.35,
+          "q90": 201.15
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.37,
+          "max": 476.68,
+          "median": 200.6,
+          "min": 200.15,
+          "n": 30,
+          "q10": 200.35,
+          "q90": 203.1
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 2.45,
+          "max": 627.35,
+          "median": 301.53,
+          "min": 300.24,
+          "n": 22,
+          "q10": 300.29,
+          "q90": 306.05
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 29,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.84,
+          "max": 677.48,
+          "median": 603.27,
+          "min": 345.24,
+          "n": 30,
+          "q10": 601.72,
+          "q90": 612.06
+        },
+        "eligible": 30,
+        "fallback_prob": 0.0333,
+        "fallback_sensitivity_bounds": [
+          0.0333,
+          0.0333
+        ],
+        "fallback_wilson_95ci": [
+          0.0059,
+          0.1667
+        ],
+        "ipv4_count": 1,
+        "ipv4_prob": 0.0333,
+        "ipv4_sensitivity_bounds": [
+          0.0333,
+          0.0333
+        ],
+        "ipv4_wilson_95ci": [
+          0.0059,
+          0.1667
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 1,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.47,
+          "max": 303.9,
+          "median": 300.62,
+          "min": 20.92,
+          "n": 30,
+          "q10": 300.3,
+          "q90": 301.34
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.45,
+          "max": 375.26,
+          "median": 300.63,
+          "min": 300.22,
+          "n": 30,
+          "q10": 300.32,
+          "q90": 303.9
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.8,
+          "max": 425.79,
+          "median": 301.24,
+          "min": 300.21,
+          "n": 30,
+          "q10": 300.47,
+          "q90": 303.67
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 1,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.21,
+          "max": 660.25,
+          "median": 343.91,
+          "min": 341.59,
+          "n": 30,
+          "q10": 341.99,
+          "q90": 347.37
+        },
+        "eligible": 30,
+        "fallback_prob": 0.9667,
+        "fallback_sensitivity_bounds": [
+          0.9667,
+          0.9667
+        ],
+        "fallback_wilson_95ci": [
+          0.8333,
+          0.9941
+        ],
+        "ipv4_count": 29,
+        "ipv4_prob": 0.9667,
+        "ipv4_sensitivity_bounds": [
+          0.9667,
+          0.9667
+        ],
+        "ipv4_wilson_95ci": [
+          0.8333,
+          0.9941
+        ],
+        "ipv6_rtt_ms": 325,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 29,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.35,
+          "max": 325.83,
+          "median": 20.68,
+          "min": 20.21,
+          "n": 30,
+          "q10": 20.35,
+          "q90": 21.19
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.96,
+          "max": 446.58,
+          "median": 322.01,
+          "min": 320.47,
+          "n": 30,
+          "q10": 320.91,
+          "q90": 324.86
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.37,
+          "max": 304.48,
+          "median": 300.88,
+          "min": 300.08,
+          "n": 30,
+          "q10": 300.48,
+          "q90": 301.66
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.93,
+          "max": 347.61,
+          "median": 343.47,
+          "min": 342.42,
+          "n": 30,
+          "q10": 342.62,
+          "q90": 345.14
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 350,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.34,
+          "max": 21.43,
+          "median": 20.7,
+          "min": 20.3,
+          "n": 30,
+          "q10": 20.39,
+          "q90": 21.03
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.51,
+          "max": 325.4,
+          "median": 321.48,
+          "min": 320.8,
+          "n": 30,
+          "q10": 320.92,
+          "q90": 322.58
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.8,
+          "max": 377.55,
+          "median": 301.08,
+          "min": 300.26,
+          "n": 30,
+          "q10": 300.57,
+          "q90": 301.71
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.0,
+          "max": 419.82,
+          "median": 343.58,
+          "min": 342.03,
+          "n": 30,
+          "q10": 342.76,
+          "q90": 344.64
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 375,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.28,
+          "max": 21.37,
+          "median": 20.62,
+          "min": 20.33,
+          "n": 30,
+          "q10": 20.41,
+          "q90": 20.94
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.89,
+          "max": 398.12,
+          "median": 321.74,
+          "min": 320.82,
+          "n": 30,
+          "q10": 321.09,
+          "q90": 322.29
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 1.11,
+          "max": 498.57,
+          "median": 301.18,
+          "min": 300.16,
+          "n": 30,
+          "q10": 300.32,
+          "q90": 302.91
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.36,
+          "max": 541.09,
+          "median": 343.8,
+          "min": 341.84,
+          "n": 30,
+          "q10": 342.51,
+          "q90": 345.83
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 400,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.23,
+          "max": 22.01,
+          "median": 20.69,
+          "min": 20.35,
+          "n": 30,
+          "q10": 20.43,
+          "q90": 20.96
+        },
+        "t_setup_total_ms": {
+          "iqr": 1.3,
+          "max": 519.26,
+          "median": 322.03,
+          "min": 320.69,
+          "n": 30,
+          "q10": 320.89,
+          "q90": 323.7
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.78,
+          "max": 303.13,
+          "median": 300.93,
+          "min": 300.25,
+          "n": 30,
+          "q10": 300.34,
+          "q90": 301.65
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.33,
+          "max": 346.47,
+          "median": 343.49,
+          "min": -1246.47,
+          "n": 30,
+          "q10": 342.24,
+          "q90": 345.13
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 425,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.26,
+          "max": 22.04,
+          "median": 20.69,
+          "min": -1569.81,
+          "n": 30,
+          "q10": 20.29,
+          "q90": 21.2
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.87,
+          "max": 323.91,
+          "median": 321.54,
+          "min": -1268.75,
+          "n": 30,
+          "q10": 320.78,
+          "q90": 322.71
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.58,
+          "max": 354.56,
+          "median": 300.98,
+          "min": 300.23,
+          "n": 30,
+          "q10": 300.49,
+          "q90": 304.87
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.78,
+          "max": 397.26,
+          "median": 343.63,
+          "min": 342.42,
+          "n": 30,
+          "q10": 342.67,
+          "q90": 349.05
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.31,
+          "max": 22.49,
+          "median": 20.66,
+          "min": 20.28,
+          "n": 30,
+          "q10": 20.34,
+          "q90": 21.02
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.69,
+          "max": 375.31,
+          "median": 321.68,
+          "min": 320.83,
+          "n": 30,
+          "q10": 320.99,
+          "q90": 326.43
+        }
+      },
+      {
+        "attempted": 30,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.73,
+          "max": 504.01,
+          "median": 301.18,
+          "min": 300.12,
+          "n": 30,
+          "q10": 300.39,
+          "q90": 301.68
+        },
+        "campaign": "N3.3",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.61,
+          "max": 547.64,
+          "median": 344.0,
+          "min": 341.61,
+          "n": 30,
+          "q10": 341.9,
+          "q90": 345.72
+        },
+        "eligible": 30,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv4_count": 30,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8865,
+          1.0
+        ],
+        "ipv6_rtt_ms": 600,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 30,
+        "qualified_fallback": 30,
+        "resolved": 30,
+        "t_connect_ms": {
+          "iqr": 0.37,
+          "max": 21.66,
+          "median": 20.62,
+          "min": 20.23,
+          "n": 30,
+          "q10": 20.37,
+          "q90": 21.4
+        },
+        "t_setup_total_ms": {
+          "iqr": 1.15,
+          "max": 524.76,
+          "median": 322.0,
+          "min": 320.37,
+          "n": 30,
+          "q10": 320.76,
+          "q90": 322.62
+        }
+      }
+    ],
+    "paired_block_difference_firefox_minus_chrome": {
+      "paired_block_bootstrap_95ci_ms": [
+        104.55,
+        117.3
+      ],
+      "point_estimate_ms": 109.56,
+      "valid_draws": 1000
+    }
+  },
+  "n34_dns_rtt": {
+    "aaaa_delays_ms": [
+      0,
+      100,
+      250
+    ],
+    "cells": [
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.06,
+          "max": 0.65,
+          "median": 0.31,
+          "min": 0.24,
+          "n": 20,
+          "q10": 0.27,
+          "q90": 0.35
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_a_ms": {
+          "iqr": 0.05,
+          "max": 0.83,
+          "median": 0.5,
+          "min": 0.44,
+          "n": 20,
+          "q10": 0.45,
+          "q90": 0.59
+        },
+        "dns_aaaa_delay_ms": 0,
+        "dns_aaaa_ms": {
+          "iqr": 0.07,
+          "max": 1.48,
+          "median": 0.81,
+          "min": 0.77,
+          "n": 20,
+          "q10": 0.77,
+          "q90": 0.88
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.3,
+          "max": 602.05,
+          "median": 601.17,
+          "min": 600.96,
+          "n": 20,
+          "q10": 600.97,
+          "q90": 601.85
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.17,
+          "max": 300.57,
+          "median": 300.25,
+          "min": 300.13,
+          "n": 20,
+          "q10": 300.14,
+          "q90": 300.44
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.17,
+          "max": 300.57,
+          "median": 300.25,
+          "min": 300.13,
+          "n": 20,
+          "q10": 300.14,
+          "q90": 300.44
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.47,
+          "max": 102.03,
+          "median": 101.33,
+          "min": 100.62,
+          "n": 20,
+          "q10": 100.7,
+          "q90": 101.8
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 13.8,
+          "max": 296.95,
+          "median": 284.07,
+          "min": 257.49,
+          "n": 11,
+          "q10": 263.1,
+          "q90": 292.64
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 17,
+        "dns_a_ms": {
+          "iqr": 0.05,
+          "max": 0.74,
+          "median": 0.49,
+          "min": 0.45,
+          "n": 20,
+          "q10": 0.47,
+          "q90": 0.63
+        },
+        "dns_aaaa_delay_ms": 100,
+        "dns_aaaa_ms": {
+          "iqr": 0.5,
+          "max": 102.51,
+          "median": 101.84,
+          "min": 101.23,
+          "n": 20,
+          "q10": 101.23,
+          "q90": 102.28
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.64,
+          "max": 613.33,
+          "median": 601.35,
+          "min": 313.39,
+          "n": 20,
+          "q10": 318.38,
+          "q90": 602.35
+        },
+        "eligible": 20,
+        "fallback_prob": 0.15,
+        "fallback_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "fallback_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv4_count": 3,
+        "ipv4_prob": 0.15,
+        "ipv4_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "ipv4_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 3,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.13,
+          "max": 300.64,
+          "median": 300.23,
+          "min": 20.14,
+          "n": 20,
+          "q10": 20.15,
+          "q90": 300.35
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.13,
+          "max": 300.64,
+          "median": 300.23,
+          "min": 277.63,
+          "n": 20,
+          "q10": 283.76,
+          "q90": 300.35
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.49,
+          "max": 251.92,
+          "median": 251.14,
+          "min": 250.67,
+          "n": 20,
+          "q10": 250.67,
+          "q90": 251.45
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 0.08,
+          "max": 267.15,
+          "median": 250.26,
+          "min": 250.18,
+          "n": 20,
+          "q10": 250.19,
+          "q90": 250.77
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.07,
+          "max": 0.75,
+          "median": 0.51,
+          "min": 0.46,
+          "n": 20,
+          "q10": 0.46,
+          "q90": 0.56
+        },
+        "dns_aaaa_delay_ms": 250,
+        "dns_aaaa_ms": {
+          "iqr": 0.58,
+          "max": 252.57,
+          "median": 251.64,
+          "min": 251.17,
+          "n": 20,
+          "q10": 251.17,
+          "q90": 252.0
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.71,
+          "max": 309.96,
+          "median": 291.64,
+          "min": 291.29,
+          "n": 20,
+          "q10": 291.32,
+          "q90": 300.87
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.12,
+          "max": 20.43,
+          "median": 20.2,
+          "min": 20.1,
+          "n": 20,
+          "q10": 20.12,
+          "q90": 20.29
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.19,
+          "max": 287.32,
+          "median": 270.5,
+          "min": 270.34,
+          "n": 20,
+          "q10": 270.35,
+          "q90": 271.2
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.04,
+          "max": 0.49,
+          "median": 0.31,
+          "min": 0.27,
+          "n": 20,
+          "q10": 0.28,
+          "q90": 0.4
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 29.89,
+          "max": 425.41,
+          "median": 396.75,
+          "min": 380.5,
+          "n": 20,
+          "q10": 381.78,
+          "q90": 418.88
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.09,
+          "max": 0.72,
+          "median": 0.5,
+          "min": 0.46,
+          "n": 20,
+          "q10": 0.46,
+          "q90": 0.62
+        },
+        "dns_aaaa_delay_ms": 0,
+        "dns_aaaa_ms": {
+          "iqr": 0.11,
+          "max": 1.18,
+          "median": 0.82,
+          "min": 0.74,
+          "n": 20,
+          "q10": 0.75,
+          "q90": 0.92
+        },
+        "dns_to_payload_ms": {
+          "iqr": 31.35,
+          "max": 511.61,
+          "median": 437.75,
+          "min": 422.41,
+          "n": 20,
+          "q10": 422.63,
+          "q90": 463.56
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.12,
+          "max": 20.54,
+          "median": 20.21,
+          "min": 20.13,
+          "n": 20,
+          "q10": 20.14,
+          "q90": 20.41
+        },
+        "t_setup_total_ms": {
+          "iqr": 29.95,
+          "max": 445.82,
+          "median": 416.91,
+          "min": 400.89,
+          "n": 20,
+          "q10": 401.91,
+          "q90": 439.03
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.51,
+          "max": 121.53,
+          "median": 101.3,
+          "min": 100.61,
+          "n": 20,
+          "q10": 100.63,
+          "q90": 102.43
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 19.13,
+          "max": 321.0,
+          "median": 290.84,
+          "min": 258.99,
+          "n": 20,
+          "q10": 278.32,
+          "q90": 311.9
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.1,
+          "max": 1.37,
+          "median": 0.52,
+          "min": 0.38,
+          "n": 20,
+          "q10": 0.47,
+          "q90": 0.6
+        },
+        "dns_aaaa_delay_ms": 100,
+        "dns_aaaa_ms": {
+          "iqr": 1.01,
+          "max": 122.09,
+          "median": 101.9,
+          "min": 101.12,
+          "n": 20,
+          "q10": 101.21,
+          "q90": 102.92
+        },
+        "dns_to_payload_ms": {
+          "iqr": 19.13,
+          "max": 365.0,
+          "median": 333.96,
+          "min": 313.39,
+          "n": 20,
+          "q10": 319.89,
+          "q90": 358.44
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.16,
+          "max": 20.56,
+          "median": 20.21,
+          "min": 20.13,
+          "n": 20,
+          "q10": 20.14,
+          "q90": 20.4
+        },
+        "t_setup_total_ms": {
+          "iqr": 19.14,
+          "max": 341.29,
+          "median": 311.1,
+          "min": 279.18,
+          "n": 20,
+          "q10": 298.47,
+          "q90": 332.05
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.53,
+          "max": 252.43,
+          "median": 251.28,
+          "min": 250.55,
+          "n": 20,
+          "q10": 250.6,
+          "q90": 251.73
+        },
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 0.1,
+          "max": 252.73,
+          "median": 250.24,
+          "min": 250.08,
+          "n": 20,
+          "q10": 250.1,
+          "q90": 250.49
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.07,
+          "max": 0.88,
+          "median": 0.51,
+          "min": 0.45,
+          "n": 20,
+          "q10": 0.46,
+          "q90": 0.54
+        },
+        "dns_aaaa_delay_ms": 250,
+        "dns_aaaa_ms": {
+          "iqr": 0.48,
+          "max": 252.89,
+          "median": 251.77,
+          "min": 251.01,
+          "n": 20,
+          "q10": 251.07,
+          "q90": 252.48
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.39,
+          "max": 294.15,
+          "median": 291.52,
+          "min": 291.13,
+          "n": 20,
+          "q10": 291.17,
+          "q90": 292.21
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.09,
+          "max": 20.54,
+          "median": 20.25,
+          "min": 20.11,
+          "n": 20,
+          "q10": 20.12,
+          "q90": 20.31
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.24,
+          "max": 273.02,
+          "median": 270.49,
+          "min": 270.25,
+          "n": 20,
+          "q10": 270.27,
+          "q90": 270.8
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.23,
+          "max": -0.18,
+          "median": -0.29,
+          "min": -0.6,
+          "n": 20,
+          "q10": -0.57,
+          "q90": -0.2
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 3.6,
+          "max": 552.16,
+          "median": 301.06,
+          "min": 300.35,
+          "n": 17,
+          "q10": 300.38,
+          "q90": 309.3
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_a_ms": {
+          "iqr": 0.59,
+          "max": 12.22,
+          "median": 1.14,
+          "min": 0.66,
+          "n": 20,
+          "q10": 0.71,
+          "q90": 1.88
+        },
+        "dns_aaaa_delay_ms": 0,
+        "dns_aaaa_ms": {
+          "iqr": 0.44,
+          "max": 11.78,
+          "median": 0.81,
+          "min": 0.4,
+          "n": 20,
+          "q10": 0.47,
+          "q90": 1.31
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.99,
+          "max": 604.52,
+          "median": 603.0,
+          "min": 601.74,
+          "n": 20,
+          "q10": 602.15,
+          "q90": 603.79
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.29,
+          "max": 300.95,
+          "median": 300.61,
+          "min": 300.23,
+          "n": 20,
+          "q10": 300.28,
+          "q90": 300.93
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.29,
+          "max": 300.95,
+          "median": 300.61,
+          "min": 300.23,
+          "n": 20,
+          "q10": 300.28,
+          "q90": 300.93
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.58,
+          "max": 102.07,
+          "median": 100.61,
+          "min": 99.94,
+          "n": 20,
+          "q10": 100.14,
+          "q90": 101.01
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 149.0,
+          "max": 450.56,
+          "median": 449.5,
+          "min": 300.69,
+          "n": 10,
+          "q10": 300.69,
+          "q90": 450.44
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_a_ms": {
+          "iqr": 0.53,
+          "max": 5.94,
+          "median": 1.05,
+          "min": 0.56,
+          "n": 20,
+          "q10": 0.59,
+          "q90": 1.61
+        },
+        "dns_aaaa_delay_ms": 100,
+        "dns_aaaa_ms": {
+          "iqr": 0.58,
+          "max": 106.87,
+          "median": 101.58,
+          "min": 100.93,
+          "n": 20,
+          "q10": 101.06,
+          "q90": 102.19
+        },
+        "dns_to_payload_ms": {
+          "iqr": 1.61,
+          "max": 604.06,
+          "median": 602.75,
+          "min": 601.2,
+          "n": 20,
+          "q10": 601.47,
+          "q90": 603.59
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.18,
+          "max": 300.82,
+          "median": 300.45,
+          "min": 300.28,
+          "n": 20,
+          "q10": 300.3,
+          "q90": 300.63
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.18,
+          "max": 300.82,
+          "median": 300.45,
+          "min": 300.28,
+          "n": 20,
+          "q10": 300.3,
+          "q90": 300.63
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.64,
+          "max": 252.33,
+          "median": 250.9,
+          "min": 250.29,
+          "n": 20,
+          "q10": 250.35,
+          "q90": 251.4
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.49,
+          "max": 551.36,
+          "median": 301.1,
+          "min": 300.3,
+          "n": 14,
+          "q10": 300.71,
+          "q90": 473.73
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_a_ms": {
+          "iqr": 0.32,
+          "max": 26.81,
+          "median": 0.98,
+          "min": 0.54,
+          "n": 20,
+          "q10": 0.68,
+          "q90": 2.47
+        },
+        "dns_aaaa_delay_ms": 250,
+        "dns_aaaa_ms": {
+          "iqr": 0.64,
+          "max": 279.14,
+          "median": 251.76,
+          "min": 251.25,
+          "n": 20,
+          "q10": 251.31,
+          "q90": 253.87
+        },
+        "dns_to_payload_ms": {
+          "iqr": 1.65,
+          "max": 605.69,
+          "median": 603.79,
+          "min": 602.17,
+          "n": 20,
+          "q10": 602.25,
+          "q90": 605.03
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.17,
+          "max": 301.74,
+          "median": 300.58,
+          "min": 300.38,
+          "n": 20,
+          "q10": 300.46,
+          "q90": 300.83
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.17,
+          "max": 301.74,
+          "median": 300.58,
+          "min": 300.38,
+          "n": 20,
+          "q10": 300.46,
+          "q90": 300.83
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.08,
+          "max": -0.16,
+          "median": -0.24,
+          "min": -0.5,
+          "n": 20,
+          "q10": -0.41,
+          "q90": -0.19
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.89,
+          "max": 487.67,
+          "median": 301.0,
+          "min": 300.25,
+          "n": 20,
+          "q10": 300.35,
+          "q90": 301.76
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.44,
+          "max": 15.95,
+          "median": 1.11,
+          "min": 0.76,
+          "n": 20,
+          "q10": 0.78,
+          "q90": 3.84
+        },
+        "dns_aaaa_delay_ms": 0,
+        "dns_aaaa_ms": {
+          "iqr": 0.36,
+          "max": 15.79,
+          "median": 0.84,
+          "min": 0.52,
+          "n": 20,
+          "q10": 0.55,
+          "q90": 3.64
+        },
+        "dns_to_payload_ms": {
+          "iqr": 1.26,
+          "max": 529.05,
+          "median": 343.52,
+          "min": 341.86,
+          "n": 20,
+          "q10": 341.95,
+          "q90": 345.02
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.4,
+          "max": 20.89,
+          "median": 20.57,
+          "min": 20.17,
+          "n": 20,
+          "q10": 20.19,
+          "q90": 20.83
+        },
+        "t_setup_total_ms": {
+          "iqr": 1.16,
+          "max": 507.93,
+          "median": 321.62,
+          "min": 320.62,
+          "n": 20,
+          "q10": 320.87,
+          "q90": 322.61
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.58,
+          "max": 101.81,
+          "median": 100.5,
+          "min": 99.97,
+          "n": 20,
+          "q10": 100.02,
+          "q90": 100.95
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.38,
+          "max": 301.62,
+          "median": 301.0,
+          "min": 300.51,
+          "n": 20,
+          "q10": 300.58,
+          "q90": 301.4
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.32,
+          "max": 19.19,
+          "median": 0.92,
+          "min": 0.65,
+          "n": 20,
+          "q10": 0.69,
+          "q90": 1.22
+        },
+        "dns_aaaa_delay_ms": 100,
+        "dns_aaaa_ms": {
+          "iqr": 0.41,
+          "max": 119.36,
+          "median": 101.43,
+          "min": 100.88,
+          "n": 20,
+          "q10": 100.9,
+          "q90": 102.28
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.94,
+          "max": 345.96,
+          "median": 344.39,
+          "min": 342.77,
+          "n": 20,
+          "q10": 343.01,
+          "q90": 345.05
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.3,
+          "max": 21.18,
+          "median": 20.78,
+          "min": 20.3,
+          "n": 20,
+          "q10": 20.33,
+          "q90": 21.07
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.58,
+          "max": 322.64,
+          "median": 321.83,
+          "min": 320.91,
+          "n": 20,
+          "q10": 321.23,
+          "q90": 322.12
+        }
+      },
+      {
+        "a_to_aaaa_gap_ms": {
+          "iqr": 0.66,
+          "max": 251.79,
+          "median": 251.0,
+          "min": 250.2,
+          "n": 20,
+          "q10": 250.31,
+          "q90": 251.36
+        },
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.53,
+          "max": 301.68,
+          "median": 300.95,
+          "min": 300.42,
+          "n": 20,
+          "q10": 300.43,
+          "q90": 301.35
+        },
+        "campaign": "N3.4",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_a_ms": {
+          "iqr": 0.35,
+          "max": 2.01,
+          "median": 0.99,
+          "min": 0.64,
+          "n": 20,
+          "q10": 0.79,
+          "q90": 1.3
+        },
+        "dns_aaaa_delay_ms": 250,
+        "dns_aaaa_ms": {
+          "iqr": 0.72,
+          "max": 252.55,
+          "median": 252.08,
+          "min": 251.2,
+          "n": 20,
+          "q10": 251.31,
+          "q90": 252.41
+        },
+        "dns_to_payload_ms": {
+          "iqr": 0.69,
+          "max": 345.5,
+          "median": 344.48,
+          "min": 342.22,
+          "n": 20,
+          "q10": 342.37,
+          "q90": 344.84
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 450,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "t_connect_ms": {
+          "iqr": 0.26,
+          "max": 20.96,
+          "median": 20.59,
+          "min": 20.36,
+          "n": 20,
+          "q10": 20.38,
+          "q90": 20.81
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.66,
+          "max": 322.3,
+          "median": 321.57,
+          "min": 320.8,
+          "n": 20,
+          "q10": 320.92,
+          "q90": 322.04
+        }
+      }
+    ],
+    "rtts_ms": [
+      300,
+      450
+    ],
+    "within_browser_contrasts": [
+      {
+        "bootstrap_degenerate": true,
+        "browser": "google-chrome",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 100,
+        "ipv6_rtt_ms": 300,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "google-chrome",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 250,
+        "ipv6_rtt_ms": 300,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "google-chrome",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 100,
+        "ipv6_rtt_ms": 450,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "google-chrome",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 250,
+        "ipv6_rtt_ms": 450,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": false,
+        "browser": "firefox",
+        "diff_prob": 0.15,
+        "dns_aaaa_delay_ms": 100,
+        "ipv6_rtt_ms": 300,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.3
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.0384,
+          0.3604
+        ],
+        "uncertainty_note": "Both paired-block bootstrap 95% CI and supplementary Newcombe 95% score interval are reported."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "firefox",
+        "diff_prob": 1.0,
+        "dns_aaaa_delay_ms": 250,
+        "ipv6_rtt_ms": 300,
+        "paired_block_bootstrap_95ci": [
+          1.0,
+          1.0
+        ],
+        "supplementary_newcombe_95ci": [
+          0.7721,
+          1.0
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "firefox",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 100,
+        "ipv6_rtt_ms": 450,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      },
+      {
+        "bootstrap_degenerate": true,
+        "browser": "firefox",
+        "diff_prob": 0.0,
+        "dns_aaaa_delay_ms": 250,
+        "ipv6_rtt_ms": 450,
+        "paired_block_bootstrap_95ci": [
+          0.0,
+          0.0
+        ],
+        "supplementary_newcombe_95ci": [
+          -0.1611,
+          0.1611
+        ],
+        "uncertainty_note": "Paired-block bootstrap CI is degenerate ([0.0, 0.0] or [1.0, 1.0]) due to 0/20 or 20/20 boundary separation; supplementary Newcombe 95% score interval is provided."
+      }
+    ]
+  },
+  "n35_syn_loss": {
+    "attribution_disclosure": "Router-level SYN packet-drop proportions are reported separately from browser connection-level fallback probabilities; packet-level drop frequency does not equal connection-failure probability due to retransmissions and racing.",
+    "cells": [
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 10.36,
+          "max": 339.25,
+          "median": 305.82,
+          "min": 300.98,
+          "n": 20,
+          "q10": 301.16,
+          "q90": 318.83
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.0,
+          "syn_dropped_sum": 0,
+          "syn_not_dropped_sum": 40,
+          "syn_total_sum": 40,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.12,
+          "max": 150.64,
+          "median": 150.39,
+          "min": 150.19,
+          "n": 20,
+          "q10": 150.21,
+          "q90": 150.63
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.12,
+          "max": 150.64,
+          "median": 150.39,
+          "min": 150.19,
+          "n": 20,
+          "q10": 150.21,
+          "q90": 150.63
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 16.35,
+          "max": 434.37,
+          "median": 394.51,
+          "min": 380.1,
+          "n": 20,
+          "q10": 380.78,
+          "q90": 422.66
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 15.9,
+          "max": 475.59,
+          "median": 440.53,
+          "min": 421.0,
+          "n": 20,
+          "q10": 421.98,
+          "q90": 463.68
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 100,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 1.0,
+          "syn_dropped_sum": 40,
+          "syn_not_dropped_sum": 0,
+          "syn_total_sum": 40,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.12,
+          "max": 20.57,
+          "median": 20.22,
+          "min": 20.13,
+          "n": 20,
+          "q10": 20.14,
+          "q90": 20.35
+        },
+        "t_setup_total_ms": {
+          "iqr": 16.06,
+          "max": 454.58,
+          "median": 414.75,
+          "min": 400.26,
+          "n": 20,
+          "q10": 401.13,
+          "q90": 442.88
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 3.21,
+          "max": 408.25,
+          "median": 384.61,
+          "min": 369.59,
+          "n": 7,
+          "q10": 369.59,
+          "q90": 391.52
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 17,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 109.49,
+          "max": 451.64,
+          "median": 313.2,
+          "min": 300.87,
+          "n": 20,
+          "q10": 300.88,
+          "q90": 432.66
+        },
+        "eligible": 20,
+        "fallback_prob": 0.15,
+        "fallback_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "fallback_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv4_count": 3,
+        "ipv4_prob": 0.15,
+        "ipv4_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "ipv4_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 50,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 3,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.5128,
+          "syn_dropped_sum": 20,
+          "syn_not_dropped_sum": 19,
+          "syn_total_sum": 39,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.22,
+          "max": 153.62,
+          "median": 150.28,
+          "min": 20.16,
+          "n": 20,
+          "q10": 20.21,
+          "q90": 150.51
+        },
+        "t_setup_total_ms": {
+          "iqr": 128.49,
+          "max": 411.82,
+          "median": 150.5,
+          "min": 150.17,
+          "n": 20,
+          "q10": 150.17,
+          "q90": 389.8
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": null,
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 0.23,
+          "max": 613.64,
+          "median": 601.22,
+          "min": 600.88,
+          "n": 20,
+          "q10": 600.94,
+          "q90": 602.23
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.0,
+          "syn_dropped_sum": 0,
+          "syn_not_dropped_sum": 40,
+          "syn_total_sum": 40,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.18,
+          "max": 301.29,
+          "median": 300.3,
+          "min": 300.12,
+          "n": 20,
+          "q10": 300.16,
+          "q90": 300.47
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.18,
+          "max": 301.29,
+          "median": 300.3,
+          "min": 300.12,
+          "n": 20,
+          "q10": 300.16,
+          "q90": 300.47
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 26.57,
+          "max": 425.19,
+          "median": 395.49,
+          "min": 381.39,
+          "n": 20,
+          "q10": 381.58,
+          "q90": 417.91
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 26.34,
+          "max": 474.87,
+          "median": 437.09,
+          "min": 422.62,
+          "n": 20,
+          "q10": 424.04,
+          "q90": 459.05
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 100,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 1.0,
+          "syn_dropped_sum": 40,
+          "syn_not_dropped_sum": 0,
+          "syn_total_sum": 40,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.12,
+          "max": 20.66,
+          "median": 20.27,
+          "min": 20.13,
+          "n": 20,
+          "q10": 20.15,
+          "q90": 20.35
+        },
+        "t_setup_total_ms": {
+          "iqr": 26.52,
+          "max": 445.4,
+          "median": 415.88,
+          "min": 401.67,
+          "n": 20,
+          "q10": 401.78,
+          "q90": 438.2
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "firefox",
+        "cad_ms": {
+          "iqr": 14.9,
+          "max": 417.08,
+          "median": 389.51,
+          "min": 378.59,
+          "n": 12,
+          "q10": 381.84,
+          "q90": 398.22
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 9,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 172.55,
+          "max": 742.31,
+          "median": 444.63,
+          "min": 423.21,
+          "n": 20,
+          "q10": 424.79,
+          "q90": 601.66
+        },
+        "eligible": 20,
+        "fallback_prob": 0.55,
+        "fallback_sensitivity_bounds": [
+          0.55,
+          0.55
+        ],
+        "fallback_wilson_95ci": [
+          0.3421,
+          0.7418
+        ],
+        "ipv4_count": 11,
+        "ipv4_prob": 0.55,
+        "ipv4_sensitivity_bounds": [
+          0.55,
+          0.55
+        ],
+        "ipv4_wilson_95ci": [
+          0.3421,
+          0.7418
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 50,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 11,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 1,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.5366,
+          "syn_dropped_sum": 22,
+          "syn_not_dropped_sum": 19,
+          "syn_total_sum": 41,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 280.07,
+          "max": 300.48,
+          "median": 20.55,
+          "min": 20.2,
+          "n": 20,
+          "q10": 20.22,
+          "q90": 300.46
+        },
+        "t_setup_total_ms": {
+          "iqr": 111.28,
+          "max": 431.32,
+          "median": 402.59,
+          "min": 300.16,
+          "n": 20,
+          "q10": 300.25,
+          "q90": 418.95
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": null,
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 5.34,
+          "max": 467.7,
+          "median": 303.01,
+          "min": 301.61,
+          "n": 20,
+          "q10": 301.65,
+          "q90": 413.32
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.0,
+          "syn_dropped_sum": 0,
+          "syn_not_dropped_sum": 46,
+          "syn_total_sum": 46,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.36,
+          "max": 151.36,
+          "median": 150.5,
+          "min": 150.18,
+          "n": 20,
+          "q10": 150.23,
+          "q90": 151.01
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.38,
+          "max": 316.26,
+          "median": 150.5,
+          "min": 150.18,
+          "n": 20,
+          "q10": 150.23,
+          "q90": 261.6
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.52,
+          "max": 397.19,
+          "median": 300.89,
+          "min": 300.18,
+          "n": 20,
+          "q10": 300.25,
+          "q90": 302.7
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.04,
+          "max": 439.42,
+          "median": 343.52,
+          "min": 341.66,
+          "n": 20,
+          "q10": 342.3,
+          "q90": 345.19
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 100,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 1.0,
+          "syn_dropped_sum": 62,
+          "syn_not_dropped_sum": 0,
+          "syn_total_sum": 62,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.17,
+          "max": 20.89,
+          "median": 20.59,
+          "min": 20.38,
+          "n": 20,
+          "q10": 20.4,
+          "q90": 20.76
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.61,
+          "max": 417.73,
+          "median": 321.59,
+          "min": 320.69,
+          "n": 20,
+          "q10": 320.73,
+          "q90": 323.39
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 5.12,
+          "max": 361.2,
+          "median": 301.36,
+          "min": 300.39,
+          "n": 15,
+          "q10": 300.43,
+          "q90": 307.4
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 15,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 40.18,
+          "max": 446.58,
+          "median": 305.97,
+          "min": 302.21,
+          "n": 20,
+          "q10": 302.5,
+          "q90": 403.6
+        },
+        "eligible": 20,
+        "fallback_prob": 0.25,
+        "fallback_sensitivity_bounds": [
+          0.25,
+          0.25
+        ],
+        "fallback_wilson_95ci": [
+          0.1119,
+          0.4687
+        ],
+        "ipv4_count": 5,
+        "ipv4_prob": 0.25,
+        "ipv4_sensitivity_bounds": [
+          0.25,
+          0.25
+        ],
+        "ipv4_wilson_95ci": [
+          0.1119,
+          0.4687
+        ],
+        "ipv6_rtt_ms": 150,
+        "ipv6_syn_loss_pct": 50,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 5,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.5106,
+          "syn_dropped_sum": 24,
+          "syn_not_dropped_sum": 23,
+          "syn_total_sum": 47,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 130.07,
+          "max": 151.89,
+          "median": 150.56,
+          "min": 20.39,
+          "n": 20,
+          "q10": 20.42,
+          "q90": 151.14
+        },
+        "t_setup_total_ms": {
+          "iqr": 6.39,
+          "max": 381.91,
+          "median": 152.1,
+          "min": 150.25,
+          "n": 20,
+          "q10": 150.41,
+          "q90": 321.78
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 2.93,
+          "max": 481.57,
+          "median": 300.86,
+          "min": 300.04,
+          "n": 17,
+          "q10": 300.11,
+          "q90": 304.89
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 20,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 2.01,
+          "max": 785.24,
+          "median": 602.93,
+          "min": 601.22,
+          "n": 20,
+          "q10": 601.52,
+          "q90": 605.98
+        },
+        "eligible": 20,
+        "fallback_prob": 0.0,
+        "fallback_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "fallback_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv4_count": 0,
+        "ipv4_prob": 0.0,
+        "ipv4_sensitivity_bounds": [
+          0.0,
+          0.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.0,
+          0.1611
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 0,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 0,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.0,
+          "syn_dropped_sum": 0,
+          "syn_not_dropped_sum": 59,
+          "syn_total_sum": 59,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.69,
+          "max": 301.57,
+          "median": 300.55,
+          "min": 300.13,
+          "n": 20,
+          "q10": 300.17,
+          "q90": 301.41
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.69,
+          "max": 482.06,
+          "median": 300.55,
+          "min": 300.13,
+          "n": 20,
+          "q10": 300.17,
+          "q90": 301.41
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 0.69,
+          "max": 302.36,
+          "median": 301.13,
+          "min": 300.16,
+          "n": 20,
+          "q10": 300.25,
+          "q90": 301.68
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 0,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 1.18,
+          "max": 344.76,
+          "median": 343.61,
+          "min": 341.93,
+          "n": 20,
+          "q10": 342.0,
+          "q90": 344.49
+        },
+        "eligible": 20,
+        "fallback_prob": 1.0,
+        "fallback_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "fallback_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv4_count": 20,
+        "ipv4_prob": 1.0,
+        "ipv4_sensitivity_bounds": [
+          1.0,
+          1.0
+        ],
+        "ipv4_wilson_95ci": [
+          0.8389,
+          1.0
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 100,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 20,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 1.0,
+          "syn_dropped_sum": 60,
+          "syn_not_dropped_sum": 0,
+          "syn_total_sum": 60,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.47,
+          "max": 21.02,
+          "median": 20.65,
+          "min": 20.24,
+          "n": 20,
+          "q10": 20.28,
+          "q90": 20.92
+        },
+        "t_setup_total_ms": {
+          "iqr": 0.99,
+          "max": 323.09,
+          "median": 321.64,
+          "min": 320.55,
+          "n": 20,
+          "q10": 320.8,
+          "q90": 322.5
+        }
+      },
+      {
+        "attempted": 20,
+        "browser": "google-chrome",
+        "cad_ms": {
+          "iqr": 1.93,
+          "max": 396.29,
+          "median": 301.38,
+          "min": 300.03,
+          "n": 20,
+          "q10": 300.37,
+          "q90": 307.47
+        },
+        "campaign": "N3.5",
+        "direct_ipv4": 0,
+        "direct_ipv6": 17,
+        "dns_aaaa_delay_ms": 0,
+        "dns_to_payload_ms": {
+          "iqr": 2.84,
+          "max": 677.13,
+          "median": 603.78,
+          "min": 342.47,
+          "n": 20,
+          "q10": 345.58,
+          "q90": 607.91
+        },
+        "eligible": 20,
+        "fallback_prob": 0.15,
+        "fallback_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "fallback_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv4_count": 3,
+        "ipv4_prob": 0.15,
+        "ipv4_sensitivity_bounds": [
+          0.15,
+          0.15
+        ],
+        "ipv4_wilson_95ci": [
+          0.0524,
+          0.3604
+        ],
+        "ipv6_rtt_ms": 300,
+        "ipv6_syn_loss_pct": 50,
+        "other_valid": 0,
+        "planned": 20,
+        "qualified_fallback": 3,
+        "resolved": 20,
+        "retrans_v6": {
+          "iqr": 0,
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 20,
+          "q10": 0,
+          "q90": 0
+        },
+        "router_counters": {
+          "conserved_all_trials": true,
+          "empirical_packet_drop_prop": 0.381,
+          "syn_dropped_sum": 24,
+          "syn_not_dropped_sum": 39,
+          "syn_total_sum": 63,
+          "trials_with_counters": 20
+        },
+        "t_connect_ms": {
+          "iqr": 0.8,
+          "max": 302.91,
+          "median": 300.63,
+          "min": 20.33,
+          "n": 20,
+          "q10": 20.56,
+          "q90": 302.07
+        },
+        "t_setup_total_ms": {
+          "iqr": 4.36,
+          "max": 416.85,
+          "median": 302.17,
+          "min": 300.29,
+          "n": 20,
+          "q10": 300.48,
+          "q90": 323.58
+        }
+      }
+    ],
+    "rtts_ms": [
+      150,
+      300
+    ],
+    "syn_losses_pct": [
+      0,
+      50,
+      100
+    ]
+  },
+  "provenance_and_observability": {
+    "browser_cohort": [
+      {
+        "browser": "google-chrome",
+        "runtime_identity_status": "OBSERVED_RUNTIME_ELF",
+        "version": "Google Chrome 157.0.8103.50"
+      },
+      {
+        "browser": "firefox",
+        "runtime_identity_status": "OBSERVED_RUNTIME_ELF",
+        "version": "Mozilla Firefox 162.0"
+      }
+    ],
+    "capture_observability": {
+      "capture_loss_false_rate": "100% (1022/1022)",
+      "pcap_valid_rate": "100% (1022/1022 physical attempts)",
+      "recorder_termination_confirmed_rate": "100% (1022/1022)",
+      "unavailable_drop_stats_disclosure": "Unavailable interface-drop counters are never coerced to zero and remain semantically distinct from capture_loss=false."
+    },
+    "limitations": [
+      "Single-host controlled dual-stack emulation environment (Ubuntu 24.04 LTS WSL2); generalizability to arbitrary networks or other browser versions is not established.",
+      "Observed connection attempt delay (CAD) reflects external packet timings and must not be equated directly with browser-internal timer constants.",
+      "N3.4 (RTT x AAAA delay) and N3.5 (RTT x SYN loss) manipulate orthogonal parameter pairs; joint nonzero DNS delay + nonzero SYN loss is UNMEASURED."
+    ]
+  },
+  "schema_version": "ps028-n37-public-dataset-v1.0",
+  "summary": {
+    "campaigns": {
+      "N3.3": {
+        "attempts": 540,
+        "blocks": 30,
+        "cells": 18,
+        "eligible": 540,
+        "planned": 540,
+        "retried_slots": 0
+      },
+      "N3.4": {
+        "attempts": 240,
+        "blocks": 20,
+        "cells": 12,
+        "eligible": 240,
+        "planned": 240,
+        "retried_slots": 0
+      },
+      "N3.5": {
+        "attempts": 242,
+        "blocks": 20,
+        "cells": 12,
+        "eligible": 240,
+        "planned": 240,
+        "recovered_retries": 2,
+        "retried_slots": 2,
+        "retry_note": "2 initial attempts failed closed on transient wrapper provenance mismatch and recovered on attempt 2; 0 exhausted slots."
+      }
+    },
+    "total_eligible_slots": 1020,
+    "total_measured_cells": 42,
+    "total_physical_attempts": 1022,
+    "total_planned_slots": 1020
+  }
+}

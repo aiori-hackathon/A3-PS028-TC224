@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" viewBox="0 0 760 460" style="background:#fff;font-family:Arial,sans-serif">
+<text x="380.0" y="26" text-anchor="middle" font-size="13" font-weight="bold" fill="#111">Fig 5: N3.5 IPv4 Selection Probability Heatmap (n=20/cell)</text>
+<text x="138" y="110.0" text-anchor="end" font-size="11" fill="#222">Chrome 150ms</text>
+<text x="237.5" y="53" text-anchor="middle" font-size="11" fill="#222">0% Loss</text>
+<rect x="150" y="65" width="175" height="82" fill="rgb(232,244,248)" stroke="#333"/>
+<text x="237.5" y="110.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.00 (0/20)</text>
+<text x="412.5" y="53" text-anchor="middle" font-size="11" fill="#222">50% Loss</text>
+<rect x="325" y="65" width="175" height="82" fill="rgb(181,212,231)" stroke="#333"/>
+<text x="412.5" y="110.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.25 (5/20)</text>
+<text x="587.5" y="53" text-anchor="middle" font-size="11" fill="#222">100% Loss</text>
+<rect x="500" y="65" width="175" height="82" fill="rgb(31,119,180)" stroke="#333"/>
+<text x="587.5" y="110.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">1.00 (20/20)</text>
+<text x="138" y="192.0" text-anchor="end" font-size="11" fill="#222">Chrome 300ms</text>
+<rect x="150" y="147" width="175" height="82" fill="rgb(232,244,248)" stroke="#333"/>
+<text x="237.5" y="192.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.00 (0/20)</text>
+<rect x="325" y="147" width="175" height="82" fill="rgb(201,225,237)" stroke="#333"/>
+<text x="412.5" y="192.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.15 (3/20)</text>
+<rect x="500" y="147" width="175" height="82" fill="rgb(31,119,180)" stroke="#333"/>
+<text x="587.5" y="192.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">1.00 (20/20)</text>
+<text x="138" y="274.0" text-anchor="end" font-size="11" fill="#222">Firefox 150ms</text>
+<rect x="150" y="229" width="175" height="82" fill="rgb(232,244,248)" stroke="#333"/>
+<text x="237.5" y="274.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.00 (0/20)</text>
+<rect x="325" y="229" width="175" height="82" fill="rgb(201,225,237)" stroke="#333"/>
+<text x="412.5" y="274.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.15 (3/20)</text>
+<rect x="500" y="229" width="175" height="82" fill="rgb(31,119,180)" stroke="#333"/>
+<text x="587.5" y="274.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">1.00 (20/20)</text>
+<text x="138" y="356.0" text-anchor="end" font-size="11" fill="#222">Firefox 300ms</text>
+<rect x="150" y="311" width="175" height="82" fill="rgb(232,244,248)" stroke="#333"/>
+<text x="237.5" y="356.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.00 (0/20)</text>
+<rect x="325" y="311" width="175" height="82" fill="rgb(121,175,210)" stroke="#333"/>
+<text x="412.5" y="356.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#111">0.55 (11/20)</text>
+<rect x="500" y="311" width="175" height="82" fill="rgb(31,119,180)" stroke="#333"/>
+<text x="587.5" y="356.0" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">1.00 (20/20)</text>
+</svg>
