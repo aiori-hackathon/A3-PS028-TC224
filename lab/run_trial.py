@@ -5423,10 +5423,11 @@ def observe_browser_runtime_provenance(
             expected_ns_stat = None
 
     shell_basenames = {"sh", "dash", "bash", "zsh", "ip", "setpriv", "sudo", "python3"}
+    stub_launcher_paths = {"/usr/lib/firefox/firefox"} if browser_name == "firefox" else set()
     observed_elf_candidates: Dict[str, Dict[str, Any]] = {}
     saw_wrapper = False
 
-    for _ in range(100):
+    for _ in range(500):
         # Collect PIDs in the same session/process-group or descendant tree of root_pid
         tree_pids: List[int] = [root_pid]
         try:
@@ -5453,13 +5454,19 @@ def observe_browser_runtime_provenance(
                 return result
             st_ticks = ident.get("starttime")
             exe_target, sha_hex, err = _hash_proc_exe_with_starttime_guard(cpid, st_ticks)
-            if err in ("PID_REUSE_DETECTED", "EXECUTABLE_CHANGED_DURING_OBSERVATION"):
+            if err == "PID_REUSE_DETECTED":
                 result["runtime_identity_status"] = err
                 return result
+            if err == "EXECUTABLE_CHANGED_DURING_OBSERVATION":
+                if any(rec["pid"] == cpid for rec in observed_elf_candidates.values()):
+                    result["runtime_identity_status"] = err
+                    return result
+                saw_wrapper = True
+                continue
             if exe_target is None or sha_hex is None:
                 continue
             bname_base = Path(exe_target).name
-            if bname_base in shell_basenames:
+            if bname_base in shell_basenames or exe_target in stub_launcher_paths:
                 saw_wrapper = True
                 continue
             # Check /proc/<cpid>/exe is an ELF binary
@@ -5521,7 +5528,7 @@ def observe_browser_runtime_provenance(
 
         if stop_event.is_set():
             break
-        time.sleep(0.03)
+        time.sleep(0.01)
 
     if saw_wrapper and not observed_elf_candidates:
         result["runtime_identity_status"] = "WRAPPER_ONLY_NO_ELF_OBSERVED"

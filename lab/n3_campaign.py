@@ -420,7 +420,11 @@ def classify_n3_trial_outcome(
             "scientific_eligibility": False,
             "fallback_occurred": False,
             "winning_family": None,
-            "reason": cap_meta.get("validation_message") or "Invalid PCAP or measurement failure",
+            "reason": (
+                trial_result.get("classification_reason")
+                if cap_meta.get("pcap_valid") and trial_result.get("classification_reason")
+                else (cap_meta.get("validation_message") or trial_result.get("classification_reason") or "Invalid PCAP or measurement failure")
+            ),
         }
 
     if not is_sim:

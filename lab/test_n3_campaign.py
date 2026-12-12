@@ -1145,6 +1145,21 @@ class TestN3CalibrationAuthorizationAndRuntimeIntegrity(unittest.TestCase):
                 for c in seen_contexts:
                     self.assertEqual(c.get("acquisition_protocol"), small["acquisition_protocol"])
 
+    def test_measurement_failure_with_valid_pcap_reports_classification_reason(self):
+        tr = {
+            "validity_category": "MEASUREMENT_FAILURE",
+            "classification": "INCONCLUSIVE",
+            "classification_reason": "Scientific acquisition runtime provenance verification failed",
+            "is_simulation": False,
+            "capture_metadata": {"pcap_valid": True, "validation_message": "Valid PCAP"},
+            "capture_telemetry": {"quality_dimensions": {"recorder_readiness_established": True, "recorder_termination_established": True, "reported_capture_loss": False}},
+            "cleanup_status": {"cleanup_failed": False, "baseline_verified": True},
+        }
+        out = n3c.classify_n3_trial_outcome(tr)
+        self.assertEqual(out["outcome_category"], "INSTRUMENTATION_INVALID")
+        self.assertFalse(out["scientific_eligibility"])
+        self.assertEqual(out["reason"], "Scientific acquisition runtime provenance verification failed")
+
 
 if __name__ == "__main__":
     unittest.main()
