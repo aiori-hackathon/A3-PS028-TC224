@@ -901,6 +901,454 @@ class TestPartnerPreflight(unittest.TestCase):
             self.assertIn("readiness_state", data)
             self.assertIn("overall_status", data)
 
+    def test_n3_browser_cohort_wrapper_to_elf_and_runtime_process_gate(self):
+        """
+        Verify portable wrapper-to-ELF discovery, distinct launcher/ELF/runtime fields,
+        missing/invalid/ambiguous ELF rejection, runtime /proc/<pid>/exe requirement,
+        and preservation of strict_partner browser pins.
+        """
+        self.assertEqual(partner_preflight.PINNED_BROWSERS["google-chrome"]["pinned_version"], "156.0.8078.73")
+        self.assertEqual(partner_preflight.PINNED_BROWSERS["firefox"]["pinned_version"], "159.0")
+
+        elf_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"fake-elf-body"
+        elf_sha = hashlib.sha256(elf_bytes).hexdigest()
+        wrap_bytes = b"#!/bin/sh\nexec \"$HERE/chrome\" \"$@\"\n"
+        wrap_sha = hashlib.sha256(wrap_bytes).hexdigest()
+
+        # 1. Symlink -> wrapper -> ELF (without runtime process evidence -> False!)
+        chrome_dir = self.temp_dir / "opt_chrome"
+        chrome_dir.mkdir()
+        wrapper = chrome_dir / "google-chrome"
+        wrapper.write_bytes(wrap_bytes)
+        wrapper.chmod(0o755)
+        chrome_elf = chrome_dir / "chrome"
+        chrome_elf.write_bytes(elf_bytes)
+        chrome_elf.chmod(0o755)
+        symlink_ep = self.temp_dir / "usr_bin_google_chrome"
+        symlink_ep.symlink_to(wrapper)
+
+        # Direct ELF for firefox
+        ff_elf = self.temp_dir / "firefox"
+        ff_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"fake-ff-body"
+        ff_sha = hashlib.sha256(ff_bytes).hexdigest()
+        ff_elf.write_bytes(ff_bytes)
+        ff_elf.chmod(0o755)
+
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", side_effect=lambda p, f: "Google Chrome 157.0.8103.50" if "chrome" in p else "Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_static = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"))
+
+        c_rec = prov_static["browsers"]["google-chrome"]
+        self.assertEqual(c_rec["command_entrypoint"], str(symlink_ep))
+        self.assertEqual(c_rec["resolved_launcher"], str(wrapper))
+        self.assertEqual(c_rec["launcher_type"], "WRAPPER_SCRIPT")
+        self.assertEqual(c_rec["launcher_sha256"], wrap_sha)
+        self.assertEqual(c_rec["candidate_elf_executable"], str(chrome_elf))
+        self.assertEqual(c_rec["candidate_executable_sha256"], elf_sha)
+        self.assertIsNone(c_rec["actual_runtime_executable"])
+        self.assertIsNone(c_rec["actual_runtime_executable_sha256"])
+        # Static ELF alone MUST NOT mark actual_runtime_identity_verified=True
+        self.assertFalse(c_rec["actual_runtime_identity_verified"])
+        self.assertEqual(c_rec["runtime_verification_status"], "STATIC_ELF_DISCOVERED_PENDING_RUNTIME_PROCESS_EVIDENCE")
+        self.assertFalse(prov_static["cohort_ready"])
+
+        # Direct ELF firefox also requires runtime process evidence
+        f_rec = prov_static["browsers"]["firefox"]
+        self.assertIsNone(f_rec["resolved_launcher"])
+        self.assertEqual(f_rec["candidate_elf_executable"], str(ff_elf))
+        self.assertEqual(f_rec["candidate_executable_sha256"], ff_sha)
+        self.assertFalse(f_rec["actual_runtime_identity_verified"])
+
+        # 2. Valid runtime process evidence (/proc/<pid>/exe + sha256 + acquisition_id) -> verified!
+        rt_ev = {
+            "google-chrome": {"pid": 12345, "acquisition_id": "trial-cal-1", "proc_exe": str(chrome_elf), "sha256": elf_sha},
+            "firefox": {"pid": 12346, "acquisition_id": "trial-cal-2", "proc_exe": str(ff_elf), "sha256": ff_sha},
+        }
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", side_effect=lambda p, f: "Google Chrome 157.0.8103.50" if "chrome" in p else "Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_rt = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"), runtime_process_evidence=rt_ev)
+        self.assertTrue(prov_rt["cohort_ready"])
+        self.assertTrue(prov_rt["browsers"]["google-chrome"]["actual_runtime_identity_verified"])
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["actual_runtime_executable"], str(chrome_elf))
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["actual_runtime_executable_sha256"], elf_sha)
+        self.assertEqual(prov_rt["browsers"]["google-chrome"]["runtime_verification_status"], "RUNTIME_PROCESS_IDENTITY_VERIFIED")
+
+        # 3. Changed checksum / runtime exe mismatch -> RUNTIME_IDENTITY_MISMATCH
+        rt_bad = {
+            "google-chrome": {"pid": 12345, "acquisition_id": "trial-cal-1", "proc_exe": str(chrome_elf), "sha256": "0" * 64},
+            "firefox": {"pid": 12346, "acquisition_id": "trial-cal-2", "proc_exe": "/tmp/other_firefox", "sha256": ff_sha},
+        }
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else (str(ff_elf) if name == "firefox" else None)), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="v1"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_bad = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome", "firefox"), runtime_process_evidence=rt_bad)
+        self.assertFalse(prov_bad["cohort_ready"])
+        self.assertEqual(prov_bad["browsers"]["google-chrome"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+        self.assertEqual(prov_bad["browsers"]["firefox"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+
+        # 4. Ambiguous candidate ELF (both chrome and google-chrome-bin exist) -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        ambig = chrome_dir / "google-chrome-bin"
+        ambig.write_bytes(elf_bytes)
+        ambig.chmod(0o755)
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_ambig = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_ambig["browsers"]["google-chrome"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+        ambig.unlink()
+
+        # 5. Invalid candidate ELF (non-ELF bytes) -> INVALID_CANDIDATE_ELF
+        chrome_elf.write_bytes(b"NOT_AN_ELF_BINARY\n")
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_inv = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_inv["browsers"]["google-chrome"]["runtime_verification_status"], "INVALID_CANDIDATE_ELF")
+
+        # 6. Missing candidate ELF -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        chrome_elf.unlink()
+        with patch("shutil.which", side_effect=lambda name: str(symlink_ep) if name == "google-chrome" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Google Chrome 157.0.8103.50"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            prov_miss = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("google-chrome",))
+        self.assertEqual(prov_miss["browsers"]["google-chrome"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+
+    def test_live_subprocess_runtime_provenance_direct_wrapper_early_exit_and_pid_reuse(self):
+        """
+        Genuine subprocess tests for observe_browser_runtime_provenance / execute_browser_subprocess
+        (distinguished from real-browser acceptance): direct ELF, wrapper-to-ELF, early exit,
+        PID-reuse guard, and extract_runtime_process_evidence_from_trial_results.
+        """
+        import os
+        import sys
+        import threading
+        from lab import run_trial
+
+        # 1. Direct ELF subprocess (/usr/bin/python3)
+        rt_direct = {}
+        rc, _, _, to = run_trial.execute_browser_subprocess(
+            cmd=[sys.executable, "-c", "import time; time.sleep(0.25)"],
+            timeout=5.0,
+            runtime_provenance_out=rt_direct,
+            acquisition_id="acq-direct-1",
+            browser_name="google-chrome",
+            expected_netns=None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertFalse(to)
+        self.assertTrue(rt_direct.get("runtime_identity_verified"), rt_direct)
+        self.assertEqual(rt_direct.get("runtime_identity_status"), "OBSERVED_RUNTIME_ELF")
+        self.assertEqual(rt_direct.get("acquisition_id"), "acq-direct-1")
+        self.assertIsNotNone(rt_direct.get("sha256"))
+        self.assertIsNotNone(rt_direct.get("observed_starttime"))
+
+        # 2. Wrapper-to-ELF subprocess (/bin/sh -> python3)
+        rt_wrap = {}
+        rc2, _, _, _ = run_trial.execute_browser_subprocess(
+            cmd=["/bin/sh", "-c", f'"{sys.executable}" -c "import time; time.sleep(0.25)"'],
+            timeout=5.0,
+            runtime_provenance_out=rt_wrap,
+            acquisition_id="acq-wrap-2",
+            browser_name="google-chrome",
+            expected_netns=None,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertTrue(rt_wrap.get("runtime_identity_verified"), rt_wrap)
+        self.assertTrue(rt_wrap.get("wrapper_transition_observed"))
+
+        # 3. Early exit before observation / PID reuse guard
+        ev = threading.Event()
+        ev.set()
+        early = run_trial.observe_browser_runtime_provenance(
+            root_pid=99999999,
+            root_starttime="12345",
+            command_entrypoint="/usr/bin/google-chrome",
+            acquisition_id="acq-early-3",
+            browser_name="google-chrome",
+            expected_netns="ps028-cl",
+            stop_event=ev,
+        )
+        self.assertFalse(early["runtime_identity_verified"])
+        self.assertEqual(early["runtime_identity_status"], "EARLY_EXIT_BEFORE_OBSERVATION")
+
+        # PID reuse guard: mismatched starttime on live PID (os.getpid())
+        reuse = run_trial.observe_browser_runtime_provenance(
+            root_pid=os.getpid(),
+            root_starttime="WRONG_STARTTIME_0",
+            command_entrypoint="/usr/bin/google-chrome",
+            acquisition_id="acq-reuse-4",
+            browser_name="google-chrome",
+            expected_netns="ps028-cl",
+            stop_event=ev,
+        )
+        self.assertFalse(reuse["runtime_identity_verified"])
+        self.assertEqual(reuse["runtime_identity_status"], "PID_REUSE_DETECTED")
+
+        # 4. extract_runtime_process_evidence_from_trial_results ignores simulations
+        extracted = partner_preflight.extract_runtime_process_evidence_from_trial_results([
+            {"trial_id": "sim1", "is_simulation": True, "n3_execution_mode": "HOST_CALIBRATION", "browser": {"name": "google-chrome", "runtime_provenance": rt_direct}},
+            {"trial_id": "cal1", "is_simulation": False, "n3_execution_mode": "HOST_CALIBRATION", "browser": {"name": "google-chrome", "runtime_provenance": rt_direct}},
+        ])
+        self.assertIn("google-chrome", extracted)
+        self.assertEqual(extracted["google-chrome"]["acquisition_id"], "acq-direct-1")
+
+    def test_firefox_elf_stub_launcher_cohort_provenance_and_fail_closed_cases(self):
+        """
+        Deterministic unit tests for Firefox ELF_STUB_LAUNCHER -> firefox-bin resolution,
+        single-ELF Firefox compatibility, and fail-closed rejection cases.
+        """
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        tmp = Path(tempfile.mkdtemp(prefix="ps028_ff_stub_test_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        ff_dir = tmp / "usr_lib_firefox"
+        ff_dir.mkdir(parents=True, exist_ok=True)
+        outside_dir = tmp / "outside"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+
+        stub_elf = ff_dir / "firefox"
+        stub_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"stub-launcher"
+        stub_sha = hashlib.sha256(stub_bytes).hexdigest()
+        stub_elf.write_bytes(stub_bytes)
+        stub_elf.chmod(0o755)
+
+        bin_elf = ff_dir / "firefox-bin"
+        bin_bytes = b"\x7fELF" + b"\x02\x01\x01\x00" + b"actual-firefox-bin"
+        bin_sha = hashlib.sha256(bin_bytes).hexdigest()
+        bin_elf.write_bytes(bin_bytes)
+        bin_elf.chmod(0o755)
+
+        ep = tmp / "firefox"
+        ep.symlink_to(stub_elf)
+
+        # 1. Verified Firefox native ELF launcher transitioning to firefox-bin
+        rt_ok = {
+            "firefox": {
+                "pid": 22222, "acquisition_id": "cal-ff-1",
+                "proc_exe": str(bin_elf), "sha256": bin_sha,
+                "expected_netns": "ps028-cl", "namespace_verified": True,
+            }
+        }
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value={"package": "firefox", "version": "162.0~build1", "status": "install ok installed"}), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            prov = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertTrue(prov["cohort_ready"], prov)
+        ff = prov["browsers"]["firefox"]
+        self.assertEqual(ff["command_entrypoint"], str(ep))
+        self.assertEqual(ff["resolved_launcher"], str(stub_elf))
+        self.assertEqual(ff["launcher_type"], "ELF_STUB_LAUNCHER")
+        self.assertEqual(ff["launcher_sha256"], stub_sha)
+        self.assertEqual(ff["candidate_elf_executable"], str(bin_elf))
+        self.assertEqual(ff["candidate_executable_sha256"], bin_sha)
+        self.assertEqual(ff["actual_runtime_executable"], str(bin_elf))
+        self.assertEqual(ff["actual_runtime_executable_sha256"], bin_sha)
+        self.assertTrue(ff["actual_runtime_identity_verified"])
+        self.assertEqual(ff["runtime_verification_status"], "RUNTIME_PROCESS_IDENTITY_VERIFIED")
+
+        # 2. Runtime exe path mismatch & 3. Runtime SHA-256 mismatch & 4. Missing runtime evidence
+        for bad_rt, exp_status in [
+            ({"firefox": {"pid": 22222, "acquisition_id": "cal-ff-1", "proc_exe": str(stub_elf), "sha256": bin_sha}}, "RUNTIME_IDENTITY_MISMATCH"),
+            ({"firefox": {"pid": 22222, "acquisition_id": "cal-ff-1", "proc_exe": str(bin_elf), "sha256": "0" * 64}}, "RUNTIME_IDENTITY_MISMATCH"),
+            (None, "STATIC_ELF_DISCOVERED_PENDING_RUNTIME_PROCESS_EVIDENCE"),
+        ]:
+            with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+                 patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+                 patch.object(partner_preflight, "_query_package_provenance", return_value={"package": "firefox", "version": "162.0~build1", "status": "install ok installed"}), \
+                 patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+                p_bad = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=bad_rt)
+            self.assertFalse(p_bad["cohort_ready"])
+            self.assertFalse(p_bad["browsers"]["firefox"]["actual_runtime_identity_verified"])
+            self.assertEqual(p_bad["browsers"]["firefox"]["runtime_verification_status"], exp_status)
+
+        # 5. Changed executable contents after calibration -> sha mismatch
+        bin_elf.write_bytes(bin_bytes + b"-modified")
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_changed = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_changed["cohort_ready"])
+        self.assertEqual(p_changed["browsers"]["firefox"]["runtime_verification_status"], "RUNTIME_IDENTITY_MISMATCH")
+        bin_elf.write_bytes(bin_bytes)
+
+        # 6. Incompatible or unverified package ownership -> CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS
+        for owner_side_effect in (
+            lambda p: "firefox" if p.name == "firefox" else "other-pkg",
+            lambda p: None,
+        ):
+            with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+                 patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+                 patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+                 patch.object(partner_preflight, "_query_dpkg_file_owner", side_effect=owner_side_effect):
+                p_pkg = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+            self.assertFalse(p_pkg["cohort_ready"])
+            self.assertEqual(p_pkg["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS")
+
+        # 7. Non-ELF secondary candidate -> INVALID_CANDIDATE_ELF
+        bin_elf.write_bytes(b"#!/bin/sh\necho not-elf\n")
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_nonelf = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_nonelf["cohort_ready"])
+        self.assertEqual(p_nonelf["browsers"]["firefox"]["runtime_verification_status"], "INVALID_CANDIDATE_ELF")
+        bin_elf.write_bytes(bin_bytes)
+
+        # 8. Candidate resolving outside trusted installation boundary -> CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS
+        ext_bin = outside_dir / "firefox-bin"
+        ext_bin.write_bytes(bin_bytes)
+        ext_bin.chmod(0o755)
+        bin_elf.unlink()
+        bin_elf.symlink_to(ext_bin)
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_esc = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_esc["cohort_ready"])
+        self.assertEqual(p_esc["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_UNTRUSTED_OR_AMBIGUOUS")
+
+        # 9. Non-executable secondary candidate (dangling/non-exec) -> CANDIDATE_ELF_MISSING_OR_AMBIGUOUS
+        bin_elf.unlink()
+        bin_elf.write_bytes(bin_bytes)
+        bin_elf.chmod(0o644)
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None), \
+             patch.object(partner_preflight, "_query_dpkg_file_owner", return_value="firefox"):
+            p_noexec = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_ok)
+        self.assertFalse(p_noexec["cohort_ready"])
+        self.assertEqual(p_noexec["browsers"]["firefox"]["runtime_verification_status"], "CANDIDATE_ELF_MISSING_OR_AMBIGUOUS")
+
+        # 10. Single-ELF Firefox (no firefox-bin sibling) remains compatible
+        bin_elf.unlink()
+        rt_single = {"firefox": {"pid": 22223, "acquisition_id": "cal-ff-2", "proc_exe": str(stub_elf), "sha256": stub_sha}}
+        with patch("shutil.which", side_effect=lambda name: str(ep) if name == "firefox" else None), \
+             patch.object(partner_preflight, "_query_binary_version", return_value="Mozilla Firefox 162.0"), \
+             patch.object(partner_preflight, "_query_package_provenance", return_value=None):
+            p_single = partner_preflight.get_n3_browser_cohort_provenance(required_browsers=("firefox",), runtime_process_evidence=rt_single)
+        self.assertTrue(p_single["cohort_ready"])
+        self.assertIsNone(p_single["browsers"]["firefox"]["launcher_type"])
+        self.assertEqual(p_single["browsers"]["firefox"]["candidate_elf_executable"], str(stub_elf))
+
+    def test_get_helper_deployment_status_privileged_verify_installation_delegation(self):
+        """
+        Verify ordinary-user get_helper_deployment_status() consumes restricted
+        `sudo -n ... verify-installation` when helper binary is 0o750 unreadable,
+        and fails closed on missing privilege, timeout, malformed JSON, or mismatch.
+        """
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        tmp = Path(tempfile.mkdtemp(prefix="ps028_priv_status_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        h_path = tmp / "privileged_helper.py"
+        h_path.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        h_path.chmod(0o750)
+        mf_path = tmp / "deployment_manifest.json"
+        rel_sha = "a" * 40
+        h_sha = "b" * 64
+        mf_path.write_text(json.dumps({
+            "release_sha": rel_sha,
+            "file_count": 14,
+            "files": [{"path": "privileged_helper.py", "sha256": h_sha, "mode": "0750"}],
+        }), encoding="utf-8")
+        sudo_path = tmp / "ps028-helper"
+        sudo_path.write_text("# sudoers\n", encoding="utf-8")
+
+        real_is_file = Path.is_file
+        real_stat = Path.stat
+        real_read_bytes = Path.read_bytes
+        real_read_text = Path.read_text
+
+        def _map_p(self_p):
+            s = str(self_p)
+            if s == "/usr/local/libexec/ps028/privileged_helper.py":
+                return h_path
+            if s == "/usr/local/libexec/ps028/deployment_manifest.json":
+                return mf_path
+            if s == "/etc/sudoers.d/ps028-helper":
+                return sudo_path
+            return self_p
+
+        def _is_file(self_p):
+            return real_is_file(_map_p(self_p))
+
+        def _stat(self_p, *a, **kw):
+            return real_stat(_map_p(self_p), *a, **kw)
+
+        def _read_bytes(self_p):
+            if str(self_p) == "/usr/local/libexec/ps028/privileged_helper.py":
+                raise PermissionError(13, "Permission denied", str(self_p))
+            return real_read_bytes(_map_p(self_p))
+
+        def _read_text(self_p, *a, **kw):
+            return real_read_text(_map_p(self_p), *a, **kw)
+
+        with patch.object(partner_preflight, "get_checkout_sha", return_value=rel_sha), \
+             patch("pathlib.Path.is_file", new=_is_file), \
+             patch("pathlib.Path.stat", new=_stat), \
+             patch("pathlib.Path.read_bytes", new=_read_bytes), \
+             patch("pathlib.Path.read_text", new=_read_text):
+            # 1. Valid verify-installation response -> INTEGRITY_VERIFIED and deployment_ready=True
+            ok_proc = MagicMock(returncode=0, stdout=json.dumps({
+                "status": "OK", "action": "verify-installation",
+                "integrity_verified": True, "installed_files_verified": True,
+                "verified_file_count": 14, "helper_sha256": h_sha, "release_sha": rel_sha,
+            }))
+            with patch("subprocess.run", return_value=ok_proc), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_ok = partner_preflight.get_helper_deployment_status()
+            self.assertTrue(st_ok["deployment_ready"], st_ok)
+            self.assertEqual(st_ok["helper_integrity_status"], partner_preflight.INTEGRITY_VERIFIED)
+            self.assertEqual(st_ok["helper_executable"]["sha256"], h_sha)
+
+            # 2. Missing sudo privilege (rc=1) -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            fail_proc = MagicMock(returncode=1, stdout="")
+            with patch("subprocess.run", return_value=fail_proc), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_unauth = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_unauth["deployment_ready"])
+            self.assertEqual(st_unauth["helper_integrity_status"], partner_preflight.INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED)
+
+            # 3. Timeout -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("sudo", 5.0)), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_to = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_to["deployment_ready"])
+            self.assertEqual(st_to["helper_integrity_status"], partner_preflight.INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED)
+
+            # 4. Malformed JSON -> INTEGRITY_UNVERIFIABLE_PERMISSION_REQUIRED
+            bad_json = MagicMock(returncode=0, stdout="{not-json")
+            with patch("subprocess.run", return_value=bad_json), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_bad = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_bad["deployment_ready"])
+
+            # 5. Hash mismatch -> INTEGRITY_FAILED
+            bad_hash = MagicMock(returncode=0, stdout=json.dumps({
+                "status": "OK", "action": "verify-installation",
+                "integrity_verified": True, "installed_files_verified": True,
+                "verified_file_count": 14, "helper_sha256": "f" * 64, "release_sha": rel_sha,
+            }))
+            with patch("subprocess.run", return_value=bad_hash), \
+                 patch("pwd.getpwnam", return_value=MagicMock()):
+                st_hash = partner_preflight.get_helper_deployment_status()
+            self.assertFalse(st_hash["deployment_ready"])
+            self.assertEqual(st_hash["helper_integrity_status"], partner_preflight.INTEGRITY_FAILED)
+
 
 if __name__ == "__main__":
     unittest.main()

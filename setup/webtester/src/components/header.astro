@@ -1,5 +1,6 @@
 ---
 import { ArrowLeftIcon } from "lucide-react";
+import { ThemeToggle } from "./theme-toggle";
 
 type Props = {
   titleLine1: string;
@@ -11,14 +12,17 @@ const currentPath = Astro.url.pathname;
 ---
 
 <header>
-  <div class="mb-5 h-9 group w-max">
-    {
-      currentPath !== "/" && (
-        <a class="block text-muted-foreground p-2" href="/">
-          <ArrowLeftIcon className="size-5 transition-transform duration-200 group-hover:-translate-x-1.5" />
-        </a>
-      )
-    }
+  <div class="mb-5 flex min-h-9 items-center justify-between gap-4">
+    <div class="group w-max">
+      {
+        currentPath !== "/" && (
+          <a class="block text-muted-foreground p-2" href="/">
+            <ArrowLeftIcon className="size-5 transition-transform duration-200 group-hover:-translate-x-1.5" />
+          </a>
+        )
+      }
+    </div>
+    <ThemeToggle client:load />
   </div>
 
   <h1

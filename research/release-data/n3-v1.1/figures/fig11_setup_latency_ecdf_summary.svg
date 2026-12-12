@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" style="background:#fff;font-family:Arial,sans-serif">
+<text x="380.0" y="24" text-anchor="middle" font-size="13" font-weight="bold" fill="#111">Fig 11: Total Setup Latency Median (N3.4 vs. N3.5)</text>
+<line x1="112.9" y1="42" x2="112.9" y2="386" stroke="#e5e7eb"/>
+<text x="112.9" y="402" text-anchor="middle" font-size="10" fill="#333">150</text>
+<line x1="405.0" y1="42" x2="405.0" y2="386" stroke="#e5e7eb"/>
+<text x="405.0" y="402" text-anchor="middle" font-size="10" fill="#333">300</text>
+<line x1="697.1" y1="42" x2="697.1" y2="386" stroke="#e5e7eb"/>
+<text x="697.1" y="402" text-anchor="middle" font-size="10" fill="#333">450</text>
+<line x1="74" y1="386.0" x2="736" y2="386.0" stroke="#e5e7eb"/>
+<text x="66" y="389.0" text-anchor="end" font-size="10" fill="#333">0.00</text>
+<line x1="74" y1="300.0" x2="736" y2="300.0" stroke="#e5e7eb"/>
+<text x="66" y="303.0" text-anchor="end" font-size="10" fill="#333">125.00</text>
+<line x1="74" y1="214.0" x2="736" y2="214.0" stroke="#e5e7eb"/>
+<text x="66" y="217.0" text-anchor="end" font-size="10" fill="#333">250.00</text>
+<line x1="74" y1="128.0" x2="736" y2="128.0" stroke="#e5e7eb"/>
+<text x="66" y="131.0" text-anchor="end" font-size="10" fill="#333">375.00</text>
+<line x1="74" y1="42.0" x2="736" y2="42.0" stroke="#e5e7eb"/>
+<text x="66" y="45.0" text-anchor="end" font-size="10" fill="#333">500.00</text>
+<rect x="74" y="42" width="662" height="344" fill="none" stroke="#333"/>
+<text x="405.0" y="428" text-anchor="middle" font-size="11">IPv6 RTT (ms)</text>
+<text x="18" y="214.0" text-anchor="middle" font-size="11" transform="rotate(-90 18 214.0)">Setup Total Median (ms)</text>
+<polyline fill="none" stroke="#1f77b4" stroke-width="2.2" points="405.0,179.2 697.1,164.8"/>
+<circle cx="405.0" cy="179.2" r="3.5" fill="#1f77b4"/>
+<circle cx="697.1" cy="164.8" r="3.5" fill="#1f77b4"/>
+<polyline fill="none" stroke="#d62728" stroke-width="2.2" points="405.0,199.9 697.1,199.9"/>
+<circle cx="405.0" cy="199.9" r="3.5" fill="#d62728"/>
+<circle cx="697.1" cy="199.9" r="3.5" fill="#d62728"/>
+<polyline fill="none" stroke="#17becf" stroke-width="2.2" points="112.9,281.4 405.0,178.1"/>
+<circle cx="112.9" cy="281.4" r="3.5" fill="#17becf"/>
+<circle cx="405.0" cy="178.1" r="3.5" fill="#17becf"/>
+<polyline fill="none" stroke="#ff7f0e" stroke-width="2.2" points="112.9,282.5 405.0,109.0"/>
+<circle cx="112.9" cy="282.5" r="3.5" fill="#ff7f0e"/>
+<circle cx="405.0" cy="109.0" r="3.5" fill="#ff7f0e"/>
+<rect x="86" y="54" width="220" height="84" fill="#fff" fill-opacity="0.9" stroke="#ccc"/>
+<line x1="94" y1="65" x2="112" y2="65" stroke="#1f77b4" stroke-width="2.2"/>
+<text x="118" y="69" font-size="10">N3.4 Chrome (da=250)</text>
+<line x1="94" y1="83" x2="112" y2="83" stroke="#d62728" stroke-width="2.2"/>
+<text x="118" y="87" font-size="10">N3.4 Firefox (da=250)</text>
+<line x1="94" y1="101" x2="112" y2="101" stroke="#17becf" stroke-width="2.2"/>
+<text x="118" y="105" font-size="10">N3.5 Chrome (loss=50)</text>
+<line x1="94" y1="119" x2="112" y2="119" stroke="#ff7f0e" stroke-width="2.2"/>
+<text x="118" y="123" font-size="10">N3.5 Firefox (loss=50)</text>
+</svg>

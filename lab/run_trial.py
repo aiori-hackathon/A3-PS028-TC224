@@ -805,6 +805,8 @@ class CaptureProcess:
         self._ps028_log_file = Path(log_file) if log_file else None
         self._ps028_handle = handle or {}
         self._ps028_start_time = start_time
+        self._ps028_start_telemetry: Optional[Dict[str, Any]] = (handle or {}).get("telemetry")
+        self._ps028_stop_telemetry: Optional[Dict[str, Any]] = None
         self.returncode: Optional[int] = None
         l_ident = get_process_identity(pid)
         self._ps028_leader_starttime = l_ident.get("starttime") if (l_ident and l_ident.get("valid", True)) else None
@@ -1075,7 +1077,9 @@ def stop_packet_capture(
             if not res.get("status") == "OK":
                 raise CaptureShutdownError(f"Privileged capture stop failed: {res}")
             if isinstance(proc, CaptureProcess):
-                proc.returncode = 0
+                proc._ps028_stop_telemetry = res.get("telemetry")
+                if isinstance(res.get("telemetry"), dict) and "raw_returncode" in res["telemetry"]:
+                    proc.returncode = res["telemetry"].get("raw_returncode")
             return True
         except priv_helper.PrivilegedHelperError as exc:
             raise CaptureShutdownError(f"Privileged capture stop error: {exc}")
@@ -1097,7 +1101,9 @@ def stop_packet_capture(
             if not res.get("status") == "OK":
                 raise CaptureShutdownError(f"Privileged capture stop failed: {res}")
             if isinstance(proc, CaptureProcess):
-                proc.returncode = 0
+                proc._ps028_stop_telemetry = res.get("telemetry")
+                if isinstance(res.get("telemetry"), dict) and "raw_returncode" in res["telemetry"]:
+                    proc.returncode = res["telemetry"].get("raw_returncode")
             return True
         except priv_helper.PrivilegedHelperError as exc:
             raise CaptureShutdownError(f"Privileged capture stop error: {exc}")
@@ -1825,6 +1831,12 @@ def parse_tcpdump_drop_statistics(log_source: Union[str, Path]) -> Dict[str, Any
         "capture_loss": capture_loss,
         "capture_loss_message": loss_msg
     }
+
+
+def parse_tcpdump_drop_statistics_v2(log_source: Union[str, Path, None]) -> Dict[str, Any]:
+    """Versioned N3.1-A drop-statistics parser retaining null for missing/malformed counters."""
+    import lab.capture_telemetry as capture_telemetry
+    return capture_telemetry.parse_tcpdump_drop_statistics_v2(log_source)
 
 
 def parse_chromium_netlog(netlog_path: Union[str, Path], target_url: Optional[str] = None) -> Dict[str, Any]:
@@ -5309,12 +5321,230 @@ def create_contained_subprocess(
     return proc
 
 
+def _is_elf_file(path_obj: Path) -> bool:
+    try:
+        with open(path_obj, "rb") as fh:
+            return fh.read(4) == b"\x7fELF"
+    except Exception:
+        return False
+
+
+def _hash_proc_exe_with_starttime_guard(pid: int, expected_starttime: Optional[str]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Open /proc/<pid>/exe once, verify starttime + (st_dev, st_ino) + readlink
+    both before and after hashing to prevent PID-reuse and execve-replacement races.
+    Returns (proc_exe, sha256, error_code).
+    """
+    proc_exe_link = Path(f"/proc/{pid}/exe")
+    try:
+        id_before = get_process_identity(pid)
+        if not id_before or not id_before.get("valid", True):
+            return None, None, "PROCESS_EXITED"
+        if expected_starttime is not None and id_before.get("starttime") != expected_starttime:
+            return None, None, "PID_REUSE_DETECTED"
+        exe_before = os.readlink(proc_exe_link)
+        fd = os.open(str(proc_exe_link), os.O_RDONLY)
+        try:
+            st_open = os.fstat(fd)
+            h = hashlib.sha256()
+            with os.fdopen(fd, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        id_after = get_process_identity(pid)
+        if not id_after or not id_after.get("valid", True):
+            return exe_before, None, "PROCESS_EXITED_DURING_HASH"
+        if id_after.get("starttime") != id_before.get("starttime"):
+            return None, None, "PID_REUSE_DETECTED"
+        exe_after = os.readlink(proc_exe_link)
+        st_after = os.stat(proc_exe_link)
+        if exe_after != exe_before or (st_open.st_dev, st_open.st_ino) != (st_after.st_dev, st_after.st_ino):
+            return None, None, "EXECUTABLE_CHANGED_DURING_OBSERVATION"
+        return exe_after, h.hexdigest(), None
+    except FileNotFoundError:
+        return None, None, "PROCESS_EXITED"
+    except PermissionError:
+        return None, None, "PERMISSION_DENIED"
+    except OSError as exc:
+        return None, None, f"OS_ERROR:{exc.errno}"
+
+
+def observe_browser_runtime_provenance(
+    *,
+    root_pid: int,
+    root_starttime: Optional[str],
+    command_entrypoint: str,
+    acquisition_id: Optional[str],
+    browser_name: Optional[str],
+    expected_netns: Optional[str],
+    stop_event: threading.Event,
+) -> Dict[str, Any]:
+    """
+    Observe actual running browser executable identity via /proc/<pid>/exe
+    for root_pid or its session/process-group descendants while the process is active.
+    Distinguishes wrapper scripts/shells from actual ELF browser binaries and guards
+    against PID reuse via starttime verification.
+    """
+    result: Dict[str, Any] = {
+        "acquisition_id": acquisition_id,
+        "requested_browser_name": browser_name,
+        "command_entrypoint": command_entrypoint,
+        "expected_netns": expected_netns,
+        "root_pid": root_pid,
+        "root_starttime": root_starttime,
+        "observed_pid": None,
+        "observed_starttime": None,
+        "observed_netns": None,
+        "namespace_verified": None,
+        "proc_exe": None,
+        "sha256": None,
+        "observed_at_utc": None,
+        "wrapper_transition_observed": False,
+        "runtime_identity_verified": False,
+        "runtime_identity_status": "EARLY_EXIT_BEFORE_OBSERVATION",
+    }
+
+    expected_ns_stat: Optional[Tuple[int, int]] = None
+    if expected_netns:
+        netns_bind = Path("/var/run/netns") / expected_netns
+        try:
+            if netns_bind.exists():
+                st_ns = os.stat(netns_bind)
+                expected_ns_stat = (st_ns.st_dev, st_ns.st_ino)
+        except OSError:
+            expected_ns_stat = None
+
+    shell_basenames = {"sh", "dash", "bash", "zsh", "ip", "setpriv", "sudo", "python3"}
+    stub_launcher_paths = {"/usr/lib/firefox/firefox"} if browser_name == "firefox" else set()
+    observed_elf_candidates: Dict[str, Dict[str, Any]] = {}
+    saw_wrapper = False
+
+    for _ in range(500):
+        # Collect PIDs in the same session/process-group or descendant tree of root_pid
+        tree_pids: List[int] = [root_pid]
+        try:
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                cand_pid = int(entry.name)
+                if cand_pid == root_pid:
+                    continue
+                ident = get_process_identity(cand_pid)
+                if not ident or not ident.get("valid", True):
+                    continue
+                if ident.get("pgid") == root_pid or ident.get("sid") == root_pid or ident.get("ppid") == root_pid:
+                    tree_pids.append(cand_pid)
+        except Exception:
+            pass
+
+        for cpid in tree_pids:
+            ident = get_process_identity(cpid)
+            if not ident or not ident.get("valid", True):
+                continue
+            if cpid == root_pid and root_starttime is not None and ident.get("starttime") != root_starttime:
+                result["runtime_identity_status"] = "PID_REUSE_DETECTED"
+                return result
+            st_ticks = ident.get("starttime")
+            exe_target, sha_hex, err = _hash_proc_exe_with_starttime_guard(cpid, st_ticks)
+            if err == "PID_REUSE_DETECTED":
+                result["runtime_identity_status"] = err
+                return result
+            if err == "EXECUTABLE_CHANGED_DURING_OBSERVATION":
+                if any(rec["pid"] == cpid for rec in observed_elf_candidates.values()):
+                    result["runtime_identity_status"] = err
+                    return result
+                saw_wrapper = True
+                continue
+            if exe_target is None or sha_hex is None:
+                continue
+            bname_base = Path(exe_target).name
+            if bname_base in shell_basenames or exe_target in stub_launcher_paths:
+                saw_wrapper = True
+                continue
+            # Check /proc/<cpid>/exe is an ELF binary
+            if not _is_elf_file(Path(f"/proc/{cpid}/exe")):
+                saw_wrapper = True
+                continue
+            ns_val = None
+            ns_verified: Optional[bool] = None
+            try:
+                ns_path = Path(f"/proc/{cpid}/ns/net")
+                ns_val = os.readlink(ns_path)
+                if expected_ns_stat is not None:
+                    proc_ns_st = os.stat(ns_path)
+                    ns_verified = ((proc_ns_st.st_dev, proc_ns_st.st_ino) == expected_ns_stat)
+            except Exception:
+                if expected_ns_stat is not None:
+                    ns_verified = False
+            if exe_target not in observed_elf_candidates:
+                observed_elf_candidates[exe_target] = {
+                    "pid": cpid,
+                    "starttime": st_ticks,
+                    "proc_exe": exe_target,
+                    "sha256": sha_hex,
+                    "netns": ns_val,
+                    "namespace_verified": ns_verified,
+                    "observed_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
+
+        if len(observed_elf_candidates) == 1:
+            rec = next(iter(observed_elf_candidates.values()))
+            if expected_netns:
+                ns_ok = (rec["namespace_verified"] is True)
+                if rec["namespace_verified"] is True:
+                    rt_status = "OBSERVED_RUNTIME_ELF"
+                elif rec["namespace_verified"] is False:
+                    rt_status = "NAMESPACE_MISMATCH"
+                else:
+                    rt_status = "NAMESPACE_UNVERIFIED"
+            else:
+                ns_ok = (rec["namespace_verified"] is not False)
+                rt_status = "OBSERVED_RUNTIME_ELF" if ns_ok else "NAMESPACE_MISMATCH"
+            result.update({
+                "observed_pid": rec["pid"],
+                "observed_starttime": rec["starttime"],
+                "observed_netns": rec["netns"],
+                "namespace_verified": rec["namespace_verified"],
+                "proc_exe": rec["proc_exe"],
+                "sha256": rec["sha256"],
+                "observed_at_utc": rec["observed_at_utc"],
+                "wrapper_transition_observed": saw_wrapper or (rec["pid"] != root_pid),
+                "runtime_identity_verified": ns_ok,
+                "runtime_identity_status": rt_status,
+            })
+            return result
+        if len(observed_elf_candidates) > 1:
+            result["runtime_identity_status"] = "AMBIGUOUS_RUNTIME_EXECUTABLE"
+            result["observed_candidates"] = list(observed_elf_candidates.keys())
+            return result
+
+        if stop_event.is_set():
+            break
+        time.sleep(0.01)
+
+    if saw_wrapper and not observed_elf_candidates:
+        result["runtime_identity_status"] = "WRAPPER_ONLY_NO_ELF_OBSERVED"
+    return result
+
+
 def execute_browser_subprocess(
     cmd: List[str],
     env: Optional[Dict[str, str]] = None,
     timeout: float = 15.0,
     coordinator: Optional[Any] = None,
-    start_new_session: bool = True
+    start_new_session: bool = True,
+    runtime_provenance_out: Optional[Dict[str, Any]] = None,
+    acquisition_id: Optional[str] = None,
+    browser_name: Optional[str] = None,
+    expected_netns: Optional[str] = None,
 ) -> Tuple[int, str, str, bool]:
     """
     Executes a browser subprocess with controlled lifecycle, subreaper containment,
@@ -5348,6 +5578,23 @@ def execute_browser_subprocess(
     stderr = ""
     exit_code = -1
 
+    rt_stop = threading.Event()
+    rt_thread = None
+    if runtime_provenance_out is not None:
+        def _rt_obs():
+            obs = observe_browser_runtime_provenance(
+                root_pid=proc.pid,
+                root_starttime=proc._ps028_leader_starttime,
+                command_entrypoint=str(cmd[0]) if cmd else "",
+                acquisition_id=acquisition_id,
+                browser_name=browser_name,
+                expected_netns=expected_netns,
+                stop_event=rt_stop,
+            )
+            runtime_provenance_out.update(obs)
+        rt_thread = threading.Thread(target=_rt_obs, daemon=True)
+        rt_thread.start()
+
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         exit_code = proc.returncode
@@ -5366,6 +5613,9 @@ def execute_browser_subprocess(
         terminate_process_group(proc, timeout=1.5, escalate_to_kill=True, coordinator=coordinator)
         raise
     finally:
+        rt_stop.set()
+        if rt_thread is not None:
+            rt_thread.join(timeout=1.5)
         reaped = terminate_process_group(
             proc,
             timeout=1.0,
@@ -5392,7 +5642,8 @@ def run_browser(
     is_simulation: bool = False,
     extra_args: Optional[List[str]] = None,
     coordinator: Optional[Any] = None,
-    raw_cmd_override: Optional[List[str]] = None
+    raw_cmd_override: Optional[List[str]] = None,
+    acquisition_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes a real browser inside the client namespace with a clean process,
@@ -5524,13 +5775,18 @@ def run_browser(
         watcher_thread = threading.Thread(target=_firefox_telemetry_watcher, daemon=True)
         watcher_thread.start()
 
+    runtime_prov_observed: Dict[str, Any] = {}
     try:
         exit_code, stdout, stderr, timed_out = execute_browser_subprocess(
             cmd=cmd,
             env=browser_env,
             timeout=timeout,
             coordinator=coordinator,
-            start_new_session=True
+            start_new_session=True,
+            runtime_provenance_out=runtime_prov_observed,
+            acquisition_id=acquisition_id,
+            browser_name=browser_name,
+            expected_netns=netns,
         )
         if is_snap and exit_code == 71:
             raise SnapMountError(stderr.strip() or "Snap mount setup failed")
@@ -5621,6 +5877,7 @@ def run_browser(
         "http_status": http_status,
         "success": success,
         "winning_family": winning_family,
+        "runtime_provenance": runtime_prov_observed if runtime_prov_observed else None,
         "netlog_path": str(netlog_path) if netlog_path.is_file() else None,
         "telemetry_path": telemetry_path
     }
@@ -5834,6 +6091,9 @@ def run_trial(
     coordinator: Optional[Any] = None,
     raw_cmd_override: Optional[List[str]] = None,
     cleanup_outcome: Optional[Dict[str, Any]] = None,
+    n3_params: Optional[Dict[str, Any]] = None,
+    n3_include_counters: bool = True,
+    n3_execution_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one complete integrated measurement trial:
@@ -5853,12 +6113,68 @@ def run_trial(
     outcome.update(restoration_required=False, restoration_attempted=False, scenario_restored=None,
                    baseline_verification_attempted=False, baseline_verified=None, profile_cleaned=None,
                    capture_stopped=None, errors=[])
-    sc_clean = scenario_id.upper()
-    if sc_clean not in ALLOWED_SCENARIOS:
-        raise ValueError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
+    import lab.capture_telemetry as capture_telemetry
+    n3_validated_params: Optional[Dict[str, int]] = None
+    n3_condition_id: Optional[str] = None
+    n3_impairment_evidence: Optional[Dict[str, Any]] = None
+    n3_counter_evidence: Optional[Dict[str, Any]] = None
+    n3_pre_counters: Optional[Dict[str, Any]] = None
+    if n3_params is not None:
+        n3_validated_params = impair.validate_n3_parameters(n3_params)
+        n3_condition_id, _, _ = impair.canonical_n3_condition_id(n3_validated_params)
+        sc_clean = n3_condition_id
+        if not is_simulation:
+            if not isinstance(n3_execution_context, dict):
+                raise TrialExecutionError(
+                    "Direct live N3 run_trial invocation requires a verified n3_execution_context "
+                    "(mode='HOST_CALIBRATION' or 'SCIENTIFIC_ACQUISITION')"
+                )
+            ctx_mode = n3_execution_context.get("mode")
+            if ctx_mode not in ("HOST_CALIBRATION", "SCIENTIFIC_ACQUISITION"):
+                raise TrialExecutionError(
+                    f"Unsupported N3 live execution mode {ctx_mode!r}; expected 'HOST_CALIBRATION' or 'SCIENTIFIC_ACQUISITION'"
+                )
+            if n3_execution_context.get("condition_id") != n3_condition_id:
+                raise TrialExecutionError(
+                    f"N3 execution context condition_id mismatch: {n3_execution_context.get('condition_id')!r} != {n3_condition_id!r}"
+                )
+            if ctx_mode == "HOST_CALIBRATION":
+                if not n3_execution_context.get("owner_authorized") or not str(n3_execution_context.get("calibration_session_id") or "").strip():
+                    raise TrialExecutionError(
+                        "HOST_CALIBRATION mode requires owner_authorized=True and non-empty calibration_session_id"
+                    )
+            elif ctx_mode == "SCIENTIFIC_ACQUISITION":
+                cal_manifest = n3_execution_context.get("calibration_manifest")
+                if not isinstance(cal_manifest, dict):
+                    raise TrialExecutionError(
+                        "SCIENTIFIC_ACQUISITION mode requires a verified calibration_manifest in n3_execution_context"
+                    )
+                import lab.n3_campaign as n3_campaign
+                readiness = n3_campaign.evaluate_n3_live_readiness(
+                    matrix={
+                        "conditions": [{"condition_id": n3_condition_id, "parameters": n3_validated_params}],
+                        "browsers": [browser_pref] if browser_pref else ["google-chrome"],
+                        "acquisition_protocol": n3_execution_context.get("acquisition_protocol"),
+                    },
+                    source_provenance=n3_execution_context.get("source_provenance") or capture_telemetry.collect_git_source_provenance(REPO_ROOT),
+                    calibration_manifest=cal_manifest,
+                    verify_evidence_files=bool(n3_execution_context.get("verify_evidence_files", True)),
+                )
+                if not readiness.get("ready"):
+                    raise TrialExecutionError(
+                        f"N3 SCIENTIFIC_ACQUISITION readiness gate failed closed: {'; '.join(readiness.get('reasons') or [])}"
+                    )
+    else:
+        sc_clean = scenario_id.upper()
+        if sc_clean not in ALLOWED_SCENARIOS:
+            raise ValueError(f"Scenario '{scenario_id}' invalid. Must be one of: {ALLOWED_SCENARIOS}")
 
     start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t_start = time.time()
+    start_clock_anchor = capture_telemetry.sample_clock_anchor()
+    lifecycle_events: Dict[str, Any] = {}
+    helper_start_telemetry: Optional[Dict[str, Any]] = None
+    helper_stop_telemetry: Optional[Dict[str, Any]] = None
 
     target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not is_simulation)
 
@@ -5946,20 +6262,52 @@ def run_trial(
                 )
 
             outcome["restoration_required"] = True
-            # 3. Apply scenario in-process
-            impair.apply_scenario(
-                sc_clean,
-                scenarios_path=DEFAULT_SCENARIOS_PATH,
-                dry_run=is_simulation,
-                lock_file=target_lock,
-                lock_timeout=lock_timeout
-            )
+            # 3. Apply scenario or parameterized N3 impairment
+            if n3_validated_params is not None:
+                n3_impairment_evidence = impair.apply_n3_impairment(
+                    n3_validated_params,
+                    dry_run=is_simulation,
+                    lock_file=target_lock,
+                    lock_timeout=lock_timeout,
+                    include_counters=n3_include_counters,
+                )
+                if not is_simulation and n3_impairment_evidence.get("verification_status") != "CONFIGURED_AND_READBACK_VERIFIED":
+                    raise TrialExecutionError(
+                        f"N3 impairment readback not verified: {n3_impairment_evidence.get('verification_status')}"
+                    )
+                if not is_simulation and n3_include_counters:
+                    try:
+                        import lab.privileged_helper as priv_helper
+                        if os.geteuid() == 0:
+                            pre_ctr = priv_helper.read_s5_counters_privileged(caller_holds_lock=True, lock_file=target_lock)
+                        else:
+                            pre_ctr = priv_helper.run_helper_action("read-s5-counters", caller_holds_lock=True, lock_file=target_lock)
+                        n3_pre_counters = {
+                            "status": "COLLECTED_PRE_BROWSER",
+                            "counters": {k: pre_ctr.get(k) for k in ("syn_total", "syn_dropped", "syn_not_dropped")},
+                            "collected_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        }
+                    except Exception as pre_exc:
+                        n3_pre_counters = {"status": "UNAVAILABLE_PRE_BROWSER", "counters": None, "reason": str(pre_exc)}
+            else:
+                impair.apply_scenario(
+                    sc_clean,
+                    scenarios_path=DEFAULT_SCENARIOS_PATH,
+                    dry_run=is_simulation,
+                    lock_file=target_lock,
+                    lock_timeout=lock_timeout
+                )
             scenario_applied_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
             if not is_simulation or raw_cmd_override is not None:
                 if not is_simulation:
                     # 4. Start Packet Capture (tcpdump) in ps028-cl namespace
                     capture_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    lifecycle_events["capture_init_request"] = {
+                        "monotonic_ns": time.monotonic_ns(),
+                        "utc_ns": time.time_ns(),
+                        "observation_type": "DIRECT_MEASUREMENT",
+                    }
                     cap_iface = capture_interface or CLIENT_CAPTURE_INTERFACE
                     cap_filter = capture_filter or DEFAULT_BPF_FILTER
                     cap_buf_kb = capture_buffer_kb if capture_buffer_kb is not None else DEFAULT_CAPTURE_BUFFER_KB
@@ -5974,6 +6322,10 @@ def run_trial(
                         caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
                         lock_file=target_lock
                     )
+                    if isinstance(tcpdump_proc, CaptureProcess):
+                        helper_start_telemetry = tcpdump_proc._ps028_start_telemetry
+                    elif isinstance(tcpdump_proc, dict):
+                        helper_start_telemetry = tcpdump_proc.get("telemetry")
 
                     # Confirm capture readiness before browser launch
                     confirm_capture_ready(tcpdump_proc, tcpdump_log)
@@ -5982,6 +6334,11 @@ def run_trial(
 
                 # 5. Run Genuine Browser (or overridden test command)
                 browser_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                lifecycle_events["browser_launch_boundary"] = {
+                    "monotonic_ns": time.monotonic_ns(),
+                    "utc_ns": time.time_ns(),
+                    "observation_type": "DIRECT_MEASUREMENT",
+                }
                 browser_result = run_browser(
                     browser_name=bname,
                     browser_path=bpath,
@@ -5992,12 +6349,23 @@ def run_trial(
                     is_simulation=False,
                     extra_args=extra_browser_args,
                     coordinator=coordinator,
-                    raw_cmd_override=raw_cmd_override
+                    raw_cmd_override=raw_cmd_override,
+                    acquisition_id=tid,
                 )
                 browser_end_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                lifecycle_events["browser_completion_boundary"] = {
+                    "monotonic_ns": time.monotonic_ns(),
+                    "utc_ns": time.time_ns(),
+                    "observation_type": "DIRECT_MEASUREMENT",
+                }
 
                 # 6. Stop Packet Capture (if started)
                 if tcpdump_proc is not None:
+                    lifecycle_events["capture_stop_request"] = {
+                        "monotonic_ns": time.monotonic_ns(),
+                        "utc_ns": time.time_ns(),
+                        "observation_type": "DIRECT_MEASUREMENT",
+                    }
                     try:
                         stop_packet_capture(
                             tcpdump_proc,
@@ -6006,6 +6374,8 @@ def run_trial(
                             caller_holds_lock=concurrency.is_lock_held_by_current_thread(target_lock),
                             lock_file=target_lock
                         )
+                        if isinstance(tcpdump_proc, CaptureProcess):
+                            helper_stop_telemetry = tcpdump_proc._ps028_stop_telemetry
                     except Exception as cse:
                         capture_shutdown_unconfirmed = True
                         capture_shutdown_error = str(cse)
@@ -6014,6 +6384,86 @@ def run_trial(
                         tcpdump_proc = None
                         outcome["capture_stopped"] = not capture_shutdown_unconfirmed
                         capture_stop_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+                # 6.5 Collect N3 router SYN-loss counters BEFORE baseline cleanup removes table
+                if n3_validated_params is not None:
+                    if is_simulation:
+                        n3_counter_evidence = {
+                            "status": "UNAVAILABLE_SIMULATION",
+                            "counters": None,
+                            "reason": "SIMULATION_MODE",
+                        }
+                    elif not n3_include_counters:
+                        n3_counter_evidence = {
+                            "status": "DISABLED_BY_CONFIG",
+                            "counters": None,
+                            "reason": "COUNTERS_DISABLED",
+                        }
+                    else:
+                        try:
+                            import lab.privileged_helper as priv_helper
+                            if os.geteuid() == 0:
+                                ctr_res = priv_helper.read_s5_counters_privileged(
+                                    caller_holds_lock=True,
+                                    lock_file=target_lock,
+                                )
+                            else:
+                                ctr_res = priv_helper.run_helper_action(
+                                    "read-s5-counters",
+                                    caller_holds_lock=True,
+                                    lock_file=target_lock,
+                                )
+                            post_c = {
+                                k: ctr_res.get(k)
+                                for k in ("syn_total", "syn_dropped", "syn_not_dropped")
+                            }
+                            pre_c = (n3_pre_counters or {}).get("counters")
+                            deltas = None
+                            delta_status = "UNAVAILABLE_NO_PRE_SNAPSHOT"
+                            if isinstance(pre_c, dict) and all(
+                                isinstance(pre_c.get(k), int) and isinstance(post_c.get(k), int)
+                                for k in ("syn_total", "syn_dropped", "syn_not_dropped")
+                            ):
+                                raw_d = {k: post_c[k] - pre_c[k] for k in ("syn_total", "syn_dropped", "syn_not_dropped")}
+                                if all(v >= 0 for v in raw_d.values()):
+                                    deltas = raw_d
+                                    delta_status = "VALID_NONNEGATIVE_DELTA"
+                                else:
+                                    delta_status = "INVALID_NEGATIVE_DELTA_OR_COUNTER_RESET"
+                            n3_counter_evidence = {
+                                "status": "COLLECTED_BEFORE_CLEANUP",
+                                "condition_id": n3_condition_id,
+                                "pre_browser": n3_pre_counters,
+                                "post_browser": {
+                                    "status": "COLLECTED_POST_BROWSER",
+                                    "counters": post_c,
+                                    "collected_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                },
+                                "counters": post_c,
+                                "counter_deltas": deltas,
+                                "delta_status": delta_status,
+                                "counter_continuity": {
+                                    "snapshot_ordering": ["pre_browser", "post_browser"],
+                                    "configuration_identity": n3_condition_id,
+                                    "counter_identities": ["syn_total", "syn_dropped", "syn_not_dropped"],
+                                    "reset_history_verified": False,
+                                    "continuity_established": False,
+                                    "continuity_note": (
+                                        "ARITHMETIC_DELTA_ONLY_COUNTER_HANDLES_AND_RESET_HISTORY_UNVERIFIED"
+                                    ),
+                                },
+                                "traffic_scope_note": (
+                                    "INTERVAL_BETWEEN_PRE_AND_POST_BROWSER_SNAPSHOTS_IN_ISOLATED_NETNS_"
+                                    "NOT_PROVEN_BROWSER_EXCLUSIVE"
+                                ),
+                            }
+                        except Exception as ctr_exc:
+                            n3_counter_evidence = {
+                                "status": "UNAVAILABLE_READ_ERROR",
+                                "condition_id": n3_condition_id,
+                                "counters": None,
+                                "reason": str(ctr_exc),
+                            }
 
                 http_outcome = {
                     "status_code": browser_result.get("http_status"),
@@ -6027,7 +6477,7 @@ def run_trial(
                 capture_start_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 browser_start_iso = capture_start_iso
                 pcap_path, http_outcome, browser_result = generate_simulated_trial(
-                    scenario_id=sc_clean,
+                    scenario_id="S0" if n3_validated_params is not None else sc_clean,
                     hostname=hostname,
                     trial_dir=tdir,
                     browser_info={"name": bname, "path": bpath}
@@ -6172,6 +6622,7 @@ def run_trial(
         # 8. Validate and Dissect Packet Capture
         pcap_valid, pcap_sha256, pcap_size, pkt_count, pcap_msg = validate_pcap_file(pcap_path)
         drop_stats = parse_tcpdump_drop_statistics(tcpdump_log)
+        drop_stats_v2 = capture_telemetry.parse_tcpdump_drop_statistics_v2(tcpdump_log)
         dissection = dissect_pcap(pcap_path, target_hostname=hostname, pcap_sha256=pcap_sha256)
 
         # Update HTTP outcome with evidence from packet dissection or browser instrumentation
@@ -6184,6 +6635,7 @@ def run_trial(
 
         # Treat invalid PCAP or zero-packet capture as an evidence/measurement failure
         is_measurement_failure = False
+        runtime_prov_fail_reason: Optional[str] = None
         if not is_simulation:
             # For every LIVE trial, an invalid PCAP or zero-packet capture must invalidate
             # network evidence and force classification INCONCLUSIVE, regardless of browser
@@ -6360,12 +6812,48 @@ def run_trial(
             }
 
         # 9. Classify Happy Eyeballs Fallback
+        if (
+            not is_simulation
+            and isinstance(n3_execution_context, dict)
+            and n3_execution_context.get("mode") == "SCIENTIFIC_ACQUISITION"
+        ):
+            rt_prov = browser_result.get("runtime_provenance")
+            rt_failures = []
+            if not isinstance(rt_prov, dict):
+                rt_failures.append("missing runtime_provenance")
+            else:
+                if rt_prov.get("runtime_identity_verified") is not True:
+                    rt_failures.append(
+                        f"runtime_identity_verified={rt_prov.get('runtime_identity_verified')!r} "
+                        f"(status={rt_prov.get('verification_status')!r})"
+                    )
+                if rt_prov.get("namespace_verified") is not True:
+                    rt_failures.append(
+                        f"namespace_verified={rt_prov.get('namespace_verified')!r} "
+                        f"(expected={rt_prov.get('expected_netns')!r})"
+                    )
+                expected_sha = n3_execution_context.get("expected_browser_sha256")
+                if isinstance(expected_sha, str) and expected_sha.strip():
+                    actual_sha = rt_prov.get("sha256")
+                    if actual_sha != expected_sha:
+                        rt_failures.append(
+                            f"runtime sha256 mismatch: actual={actual_sha!r} != expected={expected_sha!r}"
+                        )
+            if rt_failures:
+                is_measurement_failure = True
+                runtime_prov_fail_reason = (
+                    "Measurement failure: Scientific acquisition runtime provenance verification failed "
+                    f"({'; '.join(rt_failures)})."
+                )
+
         fail_reason = None
         if capture_shutdown_unconfirmed:
             fail_reason = (
                 f"Measurement failure: Capture shutdown unconfirmed ({capture_shutdown_error}). "
                 "Per PS-028 specification, network evidence is invalid and fallback cannot be evaluated."
             )
+        elif runtime_prov_fail_reason:
+            fail_reason = runtime_prov_fail_reason
         classification = classify_fallback(
             dissection,
             http_outcome,
@@ -6378,10 +6866,59 @@ def run_trial(
 
         end_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         total_duration_ms = round((time.time() - t_start) * 1000.0, 2)
+        end_clock_anchor = capture_telemetry.sample_clock_anchor()
+        runtime_prov = capture_telemetry.collect_runtime_provenance(
+            browser_name=bname,
+            browser_executable=bpath,
+            browser_version_observed=bver,
+            repo_root=REPO_ROOT,
+            query_tools=not is_simulation,
+        )
+        tshark_ver_live = (
+            runtime_prov.get("tools", {}).get("tshark", {}).get("version_output")
+            or "unknown"
+        )
+        tcpdump_ver_live = (
+            runtime_prov.get("tools", {}).get("tcpdump", {}).get("version_output")
+            or "unknown"
+        )
+        ts_support = capture_telemetry.inspect_capture_timestamp_support(
+            tcpdump_path=runtime_prov.get("tools", {}).get("tcpdump", {}).get("resolved_path"),
+            interface=None if is_simulation else (capture_interface or CLIENT_CAPTURE_INTERFACE),
+        )
+        telemetry_v2 = capture_telemetry.build_capture_telemetry_v2(
+            recorder_id=f"{CLIENT_NETNS}:{capture_interface or CLIENT_CAPTURE_INTERFACE}:tcpdump",
+            netns=CLIENT_NETNS,
+            interface="simulation" if is_simulation else (capture_interface or CLIENT_CAPTURE_INTERFACE),
+            capture_filter="simulation" if is_simulation else (capture_filter or DEFAULT_BPF_FILTER),
+            is_simulation=is_simulation,
+            lifecycle_events=lifecycle_events,
+            start_anchor=start_clock_anchor,
+            end_anchor=end_clock_anchor,
+            helper_start_telemetry=helper_start_telemetry,
+            helper_stop_telemetry=helper_stop_telemetry,
+            drop_stats_v2=drop_stats_v2,
+            artifact_validation={
+                "pcap_path": _serialize_evidence_path(pcap_path),
+                "pcap_sha256": pcap_sha256,
+                "pcap_size_bytes": pcap_size,
+                "packet_count": pkt_count,
+                "pcap_valid": pcap_valid,
+                "validation_message": pcap_msg,
+            },
+            runtime_provenance=runtime_prov,
+            timestamp_support=ts_support,
+        )
 
         # 10. Assemble Complete Versioned Result
-        scenarios_cfg = impair.load_scenarios_config(DEFAULT_SCENARIOS_PATH)
-        sc_info = scenarios_cfg.get("scenarios", {}).get(sc_clean, {})
+        if n3_validated_params is not None:
+            sc_info = {
+                "name": "n3_parameterized",
+                "description": f"N3 parameterized impairment {n3_condition_id}",
+            }
+        else:
+            scenarios_cfg = impair.load_scenarios_config(DEFAULT_SCENARIOS_PATH)
+            sc_info = scenarios_cfg.get("scenarios", {}).get(sc_clean, {})
 
         result: Dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
@@ -6413,6 +6950,7 @@ def run_trial(
                 "name": bname,
                 "executable": bpath,
                 "version": bver,
+                "runtime_provenance": browser_result.get("runtime_provenance"),
                 "exit_code": browser_result.get("exit_code"),
                 "timed_out": browser_result.get("timed_out", False),
                 "duration_ms": browser_result.get("duration_ms"),
@@ -6426,11 +6964,13 @@ def run_trial(
             "dns_metrics": dissection.get("dns_metrics", {}),
             "evidence_provenance": {
                 "vantage_point": "ps028-cl:ps028-cl-rt",
-                "tshark_version": "4.2.2",
-                "tcpdump_version": "4.99.4",
+                "tshark_version": tshark_ver_live,
+                "tcpdump_version": tcpdump_ver_live,
                 "parser_version": SCHEMA_VERSION,
                 "dissector_flags": ["-o", "tcp.relative_sequence_numbers:FALSE"],
             },
+            "capture_telemetry_version": telemetry_v2["schema_version"],
+            "capture_telemetry": telemetry_v2,
             "dns_observations": dissection.get("dns", {"queries": [], "responses": []}),
             "network_observations": {
                 "ipv6_attempt": classification["ipv6_attempt"],
@@ -6470,13 +7010,28 @@ def run_trial(
                 "browser_log": _serialize_evidence_path(browser_log)
             },
             "cleanup_status": {
+                "cleanup_requested": bool(outcome.get("restoration_attempted")),
+                "cleanup_completed": bool(scenario_restored),
                 "scenario_restored": scenario_restored,
+                "baseline_readback_verified": bool(baseline_verified),
                 "baseline_verified": baseline_verified,
+                "cleanup_failed": bool(not scenario_restored or not baseline_verified or cleanup_errors),
+                "baseline_status": (
+                    "VERIFIED_CLEAN_BASELINE"
+                    if (scenario_restored and baseline_verified)
+                    else ("CLEANUP_FAILED_UNSAFE" if not scenario_restored else "BASELINE_UNVERIFIED")
+                ),
                 "profile_cleaned": profile_cleaned,
                 "lock_released": True,
                 "errors": cleanup_errors
             }
         }
+        if n3_validated_params is not None:
+            result["n3_condition_id"] = n3_condition_id
+            result["n3_impairment_evidence"] = n3_impairment_evidence
+            result["n3_counter_evidence"] = n3_counter_evidence
+            if not is_simulation and isinstance(n3_execution_context, dict):
+                result["n3_execution_mode"] = n3_execution_context.get("mode")
 
         if (tdir / "netlog.json").is_file():
             result["evidence_paths"]["browser_netlog"] = _serialize_evidence_path(tdir / "netlog.json")

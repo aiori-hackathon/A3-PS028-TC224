@@ -1,0 +1,1083 @@
+{
+  "matrix": {
+    "schema_version": "ps028-n3-experimental-matrix-v1.0",
+    "protocol_id": "ps028-n3-pilot-v1",
+    "experiment_purpose": "pilot",
+    "conditions": [
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "label": "Condition 1 - Healthy control"
+      },
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "label": "Condition 2 - Moderate IPv6 delay"
+      },
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "label": "Condition 3 - Severe IPv6 delay"
+      },
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "label": "Condition 4 - AAAA delay"
+      },
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "label": "Condition 5 - Combined RTT and DNS delay"
+      },
+      {
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "label": "Condition 6 - SYN-loss interaction"
+      }
+    ],
+    "browsers": [
+      "google-chrome",
+      "firefox"
+    ],
+    "repetition_blocks": 5,
+    "seed": 20261211,
+    "randomization_algorithm": "ps028-fisher-yates-block-v1",
+    "acquisition_protocol": {
+      "browser_timeout_s": 15.0,
+      "trial_timeout_s": 30.0,
+      "fresh_profile_per_attempt": true,
+      "doh_trr_disabled": true,
+      "include_syn_counters": true
+    },
+    "retry_policy": {
+      "max_attempts_per_slot": 2,
+      "retry_eligible_categories": [
+        "INSTRUMENTATION_INVALID",
+        "INTERRUPTED"
+      ],
+      "never_retry_valid_outcomes": true
+    },
+    "required_quality_dimensions": [
+      "recorder_readiness_established",
+      "recorder_termination_established",
+      "capture_artifact_valid",
+      "reported_capture_loss_false",
+      "baseline_verified_before_and_after"
+    ],
+    "expected_planned_slots": 60,
+    "planning_status": "PILOT_PLANNING_ONLY_NOT_ACQUIRED_EVIDENCE",
+    "matrix_sha256": "3365d22e0b53e3f1a90299b4d03b30785cd26a0535c81c2894012411c26b4608"
+  },
+  "schedule": {
+    "schema_version": "ps028-n3-schedule-v1.0",
+    "matrix_sha256": "3365d22e0b53e3f1a90299b4d03b30785cd26a0535c81c2894012411c26b4608",
+    "seed": 20261211,
+    "randomization_algorithm": "ps028-fisher-yates-block-v1",
+    "total_planned_slots": 60,
+    "slots": [
+      {
+        "slot_id": "n3-slot-0001-b001-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-firefox",
+        "execution_position": 1,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0002-b001-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 2,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0003-b001-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-google-chrome",
+        "execution_position": 3,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0004-b001-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-firefox",
+        "execution_position": 4,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0005-b001-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-google-chrome",
+        "execution_position": 5,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0006-b001-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-firefox",
+        "execution_position": 6,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0007-b001-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-firefox",
+        "execution_position": 7,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0008-b001-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-google-chrome",
+        "execution_position": 8,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0009-b001-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 9,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0010-b001-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-firefox",
+        "execution_position": 10,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0011-b001-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 11,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0012-b001-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-firefox",
+        "execution_position": 12,
+        "block_id": "block-001",
+        "block_number": 1,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0013-b002-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 13,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0014-b002-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 14,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0015-b002-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-google-chrome",
+        "execution_position": 15,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0016-b002-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-firefox",
+        "execution_position": 16,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0017-b002-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 17,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0018-b002-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-firefox",
+        "execution_position": 18,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0019-b002-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-firefox",
+        "execution_position": 19,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0020-b002-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-google-chrome",
+        "execution_position": 20,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0021-b002-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-firefox",
+        "execution_position": 21,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0022-b002-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-firefox",
+        "execution_position": 22,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0023-b002-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-firefox",
+        "execution_position": 23,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0024-b002-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-google-chrome",
+        "execution_position": 24,
+        "block_id": "block-002",
+        "block_number": 2,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0025-b003-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-firefox",
+        "execution_position": 25,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0026-b003-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-firefox",
+        "execution_position": 26,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0027-b003-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-firefox",
+        "execution_position": 27,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0028-b003-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 28,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0029-b003-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-firefox",
+        "execution_position": 29,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0030-b003-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-firefox",
+        "execution_position": 30,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0031-b003-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-google-chrome",
+        "execution_position": 31,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0032-b003-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-google-chrome",
+        "execution_position": 32,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0033-b003-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 33,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0034-b003-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-firefox",
+        "execution_position": 34,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0035-b003-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-google-chrome",
+        "execution_position": 35,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0036-b003-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 36,
+        "block_id": "block-003",
+        "block_number": 3,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0037-b004-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 37,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0038-b004-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-firefox",
+        "execution_position": 38,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0039-b004-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-firefox",
+        "execution_position": 39,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0040-b004-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-google-chrome",
+        "execution_position": 40,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0041-b004-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-firefox",
+        "execution_position": 41,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0042-b004-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-google-chrome",
+        "execution_position": 42,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0043-b004-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-firefox",
+        "execution_position": 43,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0044-b004-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-firefox",
+        "execution_position": 44,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0045-b004-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-firefox",
+        "execution_position": 45,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0046-b004-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-google-chrome",
+        "execution_position": 46,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0047-b004-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 47,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0048-b004-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 48,
+        "block_id": "block-004",
+        "block_number": 4,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0049-b005-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-firefox",
+        "execution_position": 49,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0050-b005-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 50,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0051-b005-N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0-google-chrome",
+        "execution_position": 51,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa250-synloss0",
+        "condition_sha256": "27226e6ab197c90927957b2754247bdf78683772deb1a20df748887dd998cad1",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 250,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0052-b005-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-firefox",
+        "execution_position": 52,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0053-b005-N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50-google-chrome",
+        "execution_position": 53,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt150-da0-daaaa0-synloss50",
+        "condition_sha256": "f6d0ab36f366be415d894b30043078379870a2d4d94d0154302896b328594709",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 150,
+          "ipv6_syn_packet_loss_pct": 50
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0054-b005-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 54,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0055-b005-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-google-chrome",
+        "execution_position": 55,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0056-b005-N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0-firefox",
+        "execution_position": 56,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa0-synloss0",
+        "condition_sha256": "5ebdafcd280951f845ff728a0e983e0f2500749c837cc0e59b1e62af2d680101",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0057-b005-N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0-firefox",
+        "execution_position": 57,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt800-da0-daaaa0-synloss0",
+        "condition_sha256": "cc146149575977916109a7f3546dd438edf005bd538a08a98c38238e3f9105df",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 800,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0058-b005-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-google-chrome",
+        "execution_position": 58,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "google-chrome"
+      },
+      {
+        "slot_id": "n3-slot-0059-b005-N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0-firefox",
+        "execution_position": 59,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt300-da0-daaaa0-synloss0",
+        "condition_sha256": "6a0ac9bc20069638cdc6476b1d6304024e0f6213dc27f42a3e0c74b02ee59fec",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 0,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 300,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      },
+      {
+        "slot_id": "n3-slot-0060-b005-N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0-firefox",
+        "execution_position": 60,
+        "block_id": "block-005",
+        "block_number": 5,
+        "condition_id": "N3-v1-v4rtt20-v6rtt20-da0-daaaa100-synloss0",
+        "condition_sha256": "684ba81e4c6392d9180ee70e1437d7e6dfbf9aba692b89f123469119632c7ef3",
+        "parameters": {
+          "dns_a_delay_ms": 0,
+          "dns_aaaa_delay_ms": 100,
+          "ipv4_rtt_ms": 20,
+          "ipv6_rtt_ms": 20,
+          "ipv6_syn_packet_loss_pct": 0
+        },
+        "browser": "firefox"
+      }
+    ],
+    "schedule_sha256": "c2f9c41044a8759aad52436ff45f34c5a0960182a2702e16cb62cee6d8c4201c"
+  }
+}

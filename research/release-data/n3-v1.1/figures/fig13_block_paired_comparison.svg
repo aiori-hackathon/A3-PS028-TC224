@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" viewBox="0 0 760 460" style="background:#ffffff;font-family:Arial,sans-serif">
+<text x="380.0" y="24" text-anchor="middle" font-size="14" font-weight="bold" fill="#111">Paired Browser IPv4 Selections Across 30 Randomized Complete Blocks</text>
+<line x1="72.0" y1="42" x2="72.0" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="72.0" y="422" text-anchor="middle" font-size="10" fill="#333">1</text>
+<line x1="163.6" y1="42" x2="163.6" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="163.6" y="422" text-anchor="middle" font-size="10" fill="#333">5</text>
+<line x1="278.1" y1="42" x2="278.1" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="278.1" y="422" text-anchor="middle" font-size="10" fill="#333">10</text>
+<line x1="392.6" y1="42" x2="392.6" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="392.6" y="422" text-anchor="middle" font-size="10" fill="#333">15</text>
+<line x1="507.0" y1="42" x2="507.0" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="507.0" y="422" text-anchor="middle" font-size="10" fill="#333">20</text>
+<line x1="621.5" y1="42" x2="621.5" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="621.5" y="422" text-anchor="middle" font-size="10" fill="#333">25</text>
+<line x1="736.0" y1="42" x2="736.0" y2="406" stroke="#e5e7eb" stroke-width="1"/>
+<text x="736.0" y="422" text-anchor="middle" font-size="10" fill="#333">30</text>
+<line x1="72" y1="406.0" x2="736" y2="406.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="409.0" text-anchor="end" font-size="10" fill="#333">0</text>
+<line x1="72" y1="291.1" x2="736" y2="291.1" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="294.1" text-anchor="end" font-size="10" fill="#333">3</text>
+<line x1="72" y1="176.1" x2="736" y2="176.1" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="179.1" text-anchor="end" font-size="10" fill="#333">6</text>
+<line x1="72" y1="61.2" x2="736" y2="61.2" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="64.2" text-anchor="end" font-size="10" fill="#333">9</text>
+<rect x="72" y="42" width="664" height="364" fill="none" stroke="#333" stroke-width="1.2"/>
+<text x="404.0" y="448" text-anchor="middle" font-size="11" fill="#111">Block Number</text>
+<text x="18" y="224.0" text-anchor="middle" font-size="11" fill="#111" transform="rotate(-90 18 224.0)">IPv4 Selections (of 9 RTTs)</text>
+<polyline fill="none" stroke="#1f77b4" stroke-width="1.8" points="72.0,176.1 94.9,137.8 117.8,137.8 140.7,137.8 163.6,137.8 186.5,137.8 209.4,99.5 232.3,137.8 255.2,137.8 278.1,137.8 301.0,137.8 323.9,137.8 346.8,137.8 369.7,137.8 392.6,137.8 415.4,137.8 438.3,137.8 461.2,137.8 484.1,137.8 507.0,137.8 529.9,137.8 552.8,137.8 575.7,137.8 598.6,137.8 621.5,137.8 644.4,137.8 667.3,137.8 690.2,137.8 713.1,137.8 736.0,137.8"/>
+<circle cx="72.0" cy="176.1" r="2.8" fill="#1f77b4"/>
+<circle cx="94.9" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="117.8" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="140.7" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="163.6" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="186.5" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="209.4" cy="99.5" r="2.8" fill="#1f77b4"/>
+<circle cx="232.3" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="255.2" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="278.1" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="301.0" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="323.9" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="346.8" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="369.7" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="392.6" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="415.4" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="438.3" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="461.2" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="484.1" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="507.0" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="529.9" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="552.8" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="575.7" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="598.6" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="621.5" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="644.4" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="667.3" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="690.2" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="713.1" cy="137.8" r="2.8" fill="#1f77b4"/>
+<circle cx="736.0" cy="137.8" r="2.8" fill="#1f77b4"/>
+<polyline fill="none" stroke="#d62728" stroke-width="1.8" points="72.0,329.4 94.9,329.4 117.8,329.4 140.7,329.4 163.6,329.4 186.5,329.4 209.4,291.1 232.3,291.1 255.2,291.1 278.1,291.1 301.0,291.1 323.9,291.1 346.8,329.4 369.7,329.4 392.6,291.1 415.4,291.1 438.3,291.1 461.2,329.4 484.1,291.1 507.0,329.4 529.9,291.1 552.8,291.1 575.7,291.1 598.6,291.1 621.5,329.4 644.4,291.1 667.3,329.4 690.2,291.1 713.1,329.4 736.0,291.1"/>
+<circle cx="72.0" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="94.9" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="117.8" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="140.7" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="163.6" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="186.5" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="209.4" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="232.3" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="255.2" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="278.1" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="301.0" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="323.9" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="346.8" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="369.7" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="392.6" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="415.4" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="438.3" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="461.2" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="484.1" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="507.0" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="529.9" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="552.8" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="575.7" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="598.6" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="621.5" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="644.4" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="667.3" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="690.2" cy="291.1" r="2.8" fill="#d62728"/>
+<circle cx="713.1" cy="329.4" r="2.8" fill="#d62728"/>
+<circle cx="736.0" cy="291.1" r="2.8" fill="#d62728"/>
+<rect x="84" y="54" width="250" height="50" fill="#ffffff" fill-opacity="0.9" stroke="#ccc"/>
+<line x1="92" y1="65" x2="110" y2="65" stroke="#1f77b4" stroke-width="2.2"/>
+<text x="116" y="69" font-size="10" fill="#111">Google Chrome</text>
+<line x1="92" y1="83" x2="110" y2="83" stroke="#d62728" stroke-width="2.2"/>
+<text x="116" y="87" font-size="10" fill="#111">Mozilla Firefox</text>
+</svg>
