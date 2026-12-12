@@ -8208,6 +8208,101 @@ sys.exit(0)
             self.assertTrue(any("Refusing to signal unverified or reused PGID" in e or "Descendant discovery incomplete" in e for e in errs))
 
 
+class TestObserveBrowserRuntimeProvenance(unittest.TestCase):
+    """Deterministic lifecycle-race regression tests for observe_browser_runtime_provenance."""
+
+    def test_execve_transition_recovers_post_exec_elf(self):
+        stop = threading.Event()
+        calls = {"n": 0}
+
+        def _fake_hash(cpid, st_ticks):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None, None, "EXECUTABLE_CHANGED_DURING_OBSERVATION"
+            return "/opt/google/chrome/chrome", "a" * 64, None
+
+        with patch("lab.run_trial.get_process_identity", return_value={"valid": True, "starttime": "100", "pgid": 1000, "sid": 1000, "ppid": 1000}), \
+             patch("lab.run_trial._hash_proc_exe_with_starttime_guard", side_effect=_fake_hash), \
+             patch("lab.run_trial._is_elf_file", return_value=True), \
+             patch("lab.run_trial.Path.iterdir", return_value=[]):
+            res = run_trial.observe_browser_runtime_provenance(
+                root_pid=1000, root_starttime="100", command_entrypoint="sudo",
+                acquisition_id="acq-1", browser_name="google-chrome", expected_netns=None, stop_event=stop,
+            )
+        self.assertTrue(res["runtime_identity_verified"])
+        self.assertEqual(res["runtime_identity_status"], "OBSERVED_RUNTIME_ELF")
+        self.assertEqual(res["proc_exe"], "/opt/google/chrome/chrome")
+        self.assertTrue(res["wrapper_transition_observed"])
+
+    def test_firefox_stub_launcher_skipped_until_firefox_bin_observed(self):
+        stop = threading.Event()
+        calls = {"n": 0}
+
+        def _fake_hash(cpid, st_ticks):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return "/usr/lib/firefox/firefox", "f" * 64, None
+            return "/usr/lib/firefox/firefox-bin", "b" * 64, None
+
+        with patch("lab.run_trial.get_process_identity", return_value={"valid": True, "starttime": "200", "pgid": 2000, "sid": 2000, "ppid": 2000}), \
+             patch("lab.run_trial._hash_proc_exe_with_starttime_guard", side_effect=_fake_hash), \
+             patch("lab.run_trial._is_elf_file", return_value=True), \
+             patch("lab.run_trial.Path.iterdir", return_value=[]):
+            res = run_trial.observe_browser_runtime_provenance(
+                root_pid=2000, root_starttime="200", command_entrypoint="sudo",
+                acquisition_id="acq-2", browser_name="firefox", expected_netns=None, stop_event=stop,
+            )
+        self.assertTrue(res["runtime_identity_verified"])
+        self.assertEqual(res["proc_exe"], "/usr/lib/firefox/firefox-bin")
+        self.assertTrue(res["wrapper_transition_observed"])
+
+    def test_early_exit_before_elf_fails_closed(self):
+        stop = threading.Event()
+        stop.set()
+        with patch("lab.run_trial.get_process_identity", return_value={"valid": True, "starttime": "300", "pgid": 3000, "sid": 3000, "ppid": 3000}), \
+             patch("lab.run_trial._hash_proc_exe_with_starttime_guard", return_value=(None, None, "NO_EXE")), \
+             patch("lab.run_trial.Path.iterdir", return_value=[]):
+            res = run_trial.observe_browser_runtime_provenance(
+                root_pid=3000, root_starttime="300", command_entrypoint="sudo",
+                acquisition_id="acq-3", browser_name="google-chrome", expected_netns=None, stop_event=stop,
+            )
+        self.assertFalse(res["runtime_identity_verified"])
+        self.assertEqual(res["runtime_identity_status"], "EARLY_EXIT_BEFORE_OBSERVATION")
+
+    def test_pid_reuse_fails_closed_immediately(self):
+        stop = threading.Event()
+        with patch("lab.run_trial.get_process_identity", return_value={"valid": True, "starttime": "999", "pgid": 4000, "sid": 4000, "ppid": 4000}), \
+             patch("lab.run_trial.Path.iterdir", return_value=[]):
+            res = run_trial.observe_browser_runtime_provenance(
+                root_pid=4000, root_starttime="400", command_entrypoint="sudo",
+                acquisition_id="acq-4", browser_name="google-chrome", expected_netns=None, stop_event=stop,
+            )
+        self.assertFalse(res["runtime_identity_verified"])
+        self.assertEqual(res["runtime_identity_status"], "PID_REUSE_DETECTED")
+
+    def test_namespace_mismatch_fails_closed(self):
+        stop = threading.Event()
+        fake_st = type("St", (), {"st_dev": 1, "st_ino": 100})()
+        other_st = type("St", (), {"st_dev": 1, "st_ino": 200})()
+
+        def _stat_side(p):
+            return fake_st if "netns" in str(p) and "ps028-cl" in str(p) else other_st
+
+        with patch("lab.run_trial.get_process_identity", return_value={"valid": True, "starttime": "500", "pgid": 5000, "sid": 5000, "ppid": 5000}), \
+             patch("lab.run_trial._hash_proc_exe_with_starttime_guard", return_value=("/opt/google/chrome/chrome", "a" * 64, None)), \
+             patch("lab.run_trial._is_elf_file", return_value=True), \
+             patch("lab.run_trial.Path.exists", return_value=True), \
+             patch("lab.run_trial.Path.iterdir", return_value=[]), \
+             patch("os.stat", side_effect=_stat_side), \
+             patch("os.readlink", return_value="net:[200]"):
+            res = run_trial.observe_browser_runtime_provenance(
+                root_pid=5000, root_starttime="500", command_entrypoint="sudo",
+                acquisition_id="acq-5", browser_name="google-chrome", expected_netns="ps028-cl", stop_event=stop,
+            )
+        self.assertFalse(res["runtime_identity_verified"])
+        self.assertEqual(res["runtime_identity_status"], "NAMESPACE_MISMATCH")
+
+
 if __name__ == "__main__":
     unittest.main()
 

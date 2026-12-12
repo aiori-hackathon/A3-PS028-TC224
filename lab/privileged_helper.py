@@ -2420,6 +2420,114 @@ def check_sudo_authorization(
         }
 
 
+def verify_installation_privileged(
+    *,
+    target_dir: Optional[Path] = None,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """
+    Read-only privileged verification of the installed helper, its 14-file module
+    inventory, and deployment_manifest.json. Never imports development-worktree code.
+    """
+    import hashlib
+    import stat
+
+    base_dir = Path(target_dir) if target_dir is not None else INSTALLED_HELPER_PATH.parent
+    manifest_path = base_dir / "deployment_manifest.json"
+    errors: List[str] = []
+
+    def _fail(msg: str, release_sha: Optional[str] = None, helper_sha: Optional[str] = None) -> Dict[str, Any]:
+        errors.append(msg)
+        return {
+            "status": "ERROR",
+            "action": "verify-installation",
+            "integrity_verified": False,
+            "helper_integrity_status": "INTEGRITY_FAILED",
+            "release_sha": release_sha,
+            "helper_sha256": helper_sha,
+            "manifest_sha256": None,
+            "installed_files_verified": False,
+            "verified_file_count": 0,
+            "errors": errors,
+        }
+
+    try:
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            return _fail(f"Missing or symlink deployment manifest: {manifest_path}")
+        st_mf = manifest_path.stat()
+        if (st_mf.st_mode & 0o777) != 0o644:
+            return _fail(f"Manifest mode is {oct(st_mf.st_mode & 0o777)}, expected 0o644")
+        if not is_test_fixture and (st_mf.st_uid != 0 or st_mf.st_gid != 0):
+            return _fail("Manifest not owned by root:root")
+        mf_bytes = manifest_path.read_bytes()
+        manifest_sha = hashlib.sha256(mf_bytes).hexdigest()
+        data = json.loads(mf_bytes.decode("utf-8"))
+    except Exception as exc:
+        return _fail(f"Failed reading deployment manifest: {exc}")
+
+    if not isinstance(data, dict):
+        return _fail("Deployment manifest is not a JSON object")
+
+    release_sha = data.get("release_sha")
+    if not isinstance(release_sha, str) or len(release_sha) != 40 or not all(c in "0123456789abcdef" for c in release_sha):
+        return _fail(f"Invalid release_sha in manifest: {release_sha!r}")
+
+    files = data.get("files")
+    if not isinstance(files, list) or len(files) != 14 or data.get("file_count") != 14:
+        return _fail("Invalid installed files inventory in manifest (expected 14 files)", release_sha=release_sha)
+
+    helper_sha: Optional[str] = None
+    verified_count = 0
+    base_resolved = base_dir.resolve()
+    for entry in files:
+        if not isinstance(entry, dict):
+            return _fail("Malformed file entry in manifest", release_sha=release_sha)
+        rel_path = entry.get("path")
+        exp_sha = entry.get("sha256")
+        exp_mode = entry.get("mode")
+        if (
+            not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts
+            or not isinstance(exp_sha, str) or len(exp_sha) != 64
+            or not isinstance(exp_mode, str)
+        ):
+            return _fail(f"Malformed manifest entry: {entry!r}", release_sha=release_sha)
+        fpath = base_dir / rel_path
+        if fpath.is_symlink() or not fpath.is_file():
+            return _fail(f"Missing or symlink installed file: {rel_path}", release_sha=release_sha)
+        try:
+            if fpath.resolve().parent != base_resolved and base_resolved not in fpath.resolve().parents:
+                return _fail(f"Installed file escapes target_dir: {rel_path}", release_sha=release_sha)
+            st_f = fpath.stat()
+            if (st_f.st_mode & 0o777) != int(exp_mode, 8):
+                return _fail(f"Mode mismatch on {rel_path}: {oct(st_f.st_mode & 0o777)} != {exp_mode}", release_sha=release_sha)
+            if not is_test_fixture and st_f.st_uid != 0:
+                return _fail(f"Installed file not owned by root: {rel_path}", release_sha=release_sha)
+            actual_sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
+        except Exception as exc:
+            return _fail(f"Failed verifying {rel_path}: {exc}", release_sha=release_sha)
+        if actual_sha != exp_sha:
+            return _fail(f"SHA-256 mismatch on {rel_path}", release_sha=release_sha, helper_sha=helper_sha)
+        if rel_path == "privileged_helper.py":
+            helper_sha = actual_sha
+        verified_count += 1
+
+    if not helper_sha:
+        return _fail("privileged_helper.py missing from manifest", release_sha=release_sha)
+
+    return {
+        "status": "OK",
+        "action": "verify-installation",
+        "integrity_verified": True,
+        "helper_integrity_status": "INTEGRITY_VERIFIED",
+        "release_sha": release_sha,
+        "helper_sha256": helper_sha,
+        "manifest_sha256": manifest_sha,
+        "installed_files_verified": True,
+        "verified_file_count": verified_count,
+        "errors": [],
+    }
+
+
 def is_sudo_available() -> bool:
     """Convenience boolean check for sudo -n availability."""
     return check_sudo_authorization()["authorized"]
@@ -2653,6 +2761,221 @@ def apply_scenario_privileged(
                 error.cleanup_errors = [f"Helper rollback failed: {rollback}"]
                 raise error from exc
             raise PrivilegedHelperError(f"Failed to apply scenario {sc_clean}: {exc}") from exc
+
+
+def _tc_delay_matches_ms(tc_output: str, expected_ms: int) -> bool:
+    """Verify tc qdisc show output matches expected delay in ms (supports 1000ms / 1s / 1.0s)."""
+    if "netem" not in tc_output:
+        return False
+    m = re.search(r"\bdelay\s+(\d+(?:\.\d+)?)(us|ms|s)\b", tc_output)
+    if not m:
+        return False
+    val = float(m.group(1))
+    unit = m.group(2)
+    actual_ms = val / 1000.0 if unit == "us" else (val * 1000.0 if unit == "s" else val)
+    return abs(actual_ms - float(expected_ms)) < 0.05
+
+
+def apply_n3_impairment_privileged(
+    *,
+    ipv4_rtt_ms: Any,
+    ipv6_rtt_ms: Any,
+    dns_a_delay_ms: Any,
+    dns_aaaa_delay_ms: Any,
+    ipv6_syn_packet_loss_pct: Any,
+    include_counters: bool = True,
+    caller_holds_lock: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    is_test_fixture: bool = False,
+) -> Dict[str, Any]:
+    """
+    Server-side validated, transactional N3.1-B multidimensional impairment application.
+    Performs independent parameter validation, baseline reset, tc/nftables/DNS composition,
+    configuration readback verification, and fail-closed rollback on partial failure.
+    """
+    try:
+        v = impair.validate_n3_parameters({
+            "ipv4_rtt_ms": ipv4_rtt_ms,
+            "ipv6_rtt_ms": ipv6_rtt_ms,
+            "dns_a_delay_ms": dns_a_delay_ms,
+            "dns_aaaa_delay_ms": dns_aaaa_delay_ms,
+            "ipv6_syn_packet_loss_pct": ipv6_syn_packet_loss_pct,
+        })
+    except impair.ImpairmentError as exc:
+        raise PrivilegedHelperError(f"N3 parameter validation failed: {exc}") from exc
+
+    if type(include_counters) is not bool:
+        raise PrivilegedHelperError(f"include_counters must be bool, got {type(include_counters).__name__}")
+
+    if lock_file:
+        lock_file = validate_operation_path(
+            lock_file, FileOperationType.LOCK_FILE, "lock_file",
+            allow_symlinks=False, is_test_fixture=is_test_fixture
+        )
+
+    condition_id, _, cond_sha = impair.canonical_n3_condition_id(v)
+    rtt_plan = impair.compute_n3_directional_delays(v["ipv4_rtt_ms"], v["ipv6_rtt_ms"])
+    nft_spec = impair.build_n3_nftables_script(v["ipv6_syn_packet_loss_pct"], include_counters=include_counters)
+
+    stage_outcomes: Dict[str, Any] = {
+        "baseline_reset": "PENDING",
+        "tc_netem": "PENDING",
+        "nftables": "PENDING",
+        "dns": "PENDING",
+    }
+    readback: Dict[str, Any] = {"tc_qdisc": {}, "nftables": None, "dns_config": None}
+
+    with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file, timeout=lock_timeout):
+        try:
+            restore_baseline_privileged(
+                caller_holds_lock=True,
+                lock_file=lock_file,
+                lock_timeout=lock_timeout,
+                is_test_fixture=is_test_fixture,
+            )
+            stage_outcomes["baseline_reset"] = "OK"
+        except Exception as exc:
+            stage_outcomes["baseline_reset"] = f"FAILED: {exc}"
+            err = PrivilegedHelperError(f"Initial N3 baseline reset failed (fail-closed): {exc}")
+            err.cleanup_errors = [f"Initial N3 baseline reset failed: {exc}"]
+            raise err from exc
+
+        try:
+            # Stage 1: tc netem directional delays + readback
+            impair.apply_netem_delays(rtt_plan["delays"], dry_run=False)
+            for iface, delay_str in rtt_plan["delays"].items():
+                netns = impair.INTERFACE_MAPPING[iface]
+                exp_ms = int(delay_str[:-2])
+                rc, stdout, stderr = impair.execute_netns_cmd(
+                    netns, ["tc", "qdisc", "show", "dev", iface], check=False
+                )
+                readback["tc_qdisc"][f"{netns}/{iface}"] = stdout.strip()
+                if rc != 0 or not _tc_delay_matches_ms(stdout, exp_ms):
+                    raise PrivilegedHelperError(
+                        f"tc readback mismatch on {netns}/{iface}: expected {delay_str}, got {stdout.strip() or stderr.strip()!r}"
+                    )
+            stage_outcomes["tc_netem"] = "READBACK_VERIFIED"
+
+            # Stage 2: nftables IPv6 SYN packet loss + counters + readback
+            if nft_spec["script"]:
+                rc, stdout, stderr = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "-f", "-"],
+                    check=False,
+                    stdin_data=nft_spec["script"],
+                )
+                if rc != 0:
+                    raise PrivilegedHelperError(
+                        f"nftables N3 apply failed: {stderr.strip() or stdout.strip()}"
+                    )
+                rc_rb, out_rb, err_rb = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "-j", "list", "table", impair.NFT_FAMILY, impair.NFT_TABLE_NAME],
+                    check=False,
+                )
+                if rc_rb != 0:
+                    raise PrivilegedHelperError(
+                        f"nftables N3 JSON readback failed (rc={rc_rb}): {err_rb.strip() or out_rb.strip()}"
+                    )
+                try:
+                    nft_verified = impair.verify_n3_nftables_readback(
+                        out_rb,
+                        ipv6_syn_packet_loss_pct=v["ipv6_syn_packet_loss_pct"],
+                        include_counters=include_counters,
+                    )
+                except impair.ImpairmentError as rb_exc:
+                    raise PrivilegedHelperError(f"nftables N3 semantic readback mismatch: {rb_exc}") from rb_exc
+                readback["nftables"] = nft_verified
+                stage_outcomes["nftables"] = "READBACK_VERIFIED"
+            else:
+                rc_abs, out_abs, err_abs = impair.execute_netns_cmd(
+                    impair.NFT_NAMESPACE,
+                    ["nft", "-j", "list", "tables"],
+                    check=False,
+                )
+                if rc_abs != 0:
+                    err_txt = (err_abs or out_abs or "").strip()
+                    if "permission" in err_txt.lower() or "operation not permitted" in err_txt.lower():
+                        raise PrivilegedHelperError(
+                            f"nftables N3 absence verification permission failure (rc={rc_abs}): {err_txt}"
+                        )
+                    raise PrivilegedHelperError(
+                        f"nftables N3 table-inventory command failed (rc={rc_abs}): {err_txt}"
+                    )
+                try:
+                    abs_verified = impair.verify_n3_nftables_absent(out_abs)
+                except impair.ImpairmentError as abs_exc:
+                    raise PrivilegedHelperError(f"nftables N3 absence verification failed: {abs_exc}") from abs_exc
+                readback["nftables"] = abs_verified
+                stage_outcomes["nftables"] = "VERIFIED_ABSENT_ZERO_PCT_NO_COUNTERS"
+
+            # Stage 3: DNS A / AAAA delays + readback
+            if v["dns_a_delay_ms"] > 0 or v["dns_aaaa_delay_ms"] > 0:
+                impair.apply_dns_delays(
+                    a_delay_ms=v["dns_a_delay_ms"],
+                    aaaa_delay_ms=v["dns_aaaa_delay_ms"],
+                    dry_run=False,
+                )
+            cfg = impair.load_dns_config()
+            act_a = cfg.get("rules", {}).get("A", {}).get("delay_ms")
+            act_aaaa = cfg.get("rules", {}).get("AAAA", {}).get("delay_ms")
+            readback["dns_config"] = {"A_delay_ms": act_a, "AAAA_delay_ms": act_aaaa}
+            if act_a != v["dns_a_delay_ms"] or act_aaaa != v["dns_aaaa_delay_ms"]:
+                raise PrivilegedHelperError(
+                    f"DNS readback mismatch: expected A={v['dns_a_delay_ms']}ms, "
+                    f"AAAA={v['dns_aaaa_delay_ms']}ms; got A={act_a}ms, AAAA={act_aaaa}ms"
+                )
+            stage_outcomes["dns"] = "READBACK_VERIFIED"
+
+            impair.save_state(
+                condition_id,
+                {
+                    "mode": "N3_PARAMETERIZED",
+                    "schema_version": impair.N3_IMPAIRMENT_SCHEMA_VERSION,
+                    "condition_sha256": cond_sha,
+                    "parameters": v,
+                },
+                dry_run=False,
+            )
+            evidence = impair.build_n3_impairment_evidence(
+                params=v,
+                condition_id=condition_id,
+                condition_sha256=cond_sha,
+                rtt_plan=rtt_plan,
+                stage_outcomes=stage_outcomes,
+                readback=readback,
+                nft_spec=nft_spec,
+                dns_identity={
+                    "config_path": str(impair.DNS_CONFIG_FILE),
+                    "A_delay_ms": act_a,
+                    "AAAA_delay_ms": act_aaaa,
+                },
+                verification_status="CONFIGURED_AND_READBACK_VERIFIED",
+                rollback_status={"rollback_attempted": False, "baseline_restored": None},
+                is_dry_run=False,
+            )
+            evidence["status"] = "OK"
+            return evidence
+
+        except Exception as exc:
+            try:
+                restore_baseline_privileged(
+                    caller_holds_lock=True,
+                    lock_file=lock_file,
+                    lock_timeout=lock_timeout,
+                    is_test_fixture=is_test_fixture,
+                )
+            except Exception as rollback_exc:
+                err = PrivilegedHelperError(
+                    f"Failed to apply N3 impairment {condition_id}: {exc}; "
+                    f"AND rollback baseline restoration FAILED: {rollback_exc}"
+                )
+                err.cleanup_errors = [f"N3 rollback failed: {rollback_exc}"]
+                raise err from exc
+            raise PrivilegedHelperError(
+                f"Failed to apply N3 impairment {condition_id} (rolled back to baseline): {exc}"
+            ) from exc
 
 
 def restore_baseline_privileged(
@@ -3285,6 +3608,9 @@ def start_capture_privileged(
                         pass
                 os.close(log_dir_fd)
 
+            launch_mono_before = time.monotonic_ns()
+            launch_utc_ns = time.time_ns()
+            launch_mono_after = time.monotonic_ns()
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -3294,6 +3620,8 @@ def start_capture_privileged(
                 )
             except Exception as exc:
                 raise PrivilegedHelperError(f"Failed to spawn tcpdump: {exc}")
+            spawn_mono_ns = time.monotonic_ns()
+            spawn_utc_ns = time.time_ns()
         finally:
             # Parent immediately closes its copies of the descriptors after child spawn or on any failure
             if pcap_fp:
@@ -3311,6 +3639,8 @@ def start_capture_privileged(
             # Poll for readiness
             t0 = time.time()
             ready = False
+            readiness_mono_ns: Optional[int] = None
+            readiness_utc_ns: Optional[int] = None
             while time.time() - t0 < readiness_timeout:
                 if proc.poll() is not None:
                     raise PrivilegedHelperError(f"tcpdump terminated prematurely with code {proc.returncode}. Check {log_file}.")
@@ -3318,6 +3648,8 @@ def start_capture_privileged(
                     try:
                         content = log_file.read_text(encoding="utf-8", errors="replace")
                         if "listening on" in content:
+                            readiness_mono_ns = time.monotonic_ns()
+                            readiness_utc_ns = time.time_ns()
                             ready = True
                             break
                     except Exception:
@@ -3370,6 +3702,27 @@ def start_capture_privileged(
                 "filter": bpf_filter,
                 "buffer_size_kb": buffer_size_kb,
                 "start_time": time.time(),
+                "telemetry": {
+                    "launch_anchor": {
+                        "monotonic_before_ns": launch_mono_before,
+                        "utc_epoch_ns": launch_utc_ns,
+                        "monotonic_after_ns": launch_mono_after,
+                        "monotonic_midpoint_ns": (launch_mono_before + launch_mono_after) // 2,
+                        "bracket_width_ns": max(0, launch_mono_after - launch_mono_before),
+                    },
+                    "spawn_observed": {
+                        "monotonic_ns": spawn_mono_ns,
+                        "utc_ns": spawn_utc_ns,
+                        "observation_type": "DIRECT_MEASUREMENT_AFTER_POPEN",
+                    },
+                    "readiness_ack": {
+                        "monotonic_ns": readiness_mono_ns,
+                        "utc_ns": readiness_utc_ns,
+                        "observation_type": "POLLING_OBSERVATION_LOG_MESSAGE",
+                    },
+                    "readiness_ack_monotonic_ns": readiness_mono_ns,
+                    "readiness_confirmed": ready,
+                },
             }
             # Verify JSON serializability: MUST NEVER serialize Popen
             json.dumps(handle)
@@ -3420,12 +3773,24 @@ def _send_pidfd_signal(pidfd: int, sig: int, pid: int) -> bool:
         ) from exc
 
 
+def _decode_wait_status(status: int) -> int:
+    """Convert raw waitpid status to subprocess-style returncode (negative for signals)."""
+    if hasattr(os, "waitstatus_to_exitcode"):
+        return os.waitstatus_to_exitcode(status)
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return -os.WTERMSIG(status)
+    return -1
+
+
 def stop_capture_process_pinned(
     pid: int,
     expected_pcap: Optional[Path] = None,
     timeout: float = 5.0,
     proc_dir: Optional[Path] = None,
-    is_parent: bool = False
+    is_parent: bool = False,
+    telemetry_out: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
     Terminates a capture process enforcing strict pidfd pinning and identity verification order:
@@ -3439,6 +3804,43 @@ def stop_capture_process_pinned(
     if not isinstance(pid, int) or pid <= 0:
         raise PrivilegedHelperError(f"Invalid capture PID: {pid}")
 
+    stop_req_mono = time.monotonic_ns()
+    stop_req_utc = time.time_ns()
+    tel: Dict[str, Any] = telemetry_out if telemetry_out is not None else {}
+    tel.update({
+        "stop_request_monotonic_ns": stop_req_mono,
+        "stop_request": {
+            "monotonic_ns": stop_req_mono,
+            "utc_ns": stop_req_utc,
+            "observation_type": "DIRECT_MEASUREMENT",
+        },
+        "signal_attempts": [],
+        "process_exit_observed": None,
+        "raw_returncode": None,
+        "exit_status_disposition": "TERMINATION_UNVERIFIED",
+        "termination_confirmed": False,
+    })
+
+    def _record_exit(disposition: str, raw_rc: Optional[int] = None) -> None:
+        tel["process_exit_observed"] = {
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "observation_type": "POLLING_OBSERVATION_PIDFD_OR_PROC",
+        }
+        tel["raw_returncode"] = raw_rc
+        tel["termination_confirmed"] = True
+        if raw_rc is not None:
+            if raw_rc == 0:
+                tel["exit_status_disposition"] = "NORMAL_EXIT"
+            elif raw_rc in (-signal.SIGINT, -signal.SIGTERM):
+                tel["exit_status_disposition"] = "EXPECTED_SIGNAL_SHUTDOWN"
+            elif raw_rc == -signal.SIGKILL:
+                tel["exit_status_disposition"] = "FORCED_TERMINATION"
+            else:
+                tel["exit_status_disposition"] = "UNEXPECTED_NONZERO_EXIT"
+        else:
+            tel["exit_status_disposition"] = disposition
+
     is_mock = (
         (proc_dir is not None and str(proc_dir) != "/proc")
         or hasattr(os.kill, "mock_calls")
@@ -3448,9 +3850,19 @@ def stop_capture_process_pinned(
         or hasattr(safe_signal_process, "mock_calls")
     )
 
+    def _try_reap_rc() -> Optional[int]:
+        try:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                return _decode_wait_status(status)
+        except (ChildProcessError, OSError):
+            pass
+        return None
+
     if is_mock:
         # Mock / simulated test environment
         if not _is_alive_proc(pid, proc_dir):
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
 
         if not run_trial.is_safe_capture_process(
@@ -3460,12 +3872,19 @@ def stop_capture_process_pinned(
             expected_pcap=expected_pcap
         ):
             if not _is_alive_proc(pid, proc_dir):
+                _record_exit("ALREADY_EXITED", _try_reap_rc())
                 return True
             raise run_trial.CaptureShutdownError(
                 f"Refusing to signal PID {pid}: belongs to unverified or unrelated process"
             )
 
         # Signal SIGINT
+        tel["signal_attempts"].append({
+            "signal": "SIGINT",
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "delivered": True,
+        })
         safe_signal_process(
             pid,
             signal.SIGINT,
@@ -3475,19 +3894,27 @@ def stop_capture_process_pinned(
             expected_pcap=expected_pcap
         )
 
+        raw_rc: Optional[int] = None
+        last_sig = "SIGINT"
         t0 = time.time()
         exited = False
         while time.time() - t0 < timeout:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except (ChildProcessError, OSError):
-                pass
+            rc_val = _try_reap_rc()
+            if rc_val is not None:
+                raw_rc = rc_val
             if not _is_alive_proc(pid, proc_dir):
                 exited = True
                 break
             time.sleep(0.05)
 
         if not exited:
+            last_sig = "SIGTERM"
+            tel["signal_attempts"].append({
+                "signal": "SIGTERM",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": True,
+            })
             safe_signal_process(
                 pid,
                 signal.SIGTERM,
@@ -3499,16 +3926,22 @@ def stop_capture_process_pinned(
             t_term = time.time()
             term_timeout = min(1.5, max(0.5, timeout / 2.0))
             while time.time() - t_term < term_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc = rc_val
                 if not _is_alive_proc(pid, proc_dir):
                     exited = True
                     break
                 time.sleep(0.05)
 
         if not exited:
+            last_sig = "SIGKILL"
+            tel["signal_attempts"].append({
+                "signal": "SIGKILL",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": True,
+            })
             safe_signal_process(
                 pid,
                 signal.SIGKILL,
@@ -3520,10 +3953,9 @@ def stop_capture_process_pinned(
             t_kill = time.time()
             kill_timeout = min(1.0, max(0.3, timeout / 4.0))
             while time.time() - t_kill < kill_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc = rc_val
                 if not _is_alive_proc(pid, proc_dir):
                     exited = True
                     break
@@ -3533,15 +3965,21 @@ def stop_capture_process_pinned(
             raise run_trial.CaptureShutdownError(
                 f"tcpdump capture process {pid} failed to exit after escalation"
             )
+        _record_exit(
+            "FORCED_TERMINATION" if last_sig == "SIGKILL" else "RAW_EXIT_STATUS_UNAVAILABLE",
+            raw_rc,
+        )
         return True
 
     # Real Linux kernel pidfd lifecycle
     try:
         pidfd = os.pidfd_open(pid, 0)
     except ProcessLookupError:
+        _record_exit("ALREADY_EXITED", _try_reap_rc())
         return True
     except OSError as exc:
         if exc.errno == errno.ESRCH:
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
         raise run_trial.CaptureShutdownError(
             f"Failed to acquire pidfd for PID {pid} (errno={exc.errno}, {os.strerror(exc.errno) if exc.errno else exc}): {exc}"
@@ -3564,6 +4002,7 @@ def stop_capture_process_pinned(
             # Check if process terminated during validation
             still_alive = _send_pidfd_signal(pidfd, 0, pid)
             if not still_alive:
+                _record_exit("ALREADY_EXITED", _try_reap_rc())
                 return True
             raise run_trial.CaptureShutdownError(
                 f"Refusing to signal PID {pid}: belongs to unverified or unrelated process"
@@ -3579,18 +4018,26 @@ def stop_capture_process_pinned(
                 return False
             return not bool(poller.poll(0))
 
+        raw_rc_real: Optional[int] = None
+        last_sig_real = "SIGINT"
         delivered = _send_pidfd_signal(pidfd, signal.SIGINT, pid)
+        tel["signal_attempts"].append({
+            "signal": "SIGINT",
+            "monotonic_ns": time.monotonic_ns(),
+            "utc_ns": time.time_ns(),
+            "delivered": bool(delivered),
+        })
         if not delivered:
+            _record_exit("ALREADY_EXITED", _try_reap_rc())
             return True
 
         # Step 4: Wait for exit
         t0 = time.time()
         exited = False
         while time.time() - t0 < timeout:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except (ChildProcessError, OSError):
-                pass
+            rc_val = _try_reap_rc()
+            if rc_val is not None:
+                raw_rc_real = rc_val
             if not _pinned_alive():
                 exited = True
                 break
@@ -3598,17 +4045,24 @@ def stop_capture_process_pinned(
 
         # Step 5: Escalate to SIGTERM using SAME pidfd
         if not exited:
+            last_sig_real = "SIGTERM"
             delivered = _send_pidfd_signal(pidfd, signal.SIGTERM, pid)
+            tel["signal_attempts"].append({
+                "signal": "SIGTERM",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": bool(delivered),
+            })
             if not delivered:
+                _record_exit("RAW_EXIT_STATUS_UNAVAILABLE", _try_reap_rc())
                 return True
 
             t_term = time.time()
             term_timeout = min(1.5, max(0.5, timeout / 2.0))
             while time.time() - t_term < term_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc_real = rc_val
                 if not _pinned_alive():
                     exited = True
                     break
@@ -3616,17 +4070,24 @@ def stop_capture_process_pinned(
 
         # Step 6: Escalate to SIGKILL using SAME pidfd
         if not exited:
+            last_sig_real = "SIGKILL"
             delivered = _send_pidfd_signal(pidfd, signal.SIGKILL, pid)
+            tel["signal_attempts"].append({
+                "signal": "SIGKILL",
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "delivered": bool(delivered),
+            })
             if not delivered:
+                _record_exit("FORCED_TERMINATION", _try_reap_rc())
                 return True
 
             t_kill = time.time()
             kill_timeout = min(1.0, max(0.3, timeout / 4.0))
             while time.time() - t_kill < kill_timeout:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
+                rc_val = _try_reap_rc()
+                if rc_val is not None:
+                    raw_rc_real = rc_val
                 if not _pinned_alive():
                     exited = True
                     break
@@ -3637,6 +4098,10 @@ def stop_capture_process_pinned(
                 f"tcpdump capture process {pid} failed to exit after escalation"
             )
 
+        _record_exit(
+            "FORCED_TERMINATION" if last_sig_real == "SIGKILL" else "RAW_EXIT_STATUS_UNAVAILABLE",
+            raw_rc_real,
+        )
         return True
     finally:
         try:
@@ -3777,14 +4242,31 @@ def stop_capture_privileged(
         # In non-batch execution: Popen child PID == ip PID == tcpdump PID
         target_pids = [p for p in (recorded_tcpdump_pid, pid) if isinstance(p, int) and p > 0]
         target_pids = list(dict.fromkeys(target_pids))
+        stop_telemetry: Dict[str, Any] = {
+            "stop_request_monotonic_ns": time.monotonic_ns(),
+            "stop_request": {
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "observation_type": "DIRECT_MEASUREMENT",
+            },
+            "signal_attempts": [],
+            "process_exit_observed": None,
+            "raw_returncode": None,
+            "exit_status_disposition": "RAW_EXIT_STATUS_UNAVAILABLE",
+            "termination_confirmed": False,
+        }
         for p in target_pids:
+            per_pid_tel: Dict[str, Any] = {}
             stop_capture_process_pinned(
                 pid=p,
                 expected_pcap=pcap_file,
                 timeout=timeout,
                 proc_dir=proc_dir,
-                is_parent=(p == pid)
+                is_parent=(p == pid),
+                telemetry_out=per_pid_tel,
             )
+            if per_pid_tel:
+                stop_telemetry = per_pid_tel
 
         # Evidence ownership and permissions were set on the creation descriptor.
         _resolve_and_validate_capture_owner(owner_user, owner_group)
@@ -3796,6 +4278,11 @@ def stop_capture_privileged(
             is_valid, sha256_hex, size, pkt_count, msg = run_trial.validate_pcap_file(pcap_file)
             if not is_valid:
                 raise run_trial.CaptureShutdownError(f"Capture PCAP {pcap_file} is invalid ({msg})")
+            stop_telemetry["pcap_finalized_observed"] = {
+                "monotonic_ns": time.monotonic_ns(),
+                "utc_ns": time.time_ns(),
+                "observation_type": "DIRECT_MEASUREMENT_AFTER_PCAP_VALIDATION",
+            }
             if pid_file and pid_file.is_file():
                 try:
                     pid_file.unlink(missing_ok=True)
@@ -3807,7 +4294,8 @@ def stop_capture_privileged(
                 "pcap_path": str(pcap_file),
                 "sha256": sha256_hex,
                 "size": size,
-                "packet_count": pkt_count
+                "packet_count": pkt_count,
+                "telemetry": stop_telemetry,
             }
 
         if pid_file and pid_file.is_file():
@@ -3816,7 +4304,7 @@ def stop_capture_privileged(
             except Exception:
                 pass
 
-        return {"status": "OK", "stopped": True}
+        return {"status": "OK", "stopped": True, "telemetry": stop_telemetry}
 
 
 def _chown_file(path: Union[str, Path], user: str, group: Optional[Union[str, int]] = None) -> None:
@@ -3979,6 +4467,12 @@ def setup_s5_counters_privileged(
         lock_file = validate_operation_path(lock_file, FileOperationType.LOCK_FILE, "lock_file", allow_symlinks=False, is_test_fixture=is_test_fixture)
 
     with coordinate_lock(caller_holds_lock=caller_holds_lock, lock_path=lock_file):
+        active_state = impair.get_current_state()
+        if isinstance(active_state, dict) and active_state.get("metadata", {}).get("mode") == "N3_PARAMETERIZED":
+            raise PrivilegedHelperError(
+                f"Refusing to flush nftables forward chain for S5 counters while N3 parameterized "
+                f"impairment '{active_state.get('active_scenario')}' is active"
+            )
         ip_family_str = "ip6" if c_obj.version == 6 else "ip"
         common_filter = (
             f'oifname "{oifname}" {ip_family_str} saddr {str(c_obj)} {ip_family_str} daddr {str(t_obj)} '
@@ -6802,6 +7296,18 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
             lock_file=lock_p,
             is_test_fixture=is_test_fixture,
         )
+    elif args.action == "apply-n3-impairment":
+        return apply_n3_impairment_privileged(
+            ipv4_rtt_ms=args.ipv4_rtt_ms,
+            ipv6_rtt_ms=args.ipv6_rtt_ms,
+            dns_a_delay_ms=args.dns_a_delay_ms,
+            dns_aaaa_delay_ms=args.dns_aaaa_delay_ms,
+            ipv6_syn_packet_loss_pct=args.ipv6_syn_loss_pct,
+            include_counters=not args.no_counters,
+            caller_holds_lock=args.caller_holds_lock,
+            lock_file=lock_p,
+            is_test_fixture=is_test_fixture,
+        )
     elif args.action == "apply-dns":
         if not (0 <= args.a_delay <= 2000):
             raise PrivilegedHelperError(f"Invalid a_delay {args.a_delay}: must be between 0 and 2000")
@@ -6861,6 +7367,8 @@ def dispatch_action(args: argparse.Namespace) -> Dict[str, Any]:
         )
     elif args.action == "check-auth":
         return check_sudo_authorization(is_test_fixture=is_test_fixture)
+    elif args.action == "verify-installation":
+        return verify_installation_privileged(is_test_fixture=is_test_fixture)
     elif args.action == "setup-s5-counters":
         return setup_s5_counters_privileged(
             client_ip=args.client_ip,
@@ -7049,9 +7557,9 @@ def run_helper_action(
                 "Internal workers are executed exclusively by the root measure-s5 coordinator."
             )
         argv = [str(action)] + [str(a) for a in (extra_args or [])]
-        if caller_holds_lock and "--caller-holds-lock" not in argv and action not in ("check-auth", "measure-s5-worker"):
+        if caller_holds_lock and "--caller-holds-lock" not in argv and action not in ("check-auth", "verify-installation", "measure-s5-worker"):
             argv.append("--caller-holds-lock")
-        if lock_file and "--lock-file" not in argv and action not in ("check-auth", "measure-s5-worker"):
+        if lock_file and "--lock-file" not in argv and action not in ("check-auth", "verify-installation", "measure-s5-worker"):
             argv.extend(["--lock-file", str(lock_file)])
 
         parser = build_parser()
@@ -7080,7 +7588,7 @@ def run_helper_action(
         )
     cmd = ["sudo", "-n", str(target_python), "-I", str(target_helper), action]
 
-    if action not in ("check-auth", "measure-s5-worker"):
+    if action not in ("check-auth", "verify-installation", "measure-s5-worker"):
         if caller_holds_lock and (not extra_args or "--caller-holds-lock" not in extra_args):
             cmd.append("--caller-holds-lock")
         if lock_file and (not extra_args or "--lock-file" not in extra_args):
@@ -7214,6 +7722,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument("--caller-holds-lock", action="store_true")
     p_restore.add_argument("--lock-file", default=None)
 
+    # apply-n3-impairment
+    p_n3 = subparsers.add_parser("apply-n3-impairment", help="Apply parameterized N3.1-B network/DNS impairments")
+    p_n3.add_argument("--ipv4-rtt-ms", type=int, required=True)
+    p_n3.add_argument("--ipv6-rtt-ms", type=int, required=True)
+    p_n3.add_argument("--dns-a-delay-ms", type=int, required=True)
+    p_n3.add_argument("--dns-aaaa-delay-ms", type=int, required=True)
+    p_n3.add_argument("--ipv6-syn-loss-pct", type=int, required=True)
+    p_n3.add_argument("--no-counters", action="store_true")
+    p_n3.add_argument("--caller-holds-lock", action="store_true")
+    p_n3.add_argument("--lock-file", default=None)
+
     # apply-dns
     p_apply_dns = subparsers.add_parser("apply-dns", help="Apply DNS delays")
     p_apply_dns.add_argument("--a-delay", type=int, default=0)
@@ -7262,6 +7781,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # check-auth
     subparsers.add_parser("check-auth", help="Verify sudo authorization")
+
+    # verify-installation
+    subparsers.add_parser("verify-installation", help="Read-only integrity verification of installed helper and 14-file manifest")
 
     # setup-s5-counters
     p_setup_s5 = subparsers.add_parser("setup-s5-counters", help="Configure router S5 nftables counters")

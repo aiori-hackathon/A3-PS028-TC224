@@ -3555,6 +3555,7 @@ if ! visudo -cf /dev/stdin << EOF
 User_Alias PS028_OPERATOR = ${OPERATING_USER}
 
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-scenario *
+PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-n3-impairment *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py restore-baseline *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-dns *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py restore-dns *
@@ -3562,6 +3563,7 @@ PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py start-capture *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py stop-capture *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py check-auth
+PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py verify-installation
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py setup-s5-counters *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py read-s5-counters *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py measure-s5 *
@@ -4567,6 +4569,7 @@ cat > "${STAGING_SUDOERS}" << EOF
 User_Alias PS028_OPERATOR = ${OPERATING_USER}
 
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-scenario *
+PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-n3-impairment *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py restore-baseline *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py apply-dns *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py restore-dns *
@@ -4574,6 +4577,7 @@ PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py start-capture *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py stop-capture *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py check-auth
+PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py verify-installation
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py setup-s5-counters *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py read-s5-counters *
 PS028_OPERATOR ALL=(root) NOPASSWD: /usr/bin/python3 -I ${TARGET_DIR}/privileged_helper.py measure-s5 *

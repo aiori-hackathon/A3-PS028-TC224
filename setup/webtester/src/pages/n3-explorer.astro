@@ -1,0 +1,17 @@
+---
+import PageLayout from "@/layouts/main.astro";
+import Header from "@/components/header.astro";
+import { N3ResearchExplorer } from "@/components/research/n3-research-explorer.tsx";
+---
+
+<PageLayout title="N3 Research Observatory - Happy Eyeballs Webtester">
+  <Header titleLine1="N3 Research" titleLine2="Observatory">
+    <p class="text-black">
+      Interactive exploration of the accepted N3.3 (540 slots), N3.4 (240 slots), and N3.5 (240 slots) confirmatory dual-stack experiments across Chrome and Firefox (1,020 eligible observations, 1,022 physical attempts, 42 browser-specific cells).
+    </p>
+  </Header>
+
+  <div class="mt-8">
+    <N3ResearchExplorer client:load />
+  </div>
+</PageLayout>

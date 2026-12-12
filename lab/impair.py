@@ -12,6 +12,7 @@ safely with the DNS lock and backups.
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -76,6 +77,7 @@ BASELINE_DELAYS = {
 BASELINE_ZONE = "he.test."
 BASELINE_A_ADDR = "10.0.2.10"
 BASELINE_AAAA_ADDR = "2001:db8:2::10"
+CLIENT_IPV6_ADDR = "2001:db8:1::2"
 DNS_SERVER_IP = "10.0.1.1"
 CLIENT_NETNS = "ps028-cl"
 
@@ -1275,6 +1277,590 @@ def clear_impairments(dry_run: bool = False, lock_file: Optional[Path] = None, l
             clear_state(dry_run=False)
 
         log_ok("System restored to baseline.")
+
+
+# ==============================================================================
+# N3.1-B Parameterized Multidimensional Impairment Contract (ps028-n3-impairment-v1.0)
+# ==============================================================================
+
+N3_IMPAIRMENT_SCHEMA_VERSION = "ps028-n3-impairment-v1.0"
+N3_BASELINE_RTT_MS = 20
+
+N3_PARAMETER_BOUNDS: Dict[str, Tuple[int, int]] = {
+    "ipv4_rtt_ms": (20, 200),
+    "ipv6_rtt_ms": (20, 1000),
+    "dns_a_delay_ms": (0, 2000),
+    "dns_aaaa_delay_ms": (0, 2000),
+    "ipv6_syn_packet_loss_pct": (0, 100),
+}
+N3_REQUIRED_PARAMETER_KEYS = frozenset(N3_PARAMETER_BOUNDS.keys())
+
+
+def validate_n3_parameters(params: Any) -> Dict[str, int]:
+    """
+    Strictly validate N3.1-B multidimensional impairment parameters.
+    Rejects booleans, floats (including NaN/inf), strings, unknown keys,
+    missing required keys, and out-of-range values.
+    """
+    if type(params) is not dict:
+        raise ImpairmentError(
+            f"N3 impairment parameters must be a dict, got {type(params).__name__}"
+        )
+
+    actual_keys = set(params.keys())
+    missing = sorted(N3_REQUIRED_PARAMETER_KEYS - actual_keys)
+    if missing:
+        raise ImpairmentError(f"Missing required N3 parameter(s): {missing}")
+
+    unknown = sorted(actual_keys - N3_REQUIRED_PARAMETER_KEYS)
+    if unknown:
+        raise ImpairmentError(f"Unknown N3 parameter(s) rejected: {unknown}")
+
+    validated: Dict[str, int] = {}
+    for key in sorted(N3_REQUIRED_PARAMETER_KEYS):
+        raw_val = params[key]
+        if type(raw_val) is not int:
+            raise ImpairmentError(
+                f"N3 parameter '{key}' must be an exact integer (not {type(raw_val).__name__}): {raw_val!r}"
+            )
+        lo, hi = N3_PARAMETER_BOUNDS[key]
+        if not (lo <= raw_val <= hi):
+            raise ImpairmentError(
+                f"N3 parameter '{key}'={raw_val} out of bounds [{lo}, {hi}]"
+            )
+        validated[key] = raw_val
+
+    return validated
+
+
+def canonical_n3_condition_id(params: Dict[str, Any]) -> Tuple[str, str, str]:
+    """
+    Compute deterministic canonical JSON, condition ID, and SHA-256 digest.
+    Returns (condition_id, canonical_json, condition_sha256).
+    Separate from historical S0-S6 scenario identifiers.
+    """
+    v = validate_n3_parameters(params)
+    canonical_json = json.dumps(v, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+    condition_id = (
+        f"N3-v1-v4rtt{v['ipv4_rtt_ms']}-v6rtt{v['ipv6_rtt_ms']}"
+        f"-da{v['dns_a_delay_ms']}-daaaa{v['dns_aaaa_delay_ms']}"
+        f"-synloss{v['ipv6_syn_packet_loss_pct']}"
+    )
+    return condition_id, canonical_json, digest
+
+
+def compute_n3_directional_delays(ipv4_rtt_ms: int, ipv6_rtt_ms: int) -> Dict[str, Any]:
+    """
+    Divide configured total RTT symmetrically across forward and reverse qdiscs.
+    Odd integer RTTs place the extra 1 ms on the reverse (sv->rt) link so
+    forward_ms + reverse_ms == configured_rtt_ms with zero rounding drift.
+    Never adds the 20 ms baseline a second time.
+    """
+    v4_fwd = ipv4_rtt_ms // 2
+    v4_rev = ipv4_rtt_ms - v4_fwd
+    v6_fwd = ipv6_rtt_ms // 2
+    v6_rev = ipv6_rtt_ms - v6_fwd
+    return {
+        "delays": {
+            "ps028-rt-sv4": f"{v4_fwd}ms",
+            "ps028-sv-rt4": f"{v4_rev}ms",
+            "ps028-rt-sv6": f"{v6_fwd}ms",
+            "ps028-sv-rt6": f"{v6_rev}ms",
+        },
+        "directional_ms": {
+            "ipv4_forward_ms": v4_fwd,
+            "ipv4_reverse_ms": v4_rev,
+            "ipv6_forward_ms": v6_fwd,
+            "ipv6_reverse_ms": v6_rev,
+        },
+        "configured_total_rtt_ms": {
+            "ipv4": v4_fwd + v4_rev,
+            "ipv6": v6_fwd + v6_rev,
+        },
+        "additional_delay_vs_baseline_ms": {
+            "ipv4": ipv4_rtt_ms - N3_BASELINE_RTT_MS,
+            "ipv6": ipv6_rtt_ms - N3_BASELINE_RTT_MS,
+        },
+    }
+
+
+def build_n3_nftables_script(
+    ipv6_syn_packet_loss_pct: int,
+    include_counters: bool = True,
+) -> Dict[str, Any]:
+    """
+    Construct deterministic nftables script for IPv6 SYN packet loss in
+    table inet ps028_impair (ps028-rt forward hook).
+
+    Matches ONLY:
+      oifname "ps028-rt-sv6" ip6 saddr 2001:db8:1::2 ip6 daddr 2001:db8:2::10
+      tcp dport 80 tcp flags syn / syn,ack
+    (All eligible client->server IPv6 SYNs including retransmissions; excludes
+     SYN-ACK, established traffic, IPv4, DNS, and host traffic.)
+    """
+    if type(ipv6_syn_packet_loss_pct) is not int or not (0 <= ipv6_syn_packet_loss_pct <= 100):
+        raise ImpairmentError(
+            f"ipv6_syn_packet_loss_pct must be integer 0..100, got {ipv6_syn_packet_loss_pct!r}"
+        )
+
+    match_expr = (
+        f'oifname "ps028-rt-sv6" ip6 saddr {CLIENT_IPV6_ADDR} ip6 daddr {BASELINE_AAAA_ADDR} '
+        f"tcp dport 80 tcp flags syn / syn,ack"
+    )
+    if ipv6_syn_packet_loss_pct == 0 and not include_counters:
+        return {
+            "script": "",
+            "table": f"{NFT_FAMILY} {NFT_TABLE_NAME}",
+            "chain": "forward",
+            "match_expression": match_expr,
+            "counters": [],
+            "loss_mode": "NONE_ZERO_PCT",
+        }
+
+    lines = [
+        f"add table {NFT_FAMILY} {NFT_TABLE_NAME}",
+        f"add chain {NFT_FAMILY} {NFT_TABLE_NAME} forward {{ type filter hook forward priority 0; policy accept; }}",
+    ]
+    counters: List[str] = []
+    if include_counters:
+        counters = ["syn_total", "syn_dropped", "syn_not_dropped"]
+        for cname in counters:
+            lines.append(f"add counter {NFT_FAMILY} {NFT_TABLE_NAME} {cname}")
+    lines.append(f"flush chain {NFT_FAMILY} {NFT_TABLE_NAME} forward")
+
+    if include_counters:
+        lines.append(
+            f'add rule {NFT_FAMILY} {NFT_TABLE_NAME} forward {match_expr} counter name "syn_total"'
+        )
+
+    if ipv6_syn_packet_loss_pct == 0:
+        loss_mode = "ZERO_PCT_NO_DROP"
+        if include_counters:
+            lines.append(
+                f'add rule {NFT_FAMILY} {NFT_TABLE_NAME} forward {match_expr} counter name "syn_not_dropped"'
+            )
+    elif ipv6_syn_packet_loss_pct == 100:
+        loss_mode = "UNCONDITIONAL_100_PCT_DROP"
+        drop_ctr = 'counter name "syn_dropped" ' if include_counters else ""
+        lines.append(
+            f"add rule {NFT_FAMILY} {NFT_TABLE_NAME} forward {match_expr} {drop_ctr}drop"
+        )
+    else:
+        loss_mode = f"RANDOM_MOD_100_LT_{ipv6_syn_packet_loss_pct}"
+        drop_ctr = 'counter name "syn_dropped" ' if include_counters else ""
+        lines.append(
+            f"add rule {NFT_FAMILY} {NFT_TABLE_NAME} forward {match_expr} "
+            f"numgen random mod 100 < {ipv6_syn_packet_loss_pct} {drop_ctr}drop"
+        )
+        if include_counters:
+            lines.append(
+                f'add rule {NFT_FAMILY} {NFT_TABLE_NAME} forward {match_expr} counter name "syn_not_dropped"'
+            )
+
+    return {
+        "script": "\n".join(lines) + "\n",
+        "table": f"{NFT_FAMILY} {NFT_TABLE_NAME}",
+        "chain": "forward",
+        "match_expression": match_expr,
+        "counters": counters,
+        "loss_mode": loss_mode,
+    }
+
+
+def _normalize_tcp_flags_token(val: Any) -> Optional[frozenset]:
+    """Normalize libnftables-json TCP flag representations (str, list, or int bitmask)."""
+    flag_bits = {
+        0x01: "fin", 0x02: "syn", 0x04: "rst", 0x08: "psh",
+        0x10: "ack", 0x20: "urg", 0x40: "ece", 0x80: "cwr",
+    }
+    if isinstance(val, int) and not isinstance(val, bool):
+        return frozenset(name for bit, name in flag_bits.items() if val & bit)
+    if isinstance(val, str):
+        parts = [p.strip().lower() for p in val.split(",") if p.strip()]
+        return frozenset(parts) if parts else None
+    if isinstance(val, list):
+        parts = [str(p).strip().lower() for p in val if str(p).strip()]
+        return frozenset(parts) if parts else None
+    return None
+
+
+def _normalize_n3_rule_expr(expr: Any) -> Tuple[Tuple[Any, ...], Tuple[Any, ...]]:
+    """
+    Validate the 5-part N3 IPv6 SYN selection predicate at the head of a rule's expr
+    and return (normalized_predicate_tuple, normalized_action_tuple).
+    Raises ImpairmentError on any mismatch or unexpected expression.
+    """
+    if not isinstance(expr, list) or len(expr) < 5:
+        raise ImpairmentError(f"N3 nftables rule expr malformed or missing predicates: {expr!r}")
+
+    p0, p1, p2, p3, p4 = expr[:5]
+    # 1. oifname "ps028-rt-sv6"
+    if not (
+        isinstance(p0, dict)
+        and isinstance(p0.get("match"), dict)
+        and p0["match"].get("op") == "=="
+        and p0["match"].get("left") == {"meta": {"key": "oifname"}}
+        and p0["match"].get("right") == "ps028-rt-sv6"
+    ):
+        raise ImpairmentError(f"N3 rule missing/mismatched oifname predicate: {p0!r}")
+
+    # 2. ip6 saddr 2001:db8:1::2
+    if not (
+        isinstance(p1, dict)
+        and isinstance(p1.get("match"), dict)
+        and p1["match"].get("op") == "=="
+        and p1["match"].get("left") == {"payload": {"protocol": "ip6", "field": "saddr"}}
+    ):
+        raise ImpairmentError(f"N3 rule missing/mismatched ip6 saddr predicate: {p1!r}")
+    try:
+        if ipaddress.IPv6Address(str(p1["match"].get("right"))) != ipaddress.IPv6Address(CLIENT_IPV6_ADDR):
+            raise ValueError("address mismatch")
+    except ValueError as exc:
+        raise ImpairmentError(f"N3 rule ip6 saddr mismatch: {p1!r}") from exc
+
+    # 3. ip6 daddr 2001:db8:2::10
+    if not (
+        isinstance(p2, dict)
+        and isinstance(p2.get("match"), dict)
+        and p2["match"].get("op") == "=="
+        and p2["match"].get("left") == {"payload": {"protocol": "ip6", "field": "daddr"}}
+    ):
+        raise ImpairmentError(f"N3 rule missing/mismatched ip6 daddr predicate: {p2!r}")
+    try:
+        if ipaddress.IPv6Address(str(p2["match"].get("right"))) != ipaddress.IPv6Address(BASELINE_AAAA_ADDR):
+            raise ValueError("address mismatch")
+    except ValueError as exc:
+        raise ImpairmentError(f"N3 rule ip6 daddr mismatch: {p2!r}") from exc
+
+    # 4. tcp dport 80
+    if not (
+        isinstance(p3, dict)
+        and isinstance(p3.get("match"), dict)
+        and p3["match"].get("op") == "=="
+        and p3["match"].get("left") == {"payload": {"protocol": "tcp", "field": "dport"}}
+        and p3["match"].get("right") == 80
+    ):
+        raise ImpairmentError(f"N3 rule missing/mismatched tcp dport 80 predicate: {p3!r}")
+
+    # 5. tcp flags syn / syn,ack
+    if not (
+        isinstance(p4, dict)
+        and isinstance(p4.get("match"), dict)
+        and p4["match"].get("op") == "=="
+        and isinstance(p4["match"].get("left"), dict)
+        and isinstance(p4["match"]["left"].get("&"), list)
+        and len(p4["match"]["left"]["&"]) == 2
+        and p4["match"]["left"]["&"][0] == {"payload": {"protocol": "tcp", "field": "flags"}}
+        and _normalize_tcp_flags_token(p4["match"]["left"]["&"][1]) == frozenset({"syn", "ack"})
+        and _normalize_tcp_flags_token(p4["match"].get("right")) == frozenset({"syn"})
+    ):
+        raise ImpairmentError(f"N3 rule missing/mismatched tcp flags syn/syn,ack predicate: {p4!r}")
+
+    actions: List[Any] = []
+    for item in expr[5:]:
+        if not isinstance(item, dict):
+            raise ImpairmentError(f"Unexpected non-dict nftables action: {item!r}")
+        if "counter" in item:
+            ctr_val = item["counter"]
+            cname = ctr_val.get("name") if isinstance(ctr_val, dict) else ctr_val
+            if not isinstance(cname, str) or not cname:
+                raise ImpairmentError(f"Malformed counter reference in rule: {item!r}")
+            actions.append(("counter", cname))
+        elif "drop" in item and item["drop"] is None:
+            actions.append(("drop",))
+        elif "match" in item and isinstance(item["match"], dict):
+            m = item["match"]
+            left = m.get("left")
+            if not (isinstance(left, dict) and isinstance(left.get("numgen"), dict)):
+                raise ImpairmentError(f"Unexpected match expression in N3 rule actions: {item!r}")
+            ng = left["numgen"]
+            actions.append((
+                "numgen",
+                m.get("op"),
+                ng.get("mode"),
+                ng.get("mod"),
+                ng.get("offset", 0),
+                m.get("right"),
+            ))
+        else:
+            raise ImpairmentError(f"Unexpected nftables rule action: {item!r}")
+
+    return ("SYN_PREDICATE_OK",), tuple(actions)
+
+
+def verify_n3_nftables_readback(
+    raw_json_output: str,
+    ipv6_syn_packet_loss_pct: int,
+    include_counters: bool = True,
+) -> Dict[str, Any]:
+    """
+    Strictly validate `nft -j list table inet ps028_impair` JSON output against
+    the canonical intended N3.1-B configuration for all 6 (loss_pct, include_counters) classes.
+    Ignores mutable counter packet/byte counts and kernel handles.
+    """
+    if not isinstance(raw_json_output, str) or not raw_json_output.strip():
+        raise ImpairmentError("Empty or unavailable nftables JSON readback")
+    try:
+        parsed = json.loads(raw_json_output)
+    except json.JSONDecodeError as exc:
+        raise ImpairmentError(f"Malformed nftables JSON readback: {exc}") from exc
+
+    entries = parsed.get("nftables") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        raise ImpairmentError("nftables JSON readback missing 'nftables' list")
+
+    tables = []
+    chains = []
+    counters = []
+    rules = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if "table" in entry:
+            tables.append(entry["table"])
+        elif "chain" in entry:
+            chains.append(entry["chain"])
+        elif "counter" in entry:
+            counters.append(entry["counter"])
+        elif "rule" in entry:
+            rules.append(entry["rule"])
+
+    if len(tables) != 1 or tables[0].get("family") != NFT_FAMILY or tables[0].get("name") != NFT_TABLE_NAME:
+        raise ImpairmentError(f"nftables readback table mismatch: {tables!r}")
+
+    if len(chains) != 1:
+        raise ImpairmentError(f"nftables readback expected exactly 1 chain, found {len(chains)}")
+    ch = chains[0]
+    if (
+        ch.get("family") != NFT_FAMILY
+        or ch.get("table") != NFT_TABLE_NAME
+        or ch.get("name") != "forward"
+        or ch.get("type") != "filter"
+        or ch.get("hook") != "forward"
+        or ch.get("prio") != 0
+        or ch.get("policy") != "accept"
+    ):
+        raise ImpairmentError(f"nftables readback chain specification mismatch: {ch!r}")
+
+    counter_names = [c.get("name") for c in counters if isinstance(c, dict)]
+    if len(counter_names) != len(counters):
+        raise ImpairmentError(f"Malformed counter object in nftables readback: {counters!r}")
+    expected_counters = {"syn_total", "syn_dropped", "syn_not_dropped"} if include_counters else set()
+    if set(counter_names) != expected_counters or len(counter_names) != len(expected_counters):
+        raise ImpairmentError(
+            f"nftables readback counter mismatch: expected {sorted(expected_counters)}, got {sorted(counter_names)}"
+        )
+
+    observed_actions: List[Tuple[Any, ...]] = []
+    for r in rules:
+        if not isinstance(r, dict) or r.get("chain") != "forward" or r.get("table") != NFT_TABLE_NAME:
+            raise ImpairmentError(f"nftables readback unexpected rule target: {r!r}")
+        _, act = _normalize_n3_rule_expr(r.get("expr"))
+        observed_actions.append(act)
+
+    if ipv6_syn_packet_loss_pct == 0:
+        expected_actions = (
+            [(("counter", "syn_total"),), (("counter", "syn_not_dropped"),)]
+            if include_counters
+            else []
+        )
+    elif ipv6_syn_packet_loss_pct == 100:
+        expected_actions = (
+            [(("counter", "syn_total"),), (("counter", "syn_dropped"), ("drop",))]
+            if include_counters
+            else [(("drop",),)]
+        )
+    else:
+        numgen_act = ("numgen", "<", "random", 100, 0, ipv6_syn_packet_loss_pct)
+        expected_actions = (
+            [
+                (("counter", "syn_total"),),
+                (numgen_act, ("counter", "syn_dropped"), ("drop",)),
+                (("counter", "syn_not_dropped"),),
+            ]
+            if include_counters
+            else [(numgen_act, ("drop",))]
+        )
+
+    if observed_actions != expected_actions:
+        raise ImpairmentError(
+            f"nftables readback rule/ordering mismatch for loss={ipv6_syn_packet_loss_pct}% "
+            f"(counters={include_counters}): expected {expected_actions!r}, got {observed_actions!r}"
+        )
+
+    return {
+        "verified": True,
+        "table": f"{NFT_FAMILY} {NFT_TABLE_NAME}",
+        "chain": "forward",
+        "counters": sorted(counter_names),
+        "rule_count": len(observed_actions),
+        "loss_pct": ipv6_syn_packet_loss_pct,
+        "include_counters": include_counters,
+    }
+
+
+def verify_n3_nftables_absent(raw_json_output: str) -> Dict[str, Any]:
+    """
+    Verify absence of project table `inet ps028_impair` from `nft -j list tables`
+    JSON output. Distinguishes confirmed absence from command/permission/parse
+    failures and unexpected table presence (fail-closed).
+    """
+    if not isinstance(raw_json_output, str) or not raw_json_output.strip():
+        raise ImpairmentError("Empty or unavailable nftables table-inventory JSON readback")
+    try:
+        parsed = json.loads(raw_json_output)
+    except json.JSONDecodeError as exc:
+        raise ImpairmentError(f"Malformed nftables table-inventory JSON readback: {exc}") from exc
+
+    entries = parsed.get("nftables") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        raise ImpairmentError("nftables table-inventory JSON readback missing 'nftables' list")
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        tbl = entry.get("table")
+        if isinstance(tbl, dict) and tbl.get("family") == NFT_FAMILY and tbl.get("name") == NFT_TABLE_NAME:
+            raise ImpairmentError(
+                f"nftables readback mismatch: unexpected table {NFT_FAMILY} {NFT_TABLE_NAME} present"
+            )
+
+    return {
+        "verified": True,
+        "table_absent": True,
+        "method": "nft_j_list_tables",
+    }
+
+
+def build_n3_impairment_evidence(
+    *,
+    params: Dict[str, int],
+    condition_id: str,
+    condition_sha256: str,
+    rtt_plan: Dict[str, Any],
+    stage_outcomes: Dict[str, Any],
+    readback: Dict[str, Any],
+    nft_spec: Dict[str, Any],
+    dns_identity: Dict[str, Any],
+    verification_status: str,
+    rollback_status: Dict[str, Any],
+    is_dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Build machine-readable ps028-n3-impairment-v1.0 evidence contract."""
+    return {
+        "schema_version": N3_IMPAIRMENT_SCHEMA_VERSION,
+        "condition_id": condition_id,
+        "condition_sha256": condition_sha256,
+        "is_dry_run": is_dry_run,
+        "requested_parameters": dict(params),
+        "planned_directional_delays": rtt_plan,
+        "stage_outcomes": stage_outcomes,
+        "observed_readback": readback,
+        "router_rule_and_counters": {
+            "namespace": NFT_NAMESPACE,
+            "table": nft_spec.get("table"),
+            "chain": nft_spec.get("chain"),
+            "match_expression": nft_spec.get("match_expression"),
+            "counters": nft_spec.get("counters"),
+            "loss_mode": nft_spec.get("loss_mode"),
+            "configured_probability_pct": params["ipv6_syn_packet_loss_pct"],
+            "note": (
+                "Configured probability is not equal to eligible SYN count, "
+                "observed rule drops, or browser-level fallback probability."
+            ),
+        },
+        "dns_configuration_identity": dns_identity,
+        "verification_status": verification_status,
+        "rollback_and_cleanup": rollback_status,
+        "measured_calibration": {
+            "measured_ipv4_rtt_ms": None,
+            "measured_ipv6_rtt_ms": None,
+            "measured_dns_a_delay_ms": None,
+            "measured_dns_aaaa_delay_ms": None,
+            "status": (
+                "SYNTHETIC_DRY_RUN_NOT_LIVE_CALIBRATION"
+                if is_dry_run
+                else "DEFERRED_TO_LIVE_CALIBRATION_N3_2A"
+            ),
+        },
+    }
+
+
+def apply_n3_impairment(
+    params: Dict[str, Any],
+    dry_run: bool = False,
+    lock_file: Optional[Path] = None,
+    lock_timeout: float = 5.0,
+    include_counters: bool = True,
+) -> Dict[str, Any]:
+    """
+    Validate and apply a parameterized N3.1-B multidimensional impairment under .lab.lock.
+    Delegates to privileged_helper when unprivileged.
+    """
+    v = validate_n3_parameters(params)
+    condition_id, _, cond_sha = canonical_n3_condition_id(v)
+    rtt_plan = compute_n3_directional_delays(v["ipv4_rtt_ms"], v["ipv6_rtt_ms"])
+    nft_spec = build_n3_nftables_script(v["ipv6_syn_packet_loss_pct"], include_counters=include_counters)
+
+    target_lock = concurrency.resolve_lab_lock_file(lock_file, is_live=not dry_run)
+    with acquire_lab_lock(timeout=lock_timeout, lock_path=target_lock):
+        if dry_run:
+            apply_netem_delays(rtt_plan["delays"], dry_run=True)
+            if nft_spec["script"]:
+                log_info(f"[DRY-RUN] Would apply N3 nftables script ({nft_spec['loss_mode']}) in {NFT_NAMESPACE}")
+            apply_dns_delays(
+                a_delay_ms=v["dns_a_delay_ms"],
+                aaaa_delay_ms=v["dns_aaaa_delay_ms"],
+                dry_run=True,
+            )
+            return build_n3_impairment_evidence(
+                params=v,
+                condition_id=condition_id,
+                condition_sha256=cond_sha,
+                rtt_plan=rtt_plan,
+                stage_outcomes={"tc_netem": "DRY_RUN", "nftables": "DRY_RUN", "dns": "DRY_RUN"},
+                readback={"tc_qdisc": None, "nftables": None, "dns_config": None},
+                nft_spec=nft_spec,
+                dns_identity={"config_path": str(DNS_CONFIG_FILE), "A_delay_ms": v["dns_a_delay_ms"], "AAAA_delay_ms": v["dns_aaaa_delay_ms"]},
+                verification_status="DRY_RUN_NOT_APPLIED",
+                rollback_status={"rollback_attempted": False, "baseline_restored": None},
+                is_dry_run=True,
+            )
+
+        if is_root():
+            if SCRIPT_DIR == Path("/usr/local/libexec/ps028/lab"):
+                import privileged_helper as priv_helper
+            else:
+                import lab.privileged_helper as priv_helper
+            return priv_helper.apply_n3_impairment_privileged(
+                ipv4_rtt_ms=v["ipv4_rtt_ms"],
+                ipv6_rtt_ms=v["ipv6_rtt_ms"],
+                dns_a_delay_ms=v["dns_a_delay_ms"],
+                dns_aaaa_delay_ms=v["dns_aaaa_delay_ms"],
+                ipv6_syn_packet_loss_pct=v["ipv6_syn_packet_loss_pct"],
+                include_counters=include_counters,
+                caller_holds_lock=True,
+                lock_file=target_lock,
+                lock_timeout=lock_timeout,
+            )
+
+        import lab.privileged_helper as priv_helper
+        extra = [
+            "--ipv4-rtt-ms", str(v["ipv4_rtt_ms"]),
+            "--ipv6-rtt-ms", str(v["ipv6_rtt_ms"]),
+            "--dns-a-delay-ms", str(v["dns_a_delay_ms"]),
+            "--dns-aaaa-delay-ms", str(v["dns_aaaa_delay_ms"]),
+            "--ipv6-syn-loss-pct", str(v["ipv6_syn_packet_loss_pct"]),
+        ]
+        if not include_counters:
+            extra.append("--no-counters")
+        return priv_helper.run_helper_action(
+            "apply-n3-impairment",
+            extra_args=extra,
+            caller_holds_lock=True,
+            lock_file=target_lock,
+        )
 
 
 def self_test_baseline(
