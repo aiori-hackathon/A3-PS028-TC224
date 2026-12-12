@@ -57,6 +57,74 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install --require-hashes -r requirements.lock
 
+      - name: Secure hosted Python import directories for RACOG
+        run: |
+          env -u PYTHONPATH -u PYTHONHOME python3 -I -B - << 'EOF'
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          if os.environ.get("GITHUB_ACTIONS") != "true":
+              raise RuntimeError("Expected GitHub Actions environment")
+
+          if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+              raise RuntimeError("Expected disposable GitHub-hosted runner")
+
+          cache = Path(os.environ["RUNNER_TOOL_CACHE"]).resolve()
+          prefix = Path(sys.base_prefix).resolve()
+
+          if not prefix.is_relative_to(cache / "Python"):
+              raise RuntimeError(f"Unexpected Python installation: {prefix}")
+
+          print(f"[INFO] Python installation: {prefix}")
+
+          for raw in sys.path:
+              if not raw or raw == ".":
+                  raise RuntimeError(f"Unsafe import path: {raw!r}")
+
+              path = Path(raw)
+
+              if not path.is_dir():
+                  continue
+
+              resolved = path.resolve()
+              mode = resolved.stat().st_mode
+
+              print(f"[BEFORE] {resolved}: {oct(stat.S_IMODE(mode))}")
+
+              if mode & stat.S_IWOTH:
+                  if not resolved.is_relative_to(prefix):
+                      raise RuntimeError(
+                          f"Unsafe directory outside Python installation: {resolved}"
+                      )
+
+                  subprocess.run(
+                      ["sudo", "-n", "chmod", "o-w", "--", str(resolved)],
+                      check=True
+                  )
+
+              new_mode = resolved.stat().st_mode
+
+              if new_mode & stat.S_IWOTH:
+                  raise RuntimeError(f"Permission remediation failed: {resolved}")
+
+              print(f"[AFTER] {resolved}: {oct(stat.S_IMODE(new_mode))}")
+
+          root = Path.cwd().resolve()
+          sys.path.insert(0, str(root))
+
+          from research.racog.reanalysis_gateway import audit_runtime_sys_path
+
+          ok, errors = audit_runtime_sys_path(root)
+
+          if not ok:
+              raise RuntimeError(f"RACOG runtime audit failed: {errors}")
+
+          print("[PASS] RACOG runtime import-path audit passed")
+          EOF
+
       - name: Python environment and dependency diagnostics
         run: |
           python3 -c "
