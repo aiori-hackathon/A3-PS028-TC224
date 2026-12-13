@@ -1292,15 +1292,16 @@ export const N3PacketTimelineView: React.FC<{
   }
 
   const maxT = Math.max(10, ...tl.events.map((e) => e.t_ms));
-  const W = 740;
-  const H = 46 + tl.events.length * 24;
-  const padL = 170;
-  const padR = 40;
+  const W = 760;
+  const rowH = 34;
+  const H = 36 + tl.events.length * rowH;
+  const padL = 175;
+  const padR = 24;
   const plotW = W - padL - padR;
   const xOf = (t: number) => padL + (t / maxT) * plotW;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="n3-packet-timeline">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-foreground">
           <strong>
@@ -1329,11 +1330,14 @@ export const N3PacketTimelineView: React.FC<{
         )}
       </div>
       <div className="overflow-x-auto rounded-lg border border-border bg-card p-3">
-        <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full min-w-[540px]">
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full min-w-[560px]" data-testid="n3-packet-timeline-svg">
           {tl.events.map((ev, i) => {
-            const y = 24 + i * 24;
+            const y = 26 + i * rowH;
             const color = ev.family === 'IPv6' ? '#7c3aed' : '#16a34a';
             const x = xOf(ev.t_ms);
+            const nearRight = x > W - padR - 230;
+            const labelX = nearRight ? Math.max(padL + 4, x - 10) : x + 10;
+            const anchor = nearRight ? 'end' : 'start';
             return (
               <g key={`${ev.event_type}-${i}`}>
                 <line
@@ -1342,14 +1346,24 @@ export const N3PacketTimelineView: React.FC<{
                   y1={y}
                   y2={y}
                   className="stroke-border"
-                  strokeWidth="0.6"
-                  opacity="0.6"
+                  strokeWidth="0.7"
+                  opacity="0.65"
                 />
-                <text x={padL - 8} y={y + 4} textAnchor="end" className="fill-foreground text-[10px] font-mono">
+                <text x={padL - 10} y={y + 3.5} textAnchor="end" className="fill-foreground text-[10px] font-mono">
                   {ev.event_type}
                 </text>
-                <circle cx={x} cy={y} r="4.5" fill={color} />
-                <text x={Math.min(W - padR - 4, x + 8)} y={y + 4} className="fill-muted-foreground text-[10px]">
+                <circle cx={x} cy={y} r="4.5" fill={color} className="stroke-card" strokeWidth="1.2" />
+                <text
+                  x={labelX}
+                  y={y - 8}
+                  textAnchor={anchor}
+                  paintOrder="stroke"
+                  stroke="var(--card)"
+                  strokeWidth="4"
+                  strokeLinejoin="round"
+                  className="fill-foreground text-[10px]"
+                  data-testid={`n3-timeline-label-${i}`}
+                >
                   {ev.t_ms.toFixed(2)} ms — {ev.detail}
                 </text>
               </g>

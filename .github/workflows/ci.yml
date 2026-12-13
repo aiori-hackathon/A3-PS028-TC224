@@ -342,6 +342,7 @@ jobs:
           node test/n2-release-browser.test.mjs
           PS028_RELEASE_BUILD=1 node test/racog-browser.test.mjs
           node test/n3-observatory-browser.test.mjs
+          node test/racog-n3-visual-refinement.test.mjs
           test ! -e dist/data/demo_bundle.json
           test ! -e dist/data/demo_bundle.json.provenance.json
           test -f dist/data/n2/SHA256SUMS

@@ -145,9 +145,10 @@ async function main() {
     await page.waitForSelector('[data-testid="timeline-racog-gap"]');
     await maybeShot(page, '03-racog-decomposition.png');
 
-    // Check confirmatory unavailable timeline state & illustrative mode
+    // Check confirmatory interval summary (yellow warning box removed) & illustrative mode
     await page.getByTestId('timeline-mode-conf').click();
-    await page.waitForSelector('[data-testid="timeline-unavailable-state"]');
+    await page.waitForSelector('[data-testid="confirmatory-interval-summary"]');
+    assert.equal(await page.locator('[data-testid="timeline-unavailable-state"]').count(), 0);
     await page.getByTestId('decomp-mode-illustrative').click();
     await page.waitForSelector('[data-testid="illustrative-calculator-banner"]');
 

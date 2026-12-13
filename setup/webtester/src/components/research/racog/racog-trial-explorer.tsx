@@ -98,7 +98,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
             data-testid="explorer-mode-confirmatory"
             onClick={() => setSubMode('CONFIRMATORY')}
             className={`px-3 py-1.5 font-semibold cursor-pointer ${
-              subMode === 'CONFIRMATORY' ? 'bg-[#097009] text-white' : 'bg-background text-foreground'
+              subMode === 'CONFIRMATORY' ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-background text-foreground'
             }`}
           >
             Controlled Confirmatory RVC Trials (960)
@@ -108,7 +108,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
             data-testid="explorer-mode-retrospective"
             onClick={() => setSubMode('RETROSPECTIVE')}
             className={`px-3 py-1.5 font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
-              subMode === 'RETROSPECTIVE' ? 'bg-[#097009] text-white' : 'bg-background text-foreground'
+              subMode === 'RETROSPECTIVE' ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-background text-foreground'
             }`}
           >
             <Globe className="size-3.5" />
@@ -136,7 +136,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
           <div className="rounded-xl border border-border bg-card p-4 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
-                <Filter className="size-3.5 text-[#097009]" />
+                <Filter className="size-3.5 text-[#097009] dark:text-[#86EFAC]" />
                 Confirmatory Filter Controls (Controlled Reference-Client Observations Only — No Chrome/Firefox Labels)
               </span>
               <button
@@ -145,7 +145,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
                   setFilters(DEFAULT_TRIAL_FILTERS);
                   setPage(1);
                 }}
-                className="text-[#097009] underline underline-offset-2 cursor-pointer"
+                className="text-[#097009] dark:text-[#86EFAC] underline underline-offset-2 cursor-pointer"
               >
                 Reset filters
               </button>
@@ -351,7 +351,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
                             active ? 'bg-[#097009]/10' : ''
                           }`}
                         >
-                          <td className="p-2 font-semibold text-[#097009]">{t.public_trial_id}</td>
+                          <td className="p-2 font-semibold text-[#097009] dark:text-[#86EFAC]">{t.public_trial_id}</td>
                           <td className="p-2">{t.experiment_id}</td>
                           <td className="p-2">{t.variant_id}</td>
                           <td className="p-2">{t.condition_label}</td>
@@ -373,13 +373,13 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
             <div className="rounded-xl border border-border bg-card p-5 space-y-4 shadow-xs" data-testid="trial-detail-inspector">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                 <div>
-                  <div className="text-xs font-mono text-[#097009] font-semibold">SELECTED CONTROLLED TRIAL DETAIL</div>
+                  <div className="text-xs font-mono text-[#097009] dark:text-[#86EFAC] font-semibold">SELECTED CONTROLLED TRIAL DETAIL</div>
                   <h3 className="text-base font-bold font-mono text-foreground">{selectedTrial.public_trial_id}</h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => onInspectInDecomposition(selectedTrial.public_trial_id)}
-                  className="px-3 py-1.5 rounded-lg bg-[#097009] text-white text-xs font-semibold cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] text-xs font-semibold cursor-pointer"
                 >
                   Open in Signed Decomposition →
                 </button>
@@ -421,7 +421,7 @@ export const RacogTrialExplorer: React.FC<RacogTrialExplorerProps> = ({
       ) : (
         /* Strictly Separate Retrospective Browser Section */
         <div className="space-y-5" data-testid="retrospective-browser-section">
-          <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 p-4 text-xs text-sky-950 space-y-1">
+          <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 p-4 text-xs text-sky-950 dark:text-sky-200 space-y-1">
             <div className="font-bold">
               Separated Retrospective Browser RACOG Evaluation (562 Attempts Across October &amp; December 2026)
             </div>

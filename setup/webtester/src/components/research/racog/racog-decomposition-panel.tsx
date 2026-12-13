@@ -156,13 +156,13 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
       <section className="rounded-xl border border-border bg-card p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-3">
           <div className="space-y-1">
-            <div className="text-xs font-mono text-[#097009] font-semibold">
+            <div className="text-xs font-mono text-[#097009] dark:text-[#86EFAC] font-semibold">
               THEOREM 2 · EXACT ALGEBRAIC DECOMPOSITION IDENTITY
             </div>
             <h2 className="text-lg font-bold text-foreground font-mono overflow-x-auto">
               GP = ΔI + ΔF + ΔS + ΔT
             </h2>
-            <p className="text-xs text-black/80 max-w-3xl">
+            <p className="text-xs text-black/80 dark:text-[#B5C9BC] max-w-3xl">
               Every signed component can be positive or negative and is never clamped to zero or expressed as a pie/percentage share. This algebraic identity is purely mathematical, not a causal attribution theorem.
             </p>
           </div>
@@ -173,7 +173,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
               data-testid="decomp-mode-measured"
               onClick={() => setMode('MEASURED_EVIDENCE')}
               className={`px-3 py-1.5 font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                mode === 'MEASURED_EVIDENCE' ? 'bg-[#097009] text-white' : 'bg-background text-foreground'
+                mode === 'MEASURED_EVIDENCE' ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-background text-foreground'
               }`}
             >
               <Database className="size-3.5" />
@@ -200,7 +200,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
             return (
               <div key={card.key} className="rounded-lg border border-border bg-background/80 p-3 space-y-1.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-sm text-[#097009]">{card.symbol}</span>
+                  <span className="font-mono font-bold text-sm text-[#097009] dark:text-[#86EFAC]">{card.symbol}</span>
                   <code className="text-[11px] bg-muted px-1.5 py-0.5 rounded">{card.formula}</code>
                 </div>
                 <div className="font-semibold text-foreground">{card.title}</div>
@@ -209,7 +209,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
                     ? `${step.value >= 0 ? '+' : ''}${step.value.toFixed(4)} ms`
                     : 'null (Unavailable)'}
                 </div>
-                <p className="text-[11px] text-black/75 leading-relaxed">{card.desc}</p>
+                <p className="text-[11px] text-black/75 dark:text-[#B5C9BC] leading-relaxed">{card.desc}</p>
               </div>
             );
           })}
@@ -219,7 +219,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
         {mode === 'MEASURED_EVIDENCE' ? (
           <div className="rounded-lg border border-border bg-background/70 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-[#097009] inline-flex items-center gap-1">
+              <span className="font-semibold text-[#097009] dark:text-[#86EFAC] inline-flex items-center gap-1">
                 <Layers className="size-3.5" />
                 Genuine Confirmatory Trial:
               </span>
@@ -268,8 +268,8 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
             data-testid="illustrative-calculator-banner"
             className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 space-y-3 text-xs"
           >
-            <div className="flex items-center gap-2 font-semibold text-amber-950">
-              <AlertTriangle className="size-4 text-amber-700 shrink-0" />
+            <div className="flex items-center gap-2 font-semibold text-amber-950 dark:text-[#FCD34D]">
+              <AlertTriangle className="size-4 text-amber-700 dark:text-[#FCD34D] shrink-0" />
               ILLUSTRATIVE CALCULATOR MODE — Hypothetical values only, NOT empirical observations or simulated live measurements.
             </div>
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -308,7 +308,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
         ) : !decomp.available ? (
           <div
             data-testid="decomp-unavailable-state"
-            className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-950 space-y-1"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-950 dark:text-[#FCD34D] space-y-1"
           >
             <div className="font-semibold">
               Signed Decomposition Unavailable for Trial {selectedTrial?.public_trial_id}
@@ -320,7 +320,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono bg-background/80 rounded-lg border border-border px-3 py-2">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#097009]" data-testid="decomp-identity-badge">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#097009] dark:text-[#86EFAC]" data-testid="decomp-identity-badge">
                 <CheckCircle2 className="size-4" />
                 Identity Verified: ΔI + ΔF + ΔS + ΔT = {decomp.componentSum?.toFixed(4)} ms · GP = {decomp.gp?.toFixed(4)} ms (|residual| = {Math.abs(decomp.residual ?? 0).toExponential(2)} ms)
               </span>
@@ -332,17 +332,17 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
             <div className="overflow-x-auto rounded-lg border border-border bg-background/80 p-2">
               <svg viewBox={`0 0 ${w} ${h}`} className="w-full min-w-[540px] h-auto" role="img" aria-label="Signed RACOG decomposition waterfall chart">
                 {/* Zero baseline */}
-                <line x1={margin.left} y1={zeroY} x2={w - margin.right} y2={zeroY} stroke="#0f172a" strokeWidth={1.4} />
-                <text x={margin.left - 8} y={zeroY + 3.5} textAnchor="end" className="fill-slate-900 text-[10px] font-mono font-bold">
+                <line x1={margin.left} y1={zeroY} x2={w - margin.right} y2={zeroY} className="stroke-foreground/80" strokeWidth={1.4} />
+                <text x={margin.left - 8} y={zeroY + 3.5} textAnchor="end" className="fill-slate-900 dark:fill-[#EDF5EF] text-[10px] font-mono font-bold">
                   0 ms
                 </text>
-                <line x1={margin.left} y1={margin.top} x2={margin.left} y2={h - margin.bottom} stroke="#334155" strokeWidth={1.1} />
+                <line x1={margin.left} y1={margin.top} x2={margin.left} y2={h - margin.bottom} className="stroke-foreground/60" strokeWidth={1.1} />
 
                 {/* Min/Max reference gridlines */}
                 {[yMin + pad * 0.5, yMax - pad * 0.5].map((tick, idx) => (
                   <g key={idx}>
-                    <line x1={margin.left} y1={yOf(tick)} x2={w - margin.right} y2={yOf(tick)} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth={0.8} />
-                    <text x={margin.left - 8} y={yOf(tick) + 3.5} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+                    <line x1={margin.left} y1={yOf(tick)} x2={w - margin.right} y2={yOf(tick)} className="stroke-border" strokeDasharray="3 3" strokeWidth={0.8} />
+                    <text x={margin.left - 8} y={yOf(tick) + 3.5} textAnchor="end" className="fill-slate-500 dark:fill-[#B5C9BC] text-[10px] font-mono">
                       {tick.toFixed(1)}
                     </text>
                   </g>
@@ -371,7 +371,7 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
                           y1={yOf(endV)}
                           x2={margin.left + colStep * (idx + 1) + colStep / 2 - bw / 2}
                           y2={yOf(endV)}
-                          stroke="#94a3b8"
+                          className="stroke-muted-foreground"
                           strokeDasharray="3 2"
                           strokeWidth={1}
                         />
@@ -381,14 +381,14 @@ export const RacogDecompositionPanel: React.FC<RacogDecompositionPanelProps> = (
                         x={cx}
                         y={endV >= startV ? yTop - 6 : yTop + barH + 12}
                         textAnchor="middle"
-                        className="fill-slate-900 text-[10px] font-mono font-bold"
+                        className="fill-slate-900 dark:fill-[#EDF5EF] text-[10px] font-mono font-bold"
                       >
                         {val >= 0 ? '+' : ''}{val.toFixed(2)}
                       </text>
-                      <text x={cx} y={h - margin.bottom + 18} textAnchor="middle" className="fill-slate-900 text-[11px] font-mono font-bold">
+                      <text x={cx} y={h - margin.bottom + 18} textAnchor="middle" className="fill-slate-900 dark:fill-[#EDF5EF] text-[11px] font-mono font-bold">
                         {col.symbol}
                       </text>
-                      <text x={cx} y={h - margin.bottom + 32} textAnchor="middle" className="fill-slate-500 text-[9px]">
+                      <text x={cx} y={h - margin.bottom + 32} textAnchor="middle" className="fill-slate-500 dark:fill-[#B5C9BC] text-[9px]">
                         {col.isTotal ? 'Sum' : `Cum: ${endV.toFixed(1)}`}
                       </text>
                     </g>

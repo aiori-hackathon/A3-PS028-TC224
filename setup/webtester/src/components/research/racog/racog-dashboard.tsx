@@ -193,11 +193,11 @@ export const RacogDashboard: React.FC = () => {
       {/* Compact Scientific Overview Strip */}
       <div className="rounded-xl border border-border bg-card/90 p-4 space-y-3 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#097009]/10 text-[#097009] border border-[#097009]/30 text-xs font-mono font-semibold">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#097009]/10 text-[#097009] dark:text-[#86EFAC] border border-[#097009]/30 text-xs font-mono font-semibold">
             <ShieldCheck className="size-3.5" />
             Controlled Laboratory Research Results — Not Live Visitor Measurements
           </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-mono text-[#097009] font-semibold max-w-full break-all">
+          <div className="inline-flex items-center gap-1.5 text-xs font-mono text-[#097009] dark:text-[#86EFAC] font-semibold max-w-full break-all">
             <CheckCircle2 className="size-3.5 shrink-0" />
             <span>{corr.verdict} ({corr.passed_count}/{corr.total_count} criteria)</span>
           </div>
@@ -226,8 +226,8 @@ export const RacogDashboard: React.FC = () => {
             <div className="text-base font-bold font-mono text-foreground">{pop.confirmatory_cells} ({pop.controlled_experiments} Exps)</div>
           </div>
           <div className="rounded-lg border border-[#097009]/30 bg-[#097009]/5 p-2.5">
-            <div className="text-[#097009]">Corrected Criteria</div>
-            <div className="text-base font-bold font-mono text-[#097009]">{corr.passed_count}/{corr.total_count} PASS</div>
+            <div className="text-[#097009] dark:text-[#86EFAC]">Corrected Criteria</div>
+            <div className="text-base font-bold font-mono text-[#097009] dark:text-[#86EFAC]">{corr.passed_count}/{corr.total_count} PASS</div>
           </div>
         </div>
       </div>
@@ -246,7 +246,7 @@ export const RacogDashboard: React.FC = () => {
               onClick={() => setActiveTab(tab.id)}
               className={`px-3 py-1.5 text-xs sm:text-sm rounded-lg font-medium border transition-colors cursor-pointer ${
                 active
-                  ? 'bg-[#097009] text-white border-[#097009]'
+                  ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] border-[#097009]'
                   : 'bg-card text-foreground/80 border-border hover:bg-muted/50'
               }`}
             >

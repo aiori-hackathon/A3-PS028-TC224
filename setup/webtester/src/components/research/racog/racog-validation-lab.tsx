@@ -118,7 +118,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
     return crit.passed ? (
       <span
         data-testid={`exp-status-${activeExp}`}
-        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#097009] text-white text-xs font-mono font-semibold"
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] text-xs font-mono font-semibold"
       >
         <CheckCircle2 className="size-3.5" />
         {crit.status}
@@ -140,7 +140,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
       <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-            <FlaskConical className="size-4 text-[#097009]" />
+            <FlaskConical className="size-4 text-[#097009] dark:text-[#86EFAC]" />
             Controlled Confirmatory Experiments (E1–E8 · 960 Trials · 38 Cells)
           </div>
           <div className="text-[11px] font-mono text-muted-foreground">
@@ -161,12 +161,12 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                 onClick={() => setActiveExp(expId)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                   isActive
-                    ? 'bg-[#097009] text-white border-[#097009]'
+                    ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] border-[#097009]'
                     : 'bg-background text-foreground border-border hover:bg-muted/60'
                 }`}
               >
                 <span>{expId}</span>
-                <span className={`text-[10px] px-1 rounded ${isActive ? 'bg-white/20' : c?.passed ? 'bg-[#097009]/15 text-[#097009]' : 'bg-destructive/15 text-destructive'}`}>
+                <span className={`text-[10px] px-1 rounded ${isActive ? 'bg-white/20' : c?.passed ? 'bg-[#097009]/15 text-[#097009] dark:text-[#86EFAC]' : 'bg-destructive/15 text-destructive'}`}>
                   {c?.status ?? '—'}
                 </span>
               </button>
@@ -180,7 +180,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
           <div className="space-y-1 max-w-3xl">
             <h2 className="text-lg font-bold text-foreground">{meta.title}</h2>
-            <p className="text-xs text-black/85">
+            <p className="text-xs text-black/85 dark:text-[#EDF5EF]/90">
               <strong>Hypothesis:</strong> {meta.hypothesis}
             </p>
             <p className="text-xs text-muted-foreground">
@@ -217,12 +217,12 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                   const stepY = ih / rows.length;
                   return (
                     <>
-                      <rect x={xOf(-mEq)} y={mt} width={xOf(mEq) - xOf(-mEq)} height={ih} fill="#097009" fillOpacity={0.08} />
-                      <line x1={xOf(-mEq)} y1={mt} x2={xOf(-mEq)} y2={mt + ih} stroke="#097009" strokeDasharray="4 3" />
-                      <line x1={xOf(mEq)} y1={mt} x2={xOf(mEq)} y2={mt + ih} stroke="#097009" strokeDasharray="4 3" />
-                      <line x1={xOf(0)} y1={mt} x2={xOf(0)} y2={mt + ih} stroke="#0f172a" strokeWidth={1.2} />
+                      <rect x={xOf(-mEq)} y={mt} width={xOf(mEq) - xOf(-mEq)} height={ih} className="fill-[#097009] dark:fill-[#86EFAC]" fillOpacity={0.14} />
+                      <line x1={xOf(-mEq)} y1={mt} x2={xOf(-mEq)} y2={mt + ih} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeDasharray="4 3" />
+                      <line x1={xOf(mEq)} y1={mt} x2={xOf(mEq)} y2={mt + ih} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeDasharray="4 3" />
+                      <line x1={xOf(0)} y1={mt} x2={xOf(0)} y2={mt + ih} className="stroke-foreground/80" strokeWidth={1.2} />
                       {[-6, -3, 0, 3, 6].map((tk) => (
-                        <text key={tk} x={xOf(tk)} y={mt + ih + 16} textAnchor="middle" className="fill-slate-600 text-[10px] font-mono">
+                        <text key={tk} x={xOf(tk)} y={mt + ih + 16} textAnchor="middle" className="fill-slate-600 dark:fill-[#B5C9BC] text-[10px] font-mono">
                           {tk > 0 ? `+${tk}` : tk} ms
                         </text>
                       ))}
@@ -232,14 +232,14 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                         const hi = r.ci_high_ms ?? r.mean_gp_ms;
                         return (
                           <g key={r.scenario_id}>
-                            <text x={ml - 10} y={cy + 4} textAnchor="end" className="fill-slate-900 text-[11px] font-mono font-bold">
+                            <text x={ml - 10} y={cy + 4} textAnchor="end" className="fill-slate-900 dark:fill-[#EDF5EF] text-[11px] font-mono font-bold">
                               {r.scenario_id} (n={r.n})
                             </text>
-                            <line x1={xOf(lo)} y1={cy} x2={xOf(hi)} y2={cy} stroke="#097009" strokeWidth={2.2} />
-                            <line x1={xOf(lo)} y1={cy - 5} x2={xOf(lo)} y2={cy + 5} stroke="#097009" strokeWidth={1.6} />
-                            <line x1={xOf(hi)} y1={cy - 5} x2={xOf(hi)} y2={cy + 5} stroke="#097009" strokeWidth={1.6} />
+                            <line x1={xOf(lo)} y1={cy} x2={xOf(hi)} y2={cy} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeWidth={2.2} />
+                            <line x1={xOf(lo)} y1={cy - 5} x2={xOf(lo)} y2={cy + 5} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeWidth={1.6} />
+                            <line x1={xOf(hi)} y1={cy - 5} x2={xOf(hi)} y2={cy + 5} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeWidth={1.6} />
                             <circle cx={xOf(r.mean_gp_ms)} cy={cy} r={4.5} fill="#097009" stroke="#fff" strokeWidth={1.2} />
-                            <text x={xOf(hi) + 8} y={cy + 3.5} className="fill-slate-800 text-[10px] font-mono">
+                            <text x={xOf(hi) + 8} y={cy + 3.5} className="fill-slate-800 dark:fill-[#EDF5EF] text-[10px] font-mono">
                               {r.mean_gp_ms.toFixed(3)} [{lo.toFixed(2)}, {hi.toFixed(2)}]
                             </text>
                           </g>
@@ -280,13 +280,13 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                       const yOf = (v: number) => mt + ih - ((v - minV) / (maxV - minV)) * ih;
                       return (
                         <>
-                          <line x1={xOf(minV)} y1={yOf(minV)} x2={xOf(maxV)} y2={yOf(maxV)} stroke="#097009" strokeDasharray="4 3" strokeWidth={1.3} />
-                          <line x1={ml} y1={mt} x2={ml} y2={mt + ih} stroke="#334155" />
-                          <line x1={ml} y1={mt + ih} x2={ml + iw} y2={mt + ih} stroke="#334155" />
-                          <text x={ml + iw / 2} y={250} textAnchor="middle" className="fill-slate-700 text-[10px]">
+                          <line x1={xOf(minV)} y1={yOf(minV)} x2={xOf(maxV)} y2={yOf(maxV)} className="stroke-[#097009] dark:stroke-[#86EFAC]" strokeDasharray="4 3" strokeWidth={1.3} />
+                          <line x1={ml} y1={mt} x2={ml} y2={mt + ih} className="stroke-foreground/60" />
+                          <line x1={ml} y1={mt + ih} x2={ml + iw} y2={mt + ih} className="stroke-foreground/60" />
+                          <text x={ml + iw / 2} y={250} textAnchor="middle" className="fill-slate-700 dark:fill-[#B5C9BC] text-[10px]">
                             Realized Injected x (ms)
                           </text>
-                          <text x={14} y={mt + ih / 2} transform={`rotate(-90 14 ${mt + ih / 2})`} textAnchor="middle" className="fill-slate-700 text-[10px]">
+                          <text x={14} y={mt + ih / 2} transform={`rotate(-90 14 ${mt + ih / 2})`} textAnchor="middle" className="fill-slate-700 dark:fill-[#B5C9BC] text-[10px]">
                             Recovered x_hat (ms)
                           </text>
                           {expTrials.map((t) => {
@@ -333,7 +333,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                             <td className="p-2 text-right">{r.mae_ms.toFixed(2)} / {r.rmse_ms.toFixed(2)}</td>
                             <td className="p-2 text-right">{r.beta.toFixed(4)}</td>
                             <td className="p-2 text-right">{(r.sign_accuracy_ge50 * 100).toFixed(0)}%</td>
-                            <td className="p-2 text-right font-bold text-[#097009]">{r.overall_recovery_pass ? 'PASS' : 'FAIL'}</td>
+                            <td className="p-2 text-right font-bold text-[#097009] dark:text-[#86EFAC]">{r.overall_recovery_pass ? 'PASS' : 'FAIL'}</td>
                           </tr>
                         ))}
                     </tbody>
@@ -360,7 +360,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                             <td className="p-2 text-right">{r.mean_leakage_ms.toFixed(4)} ms</td>
                             <td className="p-2 text-right">{r.residual_mae_ms.toFixed(4)} ms</td>
                             <td className="p-2 text-right">{r.leakage_slope.toFixed(6)}</td>
-                            <td className="p-2 text-right font-bold text-[#097009]">{r.status}</td>
+                            <td className="p-2 text-right font-bold text-[#097009] dark:text-[#86EFAC]">{r.status}</td>
                           </tr>
                         ))}
                     </tbody>
@@ -376,21 +376,21 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
           <div className="space-y-4">
             <div className="grid sm:grid-cols-3 gap-3 text-xs">
               <div className="rounded-lg border border-[#097009]/40 bg-[#097009]/5 p-3">
-                <div className="text-[#097009] font-semibold">WAITALL − BASE Contrast @ 100 ms</div>
-                <div className="text-lg font-bold font-mono text-[#097009] mt-0.5">
+                <div className="text-[#097009] dark:text-[#86EFAC] font-semibold">WAITALL − BASE Contrast @ 100 ms</div>
+                <div className="text-lg font-bold font-mono text-[#097009] dark:text-[#86EFAC] mt-0.5">
                   +{summary.experiments.e5_service_record.waitall_minus_base_100ms_ms.toFixed(4)} ms
                 </div>
-                <div className="text-[11px] text-black/75">BASE caps at RD=50 ms; WAITALL waits 100 ms.</div>
+                <div className="text-[11px] text-black/75 dark:text-[#B5C9BC]">BASE caps at RD=50 ms; WAITALL waits 100 ms.</div>
               </div>
               <div className="rounded-lg border border-border bg-background/80 p-3">
                 <div className="font-semibold text-foreground">Controlled DROP Verification</div>
                 <div className="font-mono font-bold mt-0.5">BASE: 20/20 OK · WAITALL: 20/20 DNS_TIMEOUT</div>
-                <div className="text-[11px] text-black/75">All 40 DROP trials verified on wire + responder log.</div>
+                <div className="text-[11px] text-black/75 dark:text-[#B5C9BC]">All 40 DROP trials verified on wire + responder log.</div>
               </div>
               <div className="rounded-lg border border-border bg-background/80 p-3">
                 <div className="font-semibold text-foreground">Type-64 SVCB Control</div>
                 <div className="font-mono font-bold mt-0.5">20/20 Wire &amp; Responder Matched</div>
-                <div className="text-[11px] text-black/75">Mean RACOG-P-C = 1.1949 ms (within ±5.49 ms).</div>
+                <div className="text-[11px] text-black/75 dark:text-[#B5C9BC]">Mean RACOG-P-C = 1.1949 ms (within ±5.49 ms).</div>
               </div>
             </div>
 
@@ -479,7 +479,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                     <td className="p-2 text-right">{r.n}</td>
                     <td className="p-2 text-right">{r.mean_cw_minus_q_ms.toFixed(4)} ms</td>
                     <td className="p-2 text-right">+{r.increase_vs_baseline_ms.toFixed(4)} ms</td>
-                    <td className="p-2 text-right font-bold text-[#097009]">{r.mean_gp_ms.toFixed(4)} ms</td>
+                    <td className="p-2 text-right font-bold text-[#097009] dark:text-[#86EFAC]">{r.mean_gp_ms.toFixed(4)} ms</td>
                     <td className="p-2 text-right">[{r.gp_ci_low_ms?.toFixed(4)}, {r.gp_ci_high_ms?.toFixed(4)}]</td>
                     <td className="p-2 text-right">{r.mean_a_rtt_ms.toFixed(2)} / {r.mean_aaaa_rtt_ms.toFixed(2)} / {r.mean_https_rtt_ms.toFixed(2)} ms</td>
                   </tr>
@@ -518,24 +518,24 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                         <rect x={xOf(49.5)} y={mt} width={xOf(50.5) - xOf(49.5)} height={ih} fill="#d97706" fillOpacity={0.18} />
                         <line x1={xOf(49.5)} y1={mt} x2={xOf(49.5)} y2={mt + ih} stroke="#d97706" strokeDasharray="3 3" />
                         <line x1={xOf(50.5)} y1={mt} x2={xOf(50.5)} y2={mt + ih} stroke="#d97706" strokeDasharray="3 3" />
-                        <line x1={xOf(50.0)} y1={mt} x2={xOf(50.0)} y2={mt + ih} stroke="#0f172a" strokeWidth={1.1} />
+                        <line x1={xOf(50.0)} y1={mt} x2={xOf(50.0)} y2={mt + ih} className="stroke-foreground/80" strokeWidth={1.1} />
                         <text x={xOf(50.0)} y={mt - 6} textAnchor="middle" className="fill-amber-800 text-[9.5px] font-mono font-bold">
                           Excluded Boundary (50 ± 0.5 ms)
                         </text>
-                        <line x1={ml} y1={yIpv6} x2={ml + iw} y2={yIpv6} stroke="#e2e8f0" />
-                        <line x1={ml} y1={yIpv4} x2={ml + iw} y2={yIpv4} stroke="#e2e8f0" />
-                        <text x={ml - 10} y={yIpv6 + 4} textAnchor="end" className="fill-[#097009] text-[11px] font-mono font-bold">
+                        <line x1={ml} y1={yIpv6} x2={ml + iw} y2={yIpv6} className="stroke-border" />
+                        <line x1={ml} y1={yIpv4} x2={ml + iw} y2={yIpv4} className="stroke-border" />
+                        <text x={ml - 10} y={yIpv6 + 4} textAnchor="end" className="fill-[#097009] dark:fill-[#86EFAC] text-[11px] font-mono font-bold">
                           IPv6 First SYN
                         </text>
                         <text x={ml - 10} y={yIpv4 + 4} textAnchor="end" className="fill-sky-800 text-[11px] font-mono font-bold">
                           IPv4 First SYN
                         </text>
                         {[48, 49, 50, 51, 52, 53, 54].map((tk) => (
-                          <text key={tk} x={xOf(tk)} y={mt + ih + 16} textAnchor="middle" className="fill-slate-600 text-[10px] font-mono">
+                          <text key={tk} x={xOf(tk)} y={mt + ih + 16} textAnchor="middle" className="fill-slate-600 dark:fill-[#B5C9BC] text-[10px] font-mono">
                             {tk} ms
                           </text>
                         ))}
-                        <text x={ml + iw / 2} y={mt + ih + 32} textAnchor="middle" className="fill-slate-700 text-[10px]">
+                        <text x={ml + iw / 2} y={mt + ih + 32} textAnchor="middle" className="fill-slate-700 dark:fill-[#B5C9BC] text-[10px]">
                           Observed B6 − A0 (ms)
                         </text>
                         {expTrials.map((t) => {
@@ -583,7 +583,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
                         <td className="p-2 font-bold">{g.condition_label} ({g.nominal_aaaa_delay_ms} ms)</td>
                         <td className="p-2 text-right">{live?.n ?? g.n}</td>
                         <td className="p-2 text-right">{live?.firstSynIpv6 ?? g.first_syn_ipv6_count} / {live?.firstSynIpv4 ?? g.first_syn_ipv4_count}</td>
-                        <td className="p-2 text-right text-amber-800 font-bold">{live?.boundaryExcludedCount ?? g.boundary_excluded_count}</td>
+                        <td className="p-2 text-right text-amber-800 dark:text-[#FCD34D] font-bold">{live?.boundaryExcludedCount ?? g.boundary_excluded_count}</td>
                         <td className="p-2 text-right">{live?.outsideBoundaryCount ?? g.outside_boundary_count}</td>
                         <td className="p-2 text-right">{live?.missingB6MinusA0Count ?? g.missing_b6_minus_a0_count}</td>
                         <td className="p-2 text-right">[{g.b6_minus_a0_min_ms?.toFixed(3)}, {g.b6_minus_a0_max_ms?.toFixed(3)}]</td>
@@ -601,7 +601,7 @@ export const RacogValidationLab: React.FC<RacogValidationLabProps> = ({
           <div>
             <strong>Acceptance Details:</strong> <code>{criterion?.details ?? 'Unavailable'}</code>
           </div>
-          <div className="text-black/80">
+          <div className="text-black/80 dark:text-[#B5C9BC]">
             <strong>Declared Limitations:</strong> {meta.limitations}
           </div>
         </div>

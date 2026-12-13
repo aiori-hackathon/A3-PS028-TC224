@@ -163,10 +163,10 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
         <div>
           <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-            <Clock className="size-4 text-[#097009]" />
+            <Clock className="size-4 text-[#097009] dark:text-[#86EFAC]" />
             5-Lane Protocol &amp; Reference Connection Timeline
           </h3>
-          <p className="text-xs text-black/80 mt-0.5">
+          <p className="text-xs text-black/80 dark:text-[#B5C9BC] mt-0.5">
             Displays genuine trial-relative timestamps across DNS readiness, observed IPv4/IPv6 connections, declared reference policy, and estimated oracle. Never fabricates packet timestamps from aggregate durations.
           </p>
         </div>
@@ -178,7 +178,7 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
               data-testid="timeline-mode-retro"
               onClick={() => onChangeSourceMode('RETROSPECTIVE')}
               className={`px-2.5 py-1 font-medium cursor-pointer ${
-                timelineSourceMode === 'RETROSPECTIVE' ? 'bg-[#097009] text-white' : 'bg-background text-foreground'
+                timelineSourceMode === 'RETROSPECTIVE' ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-background text-foreground'
               }`}
             >
               Retrospective Browser Trace
@@ -188,7 +188,7 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
               data-testid="timeline-mode-conf"
               onClick={() => onChangeSourceMode('CONFIRMATORY')}
               className={`px-2.5 py-1 font-medium cursor-pointer ${
-                timelineSourceMode === 'CONFIRMATORY' ? 'bg-[#097009] text-white' : 'bg-background text-foreground'
+                timelineSourceMode === 'CONFIRMATORY' ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-background text-foreground'
               }`}
             >
               Confirmatory Trial
@@ -214,21 +214,90 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
       </div>
 
       {timelineSourceMode === 'CONFIRMATORY' ? (
-        <div
-          data-testid="timeline-unavailable-state"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-1.5 text-amber-950"
-        >
-          <div className="font-semibold flex items-center gap-1.5">
-            <AlertCircle className="size-4 text-amber-700 shrink-0" />
-            Per-Packet Event Timestamps Unavailable in Confirmatory Acceptance Export
-          </div>
-          <p>
-            The selected confirmatory trial (<code>{confirmatoryTrial?.public_trial_id ?? 'None'}</code>) records authenticated interval summaries (<code>Cw − Q = {confirmatoryTrial?.cw_minus_q_ms ?? 'null'} ms</code>, <code>GP = {confirmatoryTrial?.gp_ms ?? 'null'} ms</code>, <code>ΔI..ΔT</code>, and matched DNS RTTs) without individual packet timestamps (<code>Q, A4, A6, BH, S0, Sw, Cw, L0, Lp, Cπ</code>). To preserve scientific integrity, packet events are never reconstructed from aggregate durations.
-          </p>
-          <p>
-            Switch to <strong>Retrospective Browser Trace</strong> above to inspect authentic trial-relative 5-lane timestamps across eligible browser trials.
-          </p>
-        </div>
+        confirmatoryTrial ? (
+            <div
+              data-testid="confirmatory-interval-summary"
+              className="rounded-lg border border-border bg-background/70 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                <div>
+                  <div className="text-xs font-bold text-foreground">
+                    Verified interval summary — individual event timestamps unavailable.
+                  </div>
+                  <div className="text-[11px] font-mono text-muted-foreground">
+                    {confirmatoryTrial.public_trial_id} · {confirmatoryTrial.experiment_id} · {confirmatoryTrial.variant_id} · {confirmatoryTrial.condition_label} · First SYN: {confirmatoryTrial.first_syn_family ?? 'UNAVAILABLE'} · DNS: {confirmatoryTrial.dns_service_state ?? 'UNAVAILABLE'}
+                  </div>
+                </div>
+                <span className="rounded bg-[#097009]/15 dark:bg-[#86EFAC]/15 px-2 py-0.5 text-[11px] font-mono font-semibold text-[#097009] dark:text-[#86EFAC]">
+                  RACOG-P = {confirmatoryTrial.gp_ms !== null ? `${confirmatoryTrial.gp_ms.toFixed(2)} ms` : 'UNAVAILABLE'}
+                </span>
+              </div>
+
+              {(() => {
+                const obs = confirmatoryTrial.cw_minus_q_ms;
+                const refDur = obs !== null && confirmatoryTrial.gp_ms !== null ? obs - confirmatoryTrial.gp_ms : null;
+                const oraDur = obs !== null && confirmatoryTrial.go_ms !== null ? obs - confirmatoryTrial.go_ms : null;
+                const maxBar = Math.max(1, obs ?? 0, refDur ?? 0, oraDur ?? 0);
+                const rows = [
+                  { label: 'Observed Total (Cw − Q)', val: obs, color: '#0284c7' },
+                  { label: 'Declared Reference Policy (Cπ − Q)', val: refDur, color: '#16a34a' },
+                  { label: 'Estimated Oracle (Co − Q)', val: oraDur, color: '#9333ea' },
+                ];
+                return (
+                  <div className="space-y-2">
+                    {rows.map((r) => (
+                      <div key={r.label} className="space-y-1">
+                        <div className="flex justify-between text-[11px] font-mono text-foreground">
+                          <span>{r.label}</span>
+                          <span>{r.val !== null ? `${r.val.toFixed(3)} ms` : 'UNAVAILABLE'}</span>
+                        </div>
+                        <div className="h-2.5 w-full rounded bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded"
+                            style={{
+                              width: r.val !== null ? `${Math.max(2, Math.min(100, (r.val / maxBar) * 100))}%` : '0%',
+                              backgroundColor: r.color,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-[11px] font-mono">
+                {[
+                  ['ΔI (Info)', confirmatoryTrial.delta_i_ms],
+                  ['ΔF (Friction)', confirmatoryTrial.delta_f_ms],
+                  ['ΔS (Safety)', confirmatoryTrial.delta_s_ms],
+                  ['ΔT (Timing)', confirmatoryTrial.delta_t_ms],
+                  ['Kπ (Kernel)', confirmatoryTrial.k_pi_ms],
+                  ['RACOG-O (GO)', confirmatoryTrial.go_ms],
+                ].map(([k, v]) => (
+                  <div key={String(k)} className="rounded border border-border bg-card p-2">
+                    <div className="text-[10px] text-muted-foreground">{k}</div>
+                    <div className="font-semibold text-foreground">
+                      {typeof v === 'number' ? `${v.toFixed(3)} ms` : 'UNAVAILABLE'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-4 text-[11px] font-mono text-muted-foreground pt-1">
+                <span>A RTT: {confirmatoryTrial.matched_a_rtt_ms !== null ? `${confirmatoryTrial.matched_a_rtt_ms.toFixed(3)} ms` : 'N/A'}</span>
+                <span>AAAA RTT: {confirmatoryTrial.matched_aaaa_rtt_ms !== null ? `${confirmatoryTrial.matched_aaaa_rtt_ms.toFixed(3)} ms` : 'N/A'}</span>
+                <span>HTTPS RTT: {confirmatoryTrial.matched_https_rtt_ms !== null ? `${confirmatoryTrial.matched_https_rtt_ms.toFixed(3)} ms` : 'N/A'}</span>
+                <span>B6 − A0: {confirmatoryTrial.b6_minus_a0_ms !== null ? `${confirmatoryTrial.b6_minus_a0_ms.toFixed(3)} ms` : 'N/A'}</span>
+                <span>
+                  Cπ 95% CI:{' '}
+                  {confirmatoryTrial.c_pi_ci_low_ms !== null && confirmatoryTrial.c_pi_ci_high_ms !== null
+                    ? `[${confirmatoryTrial.c_pi_ci_low_ms.toFixed(2)}, ${confirmatoryTrial.c_pi_ci_high_ms.toFixed(2)}] ms`
+                    : 'UNAVAILABLE'}
+                </span>
+              </div>
+            </div>
+        ) : null
       ) : retroLoading ? (
         <div className="rounded-lg border border-border bg-background/70 p-6 text-center text-xs text-muted-foreground">
           Loading verified retrospective browser traces…
@@ -236,10 +305,10 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
       ) : !canRenderRetroTimeline || !activeRetro ? (
         <div
           data-testid="timeline-unavailable-state"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-1 text-amber-950"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-1 text-amber-950 dark:text-[#FCD34D]"
         >
           <div className="font-semibold flex items-center gap-1.5">
-            <AlertCircle className="size-4 text-amber-700 shrink-0" />
+            <AlertCircle className="size-4 text-amber-700 dark:text-[#FCD34D] shrink-0" />
             Timeline Unavailable for Selected Trial ({activeRetro?.public_retro_id ?? 'None'})
           </div>
           <p>
@@ -253,7 +322,7 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
             <span>
               Trial: <strong>{activeRetro.public_retro_id}</strong> ({activeRetro.campaign_id} · {activeRetro.scenario_id} · {activeRetro.browser})
             </span>
-            <span className="font-bold text-[#097009]" data-testid="timeline-racog-gap">
+            <span className="font-bold text-[#097009] dark:text-[#86EFAC]" data-testid="timeline-racog-gap">
               RACOG-P = Cw − Cπ = {(activeRetro.timeline.cw_ms ?? 0).toFixed(2)} − {(activeRetro.timeline.c_pi_ms ?? 0).toFixed(2)} = {activeRetro.gp_ms?.toFixed(2)} ms
             </span>
           </div>
@@ -268,14 +337,14 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
                     y={32}
                     width={Math.max(2, Math.abs(xOf(activeRetro.timeline.cw_ms) - xOf(activeRetro.timeline.c_pi_ms)))}
                     height={h - 78}
-                    fill={(activeRetro.gp_ms ?? 0) >= 0 ? '#dc2626' : '#097009'}
-                    fillOpacity={0.12}
+                    className={(activeRetro.gp_ms ?? 0) >= 0 ? 'fill-[#dc2626] dark:fill-[#F87171]' : 'fill-[#097009] dark:fill-[#86EFAC]'}
+                    fillOpacity={0.18}
                   />
                   <text
                     x={(xOf(activeRetro.timeline.c_pi_ms) + xOf(activeRetro.timeline.cw_ms)) / 2}
                     y={24}
                     textAnchor="middle"
-                    className="fill-[#13381e] text-[10px] font-mono font-bold"
+                    className="fill-[#13381e] dark:fill-[#EDF5EF] text-[10px] font-mono font-bold"
                   >
                     RACOG-P = {activeRetro.gp_ms?.toFixed(2)} ms
                   </text>
@@ -285,10 +354,10 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
               {/* Horizontal Lanes */}
               {lanes.map((lane) => (
                 <g key={lane.id}>
-                  <text x={margin.left - 10} y={lane.y + 4} textAnchor="end" className="fill-slate-800 text-[11px] font-semibold">
+                  <text x={margin.left - 10} y={lane.y + 4} textAnchor="end" className="fill-slate-800 dark:fill-[#EDF5EF] text-[11px] font-semibold">
                     {lane.title}
                   </text>
-                  <line x1={margin.left} y1={lane.y} x2={w - margin.right} y2={lane.y} stroke="#cbd5e1" strokeWidth={1.2} />
+                  <line x1={margin.left} y1={lane.y} x2={w - margin.right} y2={lane.y} className="stroke-border" strokeWidth={1.2} />
                 </g>
               ))}
 
@@ -298,14 +367,14 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
                 const x = xOf(tVal);
                 return (
                   <g key={frac}>
-                    <line x1={x} y1={32} x2={x} y2={h - 46} stroke="#e2e8f0" strokeDasharray="2 3" strokeWidth={0.8} />
-                    <text x={x} y={h - 26} textAnchor="middle" className="fill-slate-600 text-[10px] font-mono">
+                    <line x1={x} y1={32} x2={x} y2={h - 46} className="stroke-border" strokeDasharray="2 3" strokeWidth={0.8} />
+                    <text x={x} y={h - 26} textAnchor="middle" className="fill-slate-600 dark:fill-[#B5C9BC] text-[10px] font-mono">
                       {tVal.toFixed(1)} ms
                     </text>
                   </g>
                 );
               })}
-              <text x={margin.left + iw / 2} y={h - 8} textAnchor="middle" className="fill-slate-700 text-[10px] font-semibold">
+              <text x={margin.left + iw / 2} y={h - 8} textAnchor="middle" className="fill-slate-700 dark:fill-[#B5C9BC] text-[10px] font-semibold">
                 Trial-Relative Time Since Earliest DNS Query Q (ms)
               </text>
 
@@ -353,7 +422,7 @@ export const RacogConnectionTimeline: React.FC<RacogConnectionTimelineProps> = (
                       {m.shape === 'diamond' && (
                         <polygon points={`${cx},${cy - 6.5} ${cx + 6.5},${cy} ${cx},${cy + 6.5} ${cx - 6.5},${cy}`} fill={m.color} stroke="#ffffff" strokeWidth={1.5} />
                       )}
-                      <text x={cx} y={labelY} textAnchor="middle" className="fill-slate-900 text-[9.5px] font-mono font-bold">
+                      <text x={cx} y={labelY} textAnchor="middle" className="fill-slate-900 dark:fill-[#EDF5EF] text-[9.5px] font-mono font-bold">
                         {m.label}
                       </text>
                     </g>

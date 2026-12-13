@@ -75,9 +75,9 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
       return 'bg-[#097009]/15 border-2 border-[#097009] text-foreground';
     }
     if (meanGp > 50) {
-      return 'bg-amber-500/20 border border-amber-600/40 text-amber-950';
+      return 'bg-amber-500/20 border border-amber-600/40 text-amber-950 dark:text-[#FCD34D]';
     }
-    return 'bg-sky-500/15 border border-sky-600/40 text-sky-950';
+    return 'bg-sky-500/15 border border-sky-600/40 text-sky-950 dark:text-sky-200';
   };
 
   return (
@@ -85,13 +85,13 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
       <section className="rounded-xl border border-border bg-card p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-3">
           <div className="space-y-1 max-w-3xl">
-            <div className="text-xs font-mono text-[#097009] font-semibold">
+            <div className="text-xs font-mono text-[#097009] dark:text-[#86EFAC] font-semibold">
               EXPERIMENT E6 · EXPLICIT REJECTION POLICY SENSITIVITY (270 ROWS · S2 IPv6 TCP RST)
             </div>
             <h2 className="text-lg font-bold text-foreground">
               3×3 Reference Policy Sensitivity Matrix (<code>FT</code> vs <code>FR-D10</code> vs <code>FR-D100</code>)
             </h2>
-            <p className="text-xs text-black/80">
+            <p className="text-xs text-black/80 dark:text-[#B5C9BC]">
               Each of the 90 controlled E6 trials (30 <code>RVC-BASE</code>, 30 <code>RVC-FR-D10</code>, 30 <code>RVC-FR-D100</code>) is evaluated under all three reference policies. Values are computed dynamically from the 270 authoritative sensitivity rows.
             </p>
           </div>
@@ -102,7 +102,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
               onClick={() => setSelectedPolicyFilter('ALL')}
               className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
                 selectedPolicyFilter === 'ALL'
-                  ? 'bg-[#097009] text-white border-[#097009]'
+                  ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] border-[#097009]'
                   : 'bg-background text-foreground border-border'
               }`}
             >
@@ -116,7 +116,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                 onClick={() => setSelectedPolicyFilter(p.id)}
                 className={`px-2.5 py-1 rounded border font-mono font-medium cursor-pointer ${
                   selectedPolicyFilter === p.id
-                    ? 'bg-[#097009] text-white border-[#097009]'
+                    ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] border-[#097009]'
                     : 'bg-background text-foreground border-border'
                 }`}
               >
@@ -137,9 +137,9 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                   : 'border-border bg-background/75'
               }`}
             >
-              <div className="font-mono font-bold text-[#097009]">{p.shortLabel}</div>
+              <div className="font-mono font-bold text-[#097009] dark:text-[#86EFAC]">{p.shortLabel}</div>
               <div className="font-mono text-[10px] text-muted-foreground">{p.id}</div>
-              <p className="text-black/80">{p.detail}</p>
+              <p className="text-black/80 dark:text-[#B5C9BC]">{p.detail}</p>
             </div>
           ))}
         </div>
@@ -154,7 +154,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                   <th
                     key={p.id}
                     className={`p-2 font-mono text-center rounded ${
-                      selectedPolicyFilter === p.id ? 'bg-[#097009]/10 text-[#097009]' : ''
+                      selectedPolicyFilter === p.id ? 'bg-[#097009]/10 text-[#097009] dark:text-[#86EFAC]' : ''
                     }`}
                   >
                     {p.id.replace('D04-TCP-RD50-CAD250-', '')}
@@ -188,7 +188,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                             {cell.mean_gp_ms >= 0 ? '+' : ''}{cell.mean_gp_ms.toFixed(4)} ms
                           </span>
                           {cell.is_matching_diagonal && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#097009] text-white text-[10px] font-semibold">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] text-[10px] font-semibold">
                               <CheckCircle2 className="size-3" />
                               MATCH
                             </span>
@@ -212,8 +212,8 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
         </div>
 
         {/* Why off-diagonal values can be large or negative */}
-        <div className="rounded-lg border border-border bg-muted/25 p-3 text-xs text-black/85 flex items-start gap-2">
-          <Info className="size-4 text-[#097009] shrink-0 mt-0.5" />
+        <div className="rounded-lg border border-border bg-muted/25 p-3 text-xs text-black/85 dark:text-[#EDF5EF]/90 flex items-start gap-2">
+          <Info className="size-4 text-[#097009] dark:text-[#86EFAC] shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="font-semibold text-foreground">
               Interpreting Large Positive &amp; Negative Off-Diagonal Values
@@ -230,10 +230,10 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
           <div>
             <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-              <SlidersHorizontal className="size-4 text-[#097009]" />
+              <SlidersHorizontal className="size-4 text-[#097009] dark:text-[#86EFAC]" />
               Individual Trial Cross-Policy Inspector (90 E6 Trials × 3 Policies)
             </h3>
-            <p className="text-xs text-black/80">
+            <p className="text-xs text-black/80 dark:text-[#B5C9BC]">
               Select an individual S2 explicit-RST trial to inspect how its <code>GP</code> and <code>ΔF</code> change across <code>FT</code>, <code>FR-D10</code>, and <code>FR-D100</code>.
             </p>
           </div>
@@ -274,7 +274,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-bold text-foreground">{shortPol}</span>
                     {isMatch && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#097009] text-white text-[10px] font-semibold">
+                      <span className="px-1.5 py-0.5 rounded bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] text-[10px] font-semibold">
                         MATCHING POLICY
                       </span>
                     )}
@@ -285,7 +285,7 @@ export const RacogPolicyExplorer: React.FC<RacogPolicyExplorerProps> = ({
                   <div className="font-mono text-[11px] text-muted-foreground">
                     ΔF = {row.delta_f_ms !== null ? `${row.delta_f_ms >= 0 ? '+' : ''}${row.delta_f_ms.toFixed(4)} ms` : 'null'}
                   </div>
-                  <div className="text-[11px] text-black/75">
+                  <div className="text-[11px] text-black/75 dark:text-[#B5C9BC]">
                     Client: <code>{row.variant_id}</code> · Eligibility: <code>{row.eligibility}</code>
                   </div>
                 </div>

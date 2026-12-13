@@ -74,7 +74,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
           <h2 className="text-lg font-bold text-foreground">
             Scientific Provenance &amp; Audit History (Original vs Post-Confirmatory Reanalysis)
           </h2>
-          <p className="text-xs text-black/80">
+          <p className="text-xs text-black/80 dark:text-[#B5C9BC]">
             Both the original frozen evaluation and the corrected authenticated reanalysis are preserved side-by-side without rewriting or obscuring the original failure record.
           </p>
         </div>
@@ -91,15 +91,15 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
             <div className="font-mono text-[11px] text-muted-foreground break-all">
               Commit: {orig.source_commit} · Tree: {orig.source_tree}
             </div>
-            <p className="text-black/80">
+            <p className="text-black/80 dark:text-[#B5C9BC]">
               Original prospective evaluation failed 2 of 12 mandatory criteria (<code>E5_SERVICE_RECORD_AND_SVCB_CONTROL</code> and <code>E6_EXPLICIT_REJECTION_FT_FR</code>) due to E5 metadata/DNS-responder matching and E6 FR simulator timer defects.
             </p>
           </div>
 
           <div className="rounded-lg border border-[#097009]/40 bg-[#097009]/5 p-4 space-y-2" data-testid="prov-corrected-verdict">
             <div className="flex items-center justify-between">
-              <span className="font-mono font-bold text-[#097009]">CORRECTED AUTHENTICATED REANALYSIS</span>
-              <span className="px-2 py-0.5 rounded bg-[#097009] text-white font-mono font-semibold">
+              <span className="font-mono font-bold text-[#097009] dark:text-[#86EFAC]">CORRECTED AUTHENTICATED REANALYSIS</span>
+              <span className="px-2 py-0.5 rounded bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713] font-mono font-semibold">
                 {corr.passed_count}/{corr.total_count} PASSED
               </span>
             </div>
@@ -107,7 +107,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
             <div className="font-mono text-[11px] text-muted-foreground break-all">
               Commit: {corr.source_commit} · Tree: {corr.source_tree}
             </div>
-            <p className="text-black/80">
+            <p className="text-black/80 dark:text-[#B5C9BC]">
               Evidence class: <code>{corr.evidence_class}</code> · Synthetic: <code>{String(corr.is_synthetic_software_verification)}</code>. Verified via two-tier isolated authentication of original <code>53311a7</code> inputs and corrected <code>d632cc5</code> closure.
             </p>
           </div>
@@ -119,8 +119,8 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
           <div className="grid md:grid-cols-2 gap-3 text-xs">
             {summary.evaluations.remediation_notes.map((note) => (
               <div key={note.id} className="rounded-lg border border-border bg-background/80 p-3 space-y-1">
-                <div className="font-semibold text-[#097009]">{note.area}</div>
-                <p className="text-black/80">{note.summary}</p>
+                <div className="font-semibold text-[#097009] dark:text-[#86EFAC]">{note.area}</div>
+                <p className="text-black/80 dark:text-[#B5C9BC]">{note.summary}</p>
               </div>
             ))}
           </div>
@@ -148,7 +148,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
                     <td className="p-2">
                       <span
                         className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          origRow?.passed ? 'bg-[#097009]/15 text-[#097009]' : 'bg-destructive/15 text-destructive'
+                          origRow?.passed ? 'bg-[#097009]/15 text-[#097009] dark:text-[#86EFAC]' : 'bg-destructive/15 text-destructive'
                         }`}
                       >
                         {origRow?.status ?? '—'}
@@ -157,14 +157,14 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
                     <td className="p-2">
                       <span
                         className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          row.passed ? 'bg-[#097009] text-white' : 'bg-destructive text-white'
+                          row.passed ? 'bg-[#097009] text-white dark:bg-[#86EFAC] dark:text-[#101713]' : 'bg-destructive text-white'
                         }`}
                       >
                         {row.passed ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
                         {row.status}
                       </span>
                     </td>
-                    <td className="p-2 font-sans text-black/85">{row.details}</td>
+                    <td className="p-2 font-sans text-black/85 dark:text-[#EDF5EF]/90">{row.details}</td>
                   </tr>
                 );
               })}
@@ -178,10 +178,10 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
           <div>
             <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-              <ShieldCheck className="size-4 text-[#097009]" />
+              <ShieldCheck className="size-4 text-[#097009] dark:text-[#86EFAC]" />
               Cryptographic Provenance &amp; Runtime Browser Verification
             </h3>
-            <p className="text-xs text-black/80">
+            <p className="text-xs text-black/80 dark:text-[#B5C9BC]">
               Separates original acquisition hashes, authoritative reanalysis hashes, and sanitized public release digests.
             </p>
           </div>
@@ -215,7 +215,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
                   className="px-1.5 py-0.5 rounded border border-border bg-card shrink-0 cursor-pointer"
                   aria-label={`Copy ${label}`}
                 >
-                  {copiedKey === label ? <Check className="size-3 text-[#097009]" /> : <Copy className="size-3" />}
+                  {copiedKey === label ? <Check className="size-3 text-[#097009] dark:text-[#86EFAC]" /> : <Copy className="size-3" />}
                 </button>
               </div>
             </div>
@@ -237,7 +237,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
           </div>
           <div className="rounded-lg border border-border bg-background/80 p-3">
             <div className="text-muted-foreground">Computational Repeatability</div>
-            <div className="font-mono font-bold text-[#097009] mt-0.5">
+            <div className="font-mono font-bold text-[#097009] dark:text-[#86EFAC] mt-0.5">
               {summary.provenance.repeatability.csv_files_byte_identical}/{summary.provenance.repeatability.total_csv_files} CSVs byte-identical across runs
             </div>
           </div>
@@ -251,7 +251,7 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
                 Manifest Trust Status:{' '}
                 <strong
                   data-testid="racog-manifest-trust-status"
-                  className={provReport.manifestTrustStatus === 'TRUSTED_ANCHOR_MATCH' ? 'text-[#097009]' : 'text-destructive'}
+                  className={provReport.manifestTrustStatus === 'TRUSTED_ANCHOR_MATCH' ? 'text-[#097009] dark:text-[#86EFAC]' : 'text-destructive'}
                 >
                   {provReport.manifestTrustStatus}
                 </strong>
@@ -285,9 +285,9 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
         )}
 
         {/* Mandatory Scientific Disclosures */}
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-1.5 text-xs text-amber-950" data-testid="racog-disclosures-box">
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-1.5 text-xs text-amber-950 dark:text-[#FCD34D]" data-testid="racog-disclosures-box">
           <div className="font-bold flex items-center gap-1.5">
-            <AlertTriangle className="size-4 text-amber-700 shrink-0" />
+            <AlertTriangle className="size-4 text-amber-700 dark:text-[#FCD34D] shrink-0" />
             Mandatory Scope &amp; Future Research Disclosures
           </div>
           <ul className="list-disc pl-5 space-y-1">
@@ -302,10 +302,10 @@ export const RacogProvenancePanel: React.FC<RacogProvenancePanelProps> = ({
       <section className="rounded-xl border border-border bg-card p-5 space-y-4 text-sm shadow-xs" data-testid="racog-pdf-panel">
         <div className="border-b border-border pb-3">
           <h3 className="font-semibold text-base text-foreground flex items-center gap-2">
-            <FileText className="size-4 text-[#097009]" />
+            <FileText className="size-4 text-[#097009] dark:text-[#86EFAC]" />
             Customizable RACOG v0.3 Scientific Report (PDF Export)
           </h3>
-          <p className="text-xs text-black/80">
+          <p className="text-xs text-black/80 dark:text-[#B5C9BC]">
             Generated dynamically from the selected experimental populations and authenticated figures. Mandatory limitations and provenance remain locked on in every export.
           </p>
         </div>
