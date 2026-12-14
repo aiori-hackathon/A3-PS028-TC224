@@ -58,6 +58,20 @@ Optional flag: `--skip-figures` omits R4 SVG/PNG generation (tabular R1–R3 out
 - **No causal host attribution**: Observational differences cannot be attributed solely to host hardware, browser version, or software revision.
 - **DNS timeline intervals**: Timeline-derived DNS intervals (`earliest DNS_RESPONSE - earliest DNS_QUERY`) are not necessarily transaction-ID-correlated DNS RTT.
 - **Pooled comparisons**: Pooled outcome and timing estimates are exploratory summaries of the fixed 280-slot matrix.
+
+---
+
+## 7. Extended National-Round & Grand Finals Pipelines (`N2`, `N3`, `RACOG v0.3`)
+
+In addition to `R1–R5` comparative analysis (`research/analyze_replication.py`), `research/` hosts the sanitized public-release pipelines for all three integrated production modules (kept strictly separate):
+
+| Pipeline / Exporter | Output Release Directory | Scope | Verification Command |
+|---|---|---|---|
+| **N2 Comparative Data Pipeline** (`research/prepare_n2_data.py`) | `research/release-data/n2-v1.2/` (`584` files) | October + December `560`-trial comparative release | `(cd research/release-data/n2-v1.2 && sha256sum -c SHA256SUMS)` |
+| **N3 Public Exporters** (`research/export_n3_public_data.py`, `research/export_n3_v11_public_data.py`) | `research/release-data/n3-v1.0/` (`18` files)<br>`research/release-data/n3-v1.1/` (`19` files) | `N3.3–N3.5` confirmatory (`1,020` eligible slots, `42` cells) + sanitized timing arrays, relative timelines & RFC errata/assessment | `(cd research/release-data/n3-v1.1 && sha256sum -c SHA256SUMS)` |
+| **RACOG v0.3 Package & Exporter** (`research/racog/`, `research/export_racog_release.py`) | `research/release-data/racog-v0.3/` (`5` files) | `2,350` mandatory acquisitions, `E1–E8` (`38` cells), corrected reanalysis `12/12` pass (`d632cc5`) | `(cd research/release-data/racog-v0.3 && sha256sum -c SHA256SUMS)` |
+
+> **Public/Private Boundary:** Deterministic exporter tests (`test_export_n3_public_data.py`, `test_export_n3_v11_public_data.py`) run privacy and schema checks unconditionally and skip private-checkpoint regeneration when private evidence directories are absent on public CI runners. See [`docs/grand-finals/README.md`](../docs/grand-finals/README.md) for full details.
 - **S5 packet-drop attribution**: Recorded SYN retransmission evidence does not support retransmission recovery as the dominant observed explanation for low S5 fallback rates; multiple distinct IPv6 connection opportunities are consistent with direct IPv6 outcomes, while individual dropped-packet attribution remains unresolved.
 
 ## 7. Separate Research Extension: RACOG v0.3

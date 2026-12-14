@@ -1,7 +1,7 @@
 # PS-028 Phase C Metric Contract & Evidence Specification
 
 - **Document Version**: `1.1.0` (Binding Interface Contract)
-- **Status**: **PRE-IMPLEMENTATION CONTRACT (DESIGN GATE)**
+- **Status**: **IMPLEMENTED HISTORICAL CONTRACT (OCTOBER 2026 BASELINE; SUPERSEDED FOR N3/RACOG BY `docs/grand-finals/README.md`)** *(originally `PRE-IMPLEMENTATION CONTRACT (DESIGN GATE)`)*
 - **Governing Requirement**: AIORI-3 PS-028 / Master Prompt Section 4, 5, 6 (Step 0.7)
 - **Applicability**: All Phase C metric engines, parsers (`lab/run_trial.py`), analyzers (`lab/analyze.py`), and evidence exporters (`lab/export_campaign_evidence.py`).
 

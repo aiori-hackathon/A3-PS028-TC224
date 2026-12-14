@@ -32,5 +32,14 @@ Implements **RACOG v0.3 (Readiness-Adjusted Connection Opportunity Gap)**, a pac
 ## Running Deterministic Unit Tests
 
 ```bash
-python3 -B -m unittest discover -s research/racog/tests -p "test_*.py" -v
+env -u PYTHONPATH -u PYTHONHOME python3 -I -B -m unittest discover -s research/racog/tests -p "test_*.py" -v
 ```
+
+## Completed Experimental Validation & Production Status
+
+- **Authoritative Acquisition Populations (`research/release-data/racog-v0.3/`)**: `270` pilot characterization + `1,120` calibration + `960` confirmatory validation = **`2,350` mandatory acquisitions** across `8` controlled experiments (`E1–E8`, `38` confirmatory cells) out of `2,710` originally planned executions (`E9` optional exploratory not executed).
+- **Original vs. Corrected Verdict**:
+  - Original frozen prospective validation: `10/12` criteria passed (`RACOG_V0_3_VALIDATION_FAILED`, `E5`/`E6` accounting defects).
+  - Corrected post-confirmatory reanalysis (source commit `d632cc5d93323e12603104659b6a091b8d56a091`): **`12/12` criteria passed** (`RACOG_V0_3_POST_CONFIRMATORY_REANALYSIS_PASSED`), reproducing all `8` authoritative CSVs byte-for-byte against frozen margin `M_eq = 5.49 ms` (`u_c = 2.19 ms`). *(A fresh prospective live re-run of `d632cc5` was not executed.)*
+- **E7 Flagship Finding**: At `+500 ms` common-mode DNS delay (`n = 20`), mean absolute `Cw − Q` rose `+503.47 ms` (`22.3104 ms` -> `525.7792 ms`), while mean readiness-adjusted `RACOG-P-C` remained `2.0443 ms` (within `±5.49 ms`).
+- **Production Research Studio (`/racog`)**: Deployed at `https://ps028-happy-eyeballs.vercel.app/racog` with persistent E7 bar/point selection, dark-mode WCAG AA/AAA charts, retrospective 5-lane timelines, and authenticated confirmatory interval summaries (`"Verified interval summary — individual event timestamps unavailable."`).

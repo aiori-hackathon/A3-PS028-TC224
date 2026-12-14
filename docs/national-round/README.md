@@ -1,8 +1,8 @@
-# PS-028 National-Round Scientific Documentation (N0–N1.5)
+# PS-028 National-Round Scientific Documentation (N0–N3 Completed; N4–N9 Deferred)
 
 **Team AlgoRhythm** · **AIORI Hackathon 3** · **PS-028: Internet Measurement**
 
-This directory consolidates the accepted **N0–N1.4** scientific, statistical, protocol, and reproducibility improvements into versioned, external-researcher-ready documentation without modifying the immutable [`publications/comparative-research-v1.0.0/`](../../publications/comparative-research-v1.0.0/README.md) historical release or raw acquisition evidence.
+This directory consolidates the accepted **N0–N3** scientific, statistical, instrumentation, protocol, and reproducibility improvements without modifying the immutable [`publications/comparative-research-v1.0.0/`](../../publications/comparative-research-v1.0.0/README.md) historical release or raw acquisition evidence. For the unified Grand Finals index (including `RACOG v0.3` and Erratum `E-N3-001`), see [`docs/grand-finals/README.md`](../grand-finals/README.md).
 
 ---
 
@@ -33,15 +33,17 @@ This directory consolidates the accepted **N0–N1.4** scientific, statistical, 
 - **Authentic multi-vantage S5 validation (N1.3-B)**: Independent `200`-probe socket experiment (`85` router drops, `115` forwarded SYNs, `42.5%` loss, 99% Clopper–Pearson `33.5192%–51.8467%`), strictly separated from browser campaigns.
 - **Distributional, tail-uncertainty, and observation-window sensitivity (B3)**: Right-continuous ECDFs (`23,745` coordinate rows), exact cell-level order-statistic CIs with suppressed heterogeneous pooled intervals, S5 partial-identification bounds, and quantitative S4/S5 packet-span selection-effect diagnostics.
 
-### Future Proposed Research Roadmap (Not Implemented)
-- **N2**: Dual-campaign evidence explorers and Comparative Research Dashboard (including stale downloadable exporter remediation).
-- **N3**: Empirical multidimensional fallback phase diagram.
+### Completed National-Round & Unified Release Contributions (`N2–N3` + `RACOG v0.3`)
+- **N2 Comparative Research Platform (`research/release-data/n2-v1.2/`)**: Dual-campaign Historical Evidence Explorer (`/evidence`) and Comparative Research Dashboard (`/research`) backed by `584` SHA-256-verified sanitized assets.
+- **N3 Empirical Multidimensional Fallback Phase Diagram (`N3.0–N3.7`, `research/release-data/n3-v1.1/`)**: Capture telemetry v2 (`lab/capture_telemetry.py`), parameterized `netem`/`nftables`/DNS impairment engine (`lab/impair.py`), randomized-block campaign runner (`lab/n3_campaign.py`), `1,020` eligible confirmatory observations (`1,022` physical attempts, `42` cells across `N3.3` RTT Crossover, `N3.4` DNS–RTT, `N3.5` SYN-Loss) with Chrome `157.0.8103.50` / Firefox `162.0`, and the interactive 3-mode `/n3-explorer` Observatory.
+- **RACOG v0.3 Integration (`research/racog/`, `research/release-data/racog-v0.3/`)**: Partner's Readiness-Adjusted Connection Opportunity Gap framework (`2,350` mandatory acquisitions, `E1–E8`, corrected post-confirmatory reanalysis `12/12` pass at `d632cc5`) integrated into the unified `/racog` Research Studio.
+
+### Future Proposed Research Roadmap (Deferred Beyond AIORI 3 Grand Finals)
 - **N4**: Multi-vantage causal packet attribution.
 - **N5**: Browser adaptive racing fingerprint.
-- **N6**: Happy Eyeballs v3 customizable simulation laboratory.
+- **N6**: Happy Eyeballs v3 (`QUIC`/`HTTP/3` + positive `SVCB`) customizable simulation laboratory.
 - **N7**: Indian Internet measurement pilot.
-- **N8**: RACOG integration (preserving independent partner metric definitions).
-- **N9**: Joint scientific release.
+- **N8–N9**: Deeper joint prospective `N3 × RACOG` investigation (distinct from the completed `N3 + RACOG` software & platform integration).
 
 ---
 

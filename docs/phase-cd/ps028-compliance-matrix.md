@@ -1,5 +1,7 @@
 # PS-028 Problem Statement Compliance & Verification Matrix
 
+> **Grand Finals Notice (2026-12-14):** This historical matrix covers the 280-trial October/December 2026 N2 comparative baseline. For the complete AIORI 3 Grand Finals compliance & traceability matrix (including N3 `1,020` observations and RACOG v0.3 `2,350` acquisitions), see [`docs/grand-finals/PROBLEM_STATEMENT_TRACEABILITY.md`](../grand-finals/PROBLEM_STATEMENT_TRACEABILITY.md).
+
 - **Date / Timestamp**: 2026-12-03 (Modernized for Partner Replication & R1–R5 Comparative Publication; originally reconciled 2026-11-19T01:30:00Z)
 - **Repository**: `aiori-hackathon/A3-PS028-TC224`
 - **Default Branch**: `main` (partner measurement release `fa673daf`, exporter PR #25 `4d271607`, research PR #26 `84432c69`)

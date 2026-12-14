@@ -1,5 +1,7 @@
 # PS-028 Test Inventory Reconciliation & Progression Record
 
+> **Grand Finals Notice (2026-12-14):** This archival record documents test progression through the 2026-11-14 Phase C/D remediation (`ee59362ac3f53fad3bc01e65b5d90815697a93d4`). For the final Grand Finals validation counts across `lab/`, `tests/`, `research/`, `research/racog/tests/`, and `setup/webtester/`, see [`docs/grand-finals/REPRODUCIBILITY_AND_VALIDATION.md`](../grand-finals/REPRODUCIBILITY_AND_VALIDATION.md).
+
 - **Document Version**: 1.1.0
 - **Snapshot Date**: 2026-11-14T18:25:00Z
 - **Authoritative Validation Record**: `docs/phase-cd/p1-validation-record-2026-11-14.md`

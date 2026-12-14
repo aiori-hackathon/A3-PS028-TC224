@@ -666,3 +666,19 @@ The combined 560-trial comparative analysis (`publications/comparative-research-
 - **S4 Firefox CAD shift**: Firefox median CAD increased from `397.94 ms` to `483.04 ms` (`+85.10 ms`, `p = 0.006153`, BH-adjusted `q = 0.016408` across 8 testable CAD cells), while Chrome remained invariant (`300.81` vs `300.96 ms`).
 - **Network vs. harness separation**: Overall `t_connect_ms` medians agree within `+0.06 ms` (`20.60` vs `20.66 ms`), whereas `browser_harness_duration_ms` differs by `+2,131.60 ms` (`1,305.73` vs `3,437.33 ms`).
 - **Qualifications**: Historical physical-host identity remains unresolved from schema `1.0.0` raw records, and non-significance in `n = 20` cells is not proof of formal statistical equivalence.
+
+---
+
+## 25. AIORI 3 Grand Finals Addendum: N0–N2, N3 Multidimensional Phase Diagram & RACOG v0.3
+
+Following the December 2026 partner replication and R1–R5 comparative publication (`publications/comparative-research-v1.0.0/`), Team AlgoRhythm completed three additional research programs that are documented in full in `docs/grand-finals/`:
+
+1. **N0–N2 National-Round Scientific Refinements (`n2-v1.2`)**: Transaction-correlated DNS extraction, handshake-completed vs. unresolved TCP stream classification, `S5` packet-loss vs. connection-fallback separation, `S4` observation-window sensitivity, and the dual-campaign Comparative Research Dashboard (`/analytics`).
+2. **N3 Multidimensional Empirical Phase Diagram (`research/release-data/n3-v1.1/`, `1,020` eligible browser observations from `1,022` physical attempts across `70` randomized blocks; Chrome `157.0.8103.50` and Firefox `162.0` with `OBSERVED_RUNTIME_ELF` provenance)**:
+   - **N3.3 IPv6 RTT Crossover (`540` eligible slots)**: Chrome discrete crossover bracket `300–325 ms` (`1/30` at `300 ms`, `29/30` at `325 ms`; interpolated **`312.50 ms`**, 95% CI `[311.11, 313.89] ms`); Firefox discrete crossover bracket `400–425 ms` (`0/30` at `400 ms`, `17/30` at `425 ms`; interpolated **`422.06 ms`**, 95% CI `[417.05, 430.26] ms`); paired difference **`109.56 ms`** (95% CI `[104.55, 117.30] ms`).
+   - **N3.4 DNS–RTT Interaction (`240` eligible slots)** & **N3.5 SYN-Loss Characterization (`240` eligible slots)**: Orthogonal 2D parameter slices demonstrating browser-specific divergence at `300 ms` IPv6 RTT under `AAAA` delay (`0/20` Chrome vs `20/20` Firefox at `250 ms` AAAA delay) and `50%` router-level IPv6 SYN drop (`3/20` Chrome vs `11/20` Firefox at `300 ms` RTT with verified `nftables` counter conservation). Joint nonzero AAAA delay × nonzero SYN loss remains explicitly `UNMEASURED`.
+   - **Erratum `E-N3-001`**: Seven frozen narrative/CI discrepancies in `research/release-data/n3-v1.1/n3_rfc_standards_assessment.json` are formally reconciled against `n3_observatory_bundle.json` in `docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md` while keeping `n3-v1.1/` immutable.
+3. **RACOG v0.3 Protocol-Relative Delay Decomposition (`research/release-data/racog-v0.3/`, `2,350` controlled acquisitions across `E1–E8`, `38` confirmatory cells)**:
+   - **Readiness-Adjusted Connection Opportunity Gap (`RACOG-P = Cw − Cπ`, `RACOG-O = Cw − Co`)** decomposes fallback latency into four signed additive components (`ΔI + ΔF + ΔS + ΔT = GP`).
+   - Original frozen prospective validation passed `10/12` criteria (`RACOG_V0_3_VALIDATION_FAILED`); corrected post-confirmatory reanalysis (commit `d632cc5d93323e12603104659b6a091b8d56a091`) passed **`12/12`** criteria (`RACOG_V0_3_POST_CONFIRMATORY_REANALYSIS_PASSED`, frozen margin `M_eq = 5.49 ms`).
+   - In flagship **`E7`** common-mode DNS delay (`0–500 ms`), mean absolute completion latency surged by `+503.47 ms` (`22.3104` -> `525.7792 ms`), whereas mean readiness-adjusted `RACOG-P-C` remained **`2.0443 ms`** (95% bootstrap CI `[1.7648, 2.3708] ms`).

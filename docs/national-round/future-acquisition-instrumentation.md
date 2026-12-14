@@ -1,7 +1,7 @@
 # Future Recorder & Capture Instrumentation Requirements (N3/N4 Specification)
 
 > [!NOTE]
-> **Design Specification Only**: This document specifies future acquisition instrumentation required to eliminate the `EXACT_RECORDER_CUTOFF_UNAVAILABLE` and unavailable interface-drop limitations identified in N1.2-C, N1.3-B, and N1.4-B3. It is **not** implemented in N1.5 and must not be added to acquisition scripts without separate authorization prior to N3/N4.
+> **Historical Design Specification (N1.5) -> Implemented in N3.1-A**: This document originally specified the future acquisition instrumentation required to eliminate `EXACT_RECORDER_CUTOFF_UNAVAILABLE` and unavailable interface-drop limitations identified in N1.2-C, N1.3-B, and N1.4-B3. That instrumentation was subsequently implemented in `lab/capture_telemetry.py` and `lab/privileged_helper.py` for the completed N3 multidimensional campaigns (`research/release-data/n3-v1.1/`, `1,020` eligible observations). See [`docs/grand-finals/EXPERIMENTAL_EVIDENCE_AND_PROVENANCE.md`](../grand-finals/EXPERIMENTAL_EVIDENCE_AND_PROVENANCE.md) for the Grand Finals provenance record.
 >
 > **Instrumentation Scope Guard**: Recording timestamps alone does **not** guarantee uninterrupted or loss-free packet capture; kernel/driver drop counters and post-closure PCAP integrity verification are equally required.
 

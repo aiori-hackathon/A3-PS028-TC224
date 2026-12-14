@@ -966,6 +966,15 @@ export const N3ResearchExplorer: React.FC = () => {
             </div>
           ))}
         </div>
+        <div
+          className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-[11px] text-muted-foreground"
+          data-testid="n3-erratum-e-n3-001"
+        >
+          <strong className="text-foreground">Provenance Note (Erratum E-N3-001):</strong>{' '}
+          The immutable <code>n3-v1.1</code> standards assessment artifact retains frozen narrative summaries; authoritative cell counts and bootstrap intervals in{' '}
+          <code>n3_observatory_bundle.json</code> record Chrome N3.3 crossover at <code>312.50 ms</code> (95% CI <code>[311.11, 313.89] ms</code>; <code>1/30</code> at <code>300 ms</code>, <code>29/30</code> at <code>325 ms</code>) and Firefox at <code>422.06 ms</code> (95% CI <code>[417.05, 430.26] ms</code>). See{' '}
+          <code>docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md</code>.
+        </div>
       </section>
 
       {/* Section 11 & 12: Expandable Table + Filtered Exports */}

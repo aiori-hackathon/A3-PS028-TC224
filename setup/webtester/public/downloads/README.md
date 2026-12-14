@@ -1,5 +1,7 @@
 # Happy Eyeballs: IPv4/IPv6 Fallback Measurement
 
+> **Grand Finals Status Notice (2026-12-14):** This downloadable archive copy preserves the October 2026 Phase E submission README for `ps028-a10-live-20261030-01`. For the consolidated AIORI 3 Grand Finals documentation (covering October + December N2 comparative research, N3 multidimensional phase diagram `n3-v1.1`, and RACOG v0.3 `racog-v0.3`), see the repository root `README.md` and `docs/grand-finals/README.md`.
+
 **Team AlgoRhythm** · **AIORI Hackathon 3** · **PS-028: Internet Measurement**
 
 |Submission detail|Value|

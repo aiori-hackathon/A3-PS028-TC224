@@ -1,7 +1,7 @@
 # Independent Partner Core Campaign Replication Runbook
 
 - **Document ID**: `PS028-RUNBOOK-CORE-REPLICATION`
-- **Status**: **STANDARD OPERATING PROCEDURE (PENDING AUTHENTIC PARTNER EVIDENCE)**
+- **Status**: **COMPLETED HISTORICAL SOP — PARTNER REPLICATION ACCEPTED (`2026-12-03`, `ps028-jarvis-fa673da-20261203T075250Z`, `280/280 VALID_LIVE` trials)** *(originally authored as `PENDING AUTHENTIC PARTNER EVIDENCE`)*
 - **Governing Requirements**: AIORI-3 PS-028 Core Campaign Replication Matrix (Requirements #1–#6, #18)
 - **Rule Compliance**: Rule R1 (No Fabricated Data), Rule R6 (Evidence Classes Separated), Rule R7 (No Conformance Claims)
 

@@ -4,9 +4,14 @@
 
 This directory contains the source code for the PS-028 interactive web application, built with **Astro v5**, **React 19**, and **Tailwind CSS v4**.
 
-It provides two primary capabilities:
-1. **Historical Evidence Explorer & Analytics Dashboard**: Offline, client-side exploration of the October 2026 Happy Eyeballs experimental campaign (`ps028-a10-live-20261030-01`), including 280 valid live trials, 2 excluded cleanup failures, 765 TCP connection attempts, and 28,330 synchronized timeline events with full SHA-256 cryptographic provenance verification.
-2. **Browser-Facing WebTester**: Interactive browser tests for measuring client-side Happy Eyeballs behaviors (Connection Attempt Delay, Resolution Delay, HTTP/3 availability, HEv3 QUIC/TLS).
+It provides the unified static research and diagnostic frontend for **Team AlgoRhythm's** AIORI 3 Grand Finals platform (`https://ps028-happy-eyeballs.vercel.app/`), featuring site-wide `Light | Dark | System` themes:
+1. **Historical Evidence Explorer & Scenario Analytics (`/evidence`, `/analytics`)**: Dual-campaign (October + December 2026) replay in `build:integrated` (`n2-v1.2`), or legacy `280`-trial `demo_bundle.json` exploration in `npm run build`.
+2. **N3 Research Observatory (`/n3-explorer`)**: Interactive 3-mode explorer (`RTT Crossover`, `DNS–RTT`, `SYN-Loss`) over `1,020` eligible confirmatory observations and `42` cells (`n3-v1.1`), with persistent point/cell panels, ECDFs/boxplots/histograms, packet timelines, RFC errata/assessments, and JSON/CSV/SVG exports.
+3. **Comparative Research Dashboard (`/research`)**: `R1–R5` cross-campaign statistics, ECDFs, tail uncertainty, and PDFs (`n2-v1.2`).
+4. **RACOG Research Studio (`/racog`)**: Readiness-Adjusted Connection Opportunity Gap explorer (`racog-v0.3`, `2,350` acquisitions, `E1–E8`), persistent E7 selection, signed `ΔI..ΔT` decomposition, 5-lane retrospective timeline, and confirmatory verified interval summaries.
+5. **Reproducibility Procedure (`/procedure`) & Client-Side WebTester (`/tests/*`)**: Replication runbook, downloadable scripts/docs (`public/downloads/`), and 5 client-side diagnostic routes (`12` total static pages built).
+
+> **Build Modes:** Use `npm run preview:integrated` (or `npm run build:integrated`) to stage `n2-v1.2`, `n3-v1.1`, and `racog-v0.3` simultaneously (`PS028_RELEASE_BUILD=1`, excluding `demo_bundle.json`). Plain `npm run build` preserves the legacy local `demo_bundle.json` build for `npm run test:browser`.
 
 ---
 

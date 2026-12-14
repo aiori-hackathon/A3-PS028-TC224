@@ -496,14 +496,14 @@ __AUTO_RENDER_JS__
         <div class="cover-subtitle">Dual-Stack Happy Eyeballs RFC 8305 Empirical Measurement, Connection Timing Dynamics and Cross-Browser Conformance Analysis</div>
         
         <table class="cover-meta-table">
-            <tr><td class="label">Campaign Identifier</td><td><code>ps028-a10-live-20261030-01</code></td></tr>
+            <tr><td class="label">Historical Campaign Identifier</td><td><code>ps028-a10-live-20261030-01</code> (280 Valid Live Trials, 2 Historical Exclusions)</td></tr>
             <tr><td class="label">Problem Statement</td><td>PS-028: Dual-Stack Happy Eyeballs RFC 8305 Measurement</td></tr>
-            <tr><td class="label">Audited Completion Date</td><td>2026-10-30</td></tr>
-            <tr><td class="label">Document Classification</td><td>Final Technical Validation Report (Work Package A10)</td></tr>
-            <tr><td class="label">Authoritative Integration Branch</td><td><code>fix/phase-e-bundle-timeline-mapping</code></td></tr>
-            <tr><td class="label">Evaluated Browsers</td><td>Google Chrome 156.0.8078.73 & Mozilla Firefox 159.0</td></tr>
-            <tr><td class="label">Total Matrix Slots & Trials</td><td>280 Planned Slots, 280 Valid Live Trials, 2 Historical Exclusions</td></tr>
-            <tr><td class="label">Problem Statement Compliance</td><td>16 MET, 3 PARTIAL, 1 PENDING (15/15 Core PS Requirements Met)</td></tr>
+            <tr><td class="label">Grand Finals Consolidation Date</td><td>2026-12-14 (Historical Campaign Audited: 2026-10-30)</td></tr>
+            <tr><td class="label">Document Classification</td><td>Final Technical Validation &amp; Grand Finals Consolidated Report</td></tr>
+            <tr><td class="label">Authoritative Branch</td><td><code>main</code> (Grand Finals Documentation Consolidation)</td></tr>
+            <tr><td class="label">Evaluated Browser Cohorts</td><td>N2: Chrome 156.0.8078.73 &amp; Firefox 159.0 · N3: Chrome 157.0.8103.50 &amp; Firefox 162.0</td></tr>
+            <tr><td class="label">Separate Experimental Populations</td><td>N2 Comparative: 560 trials · N3 Multidimensional: 1,020 eligible slots · RACOG v0.3: 2,350 acquisitions</td></tr>
+            <tr><td class="label">Documentation &amp; Compliance</td><td>18/18 Internal N2 Checklist Met · Complete N0–N3 + RACOG Traceability (<code>docs/grand-finals/</code>)</td></tr>
         </table>
     </div>
     
