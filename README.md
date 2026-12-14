@@ -82,7 +82,9 @@ Three isolated Linux network namespaces connected via veth pairs:
 
 ---
 
-## 7. Scenario Definitions (Canonical [`lab/scenarios.yaml`](lab/scenarios.yaml))
+## 7. Scenario Definitions
+
+Canonical specification: [`lab/scenarios.yaml`](lab/scenarios.yaml)
 
 | ID | Name | Configured Impairment |
 |---|---|---|
@@ -176,6 +178,20 @@ Full publication package: [`publications/comparative-research-v1.0.0/`](publicat
 
 ![CAD Empirical CDFs](publications/comparative-research-v1.0.0/figures/fig04_cad_ecdf.png)
 
+### N3 Multidimensional Empirical Phase Diagram Figures (`research/release-data/n3-v1.1/figures/`)
+
+![N3 Multidimensional Phase Diagram](research/release-data/n3-v1.1/figures/fig12_multidimensional_phase_diagram.svg)
+
+![N3.4 DNS-RTT Fallback Heatmap](research/release-data/n3-v1.1/figures/fig02_n34_fallback_heatmap.svg)
+
+![N3.5 SYN-Loss Fallback Heatmap](research/release-data/n3-v1.1/figures/fig06_n35_fallback_heatmap.svg)
+
+![N3 Consolidated Findings](research/release-data/n3-v1.1/figures/fig15_consolidated_findings.svg)
+
+### RACOG v0.3 Figures (`docs/grand-finals/figures/`)
+
+![RACOG v0.3 E7 Common-Mode DNS Invariance](docs/grand-finals/figures/fig_racog_e7_common_mode_invariance.svg)
+
 ---
 
 ## 12. Evidence Provenance
@@ -222,6 +238,10 @@ Deployed at [https://ps028-happy-eyeballs.vercel.app/](https://ps028-happy-eyeba
 
 ## 15. Repository Structure
 
+Interactive architecture diagram: [gitdiagram.com/aiori-hackathon/a3-ps028-tc224](https://gitdiagram.com/aiori-hackathon/a3-ps028-tc224)
+
+![PS-028 Happy Eyeballs Repository Architecture Diagram](docs/grand-finals/figures/ps028-repository-architecture-gitdiagram.png)
+
 - `lab/`: Three-namespace measurement runner, privileged helper & deployment scripts, deterministic evidence exporter, handover verifier, N3 parameterized impairment/campaign runner, and PDF builders.
 - `research/`: Pure-Python R1–R5 comparative pipeline, N3 synthesis/observatory generators, and committed frozen release bundles (`n2-v1.2/`, `n3-v1.0/`, `n3-v1.1/`, `racog-v0.3/`) (`research/README.md`).
 - `research/racog/`: RACOG v0.3 protocol-relative delay decomposition framework, verification suite, and `E1–E8` experimental pipeline (`research/racog/README.md`).
@@ -262,7 +282,11 @@ See [`docs/grand-finals/SCIENTIFIC_LIMITATIONS.md`](docs/grand-finals/SCIENTIFIC
 
 ## 19. Team Contributions & Acknowledgments
 
-**Team AlgoRhythm** — AIORI Hackathon 3 (PS-028: Internet Measurement). See [`docs/grand-finals/TEAM_CONTRIBUTIONS.md`](docs/grand-finals/TEAM_CONTRIBUTIONS.md) for the transparent role and artifact summary.
+**Team AlgoRhythm** — AIORI Hackathon 3 (PS-028: Internet Measurement):
+- **Promothesh Chatterjee**: National-Round Lead, Measurement Architecture, `N0–N3` Multidimensional Research, Unified Platform Integration, & CI/CD.
+- **Indrani Dutta**: Chief Design Architect of the Dual-Stack Laboratory, UI/UX Designer & Frontend Developer of the website (`setup/webtester/`), `JARVIS` Replication, & **RACOG v0.3** Framework (`research/racog/`).
+
+See [`docs/grand-finals/TEAM_CONTRIBUTIONS.md`](docs/grand-finals/TEAM_CONTRIBUTIONS.md) for the complete role and artifact summary.
 
 ---
 
