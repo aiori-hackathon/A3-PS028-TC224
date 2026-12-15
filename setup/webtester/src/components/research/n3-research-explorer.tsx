@@ -970,9 +970,9 @@ export const N3ResearchExplorer: React.FC = () => {
           className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-[11px] text-muted-foreground"
           data-testid="n3-erratum-e-n3-001"
         >
-          <strong className="text-foreground">Provenance Note (Erratum E-N3-001):</strong>{' '}
-          The immutable <code>n3-v1.1</code> standards assessment artifact retains frozen narrative summaries; authoritative cell counts and bootstrap intervals in{' '}
-          <code>n3_observatory_bundle.json</code> record Chrome N3.3 crossover at <code>312.50 ms</code> (95% CI <code>[311.11, 313.89] ms</code>; <code>1/30</code> at <code>300 ms</code>, <code>29/30</code> at <code>325 ms</code>) and Firefox at <code>422.06 ms</code> (95% CI <code>[417.05, 430.26] ms</code>). See{' '}
+          <strong className="text-foreground">Provenance Note (Errata E-N3-001 &amp; E-N3-002 Reconciled in n3-v1.2):</strong>{' '}
+          Authoritative cell counts, timing summaries, and bootstrap intervals in{' '}
+          <code>n3-v1.2</code> record Chrome N3.3 crossover at <code>312.50 ms</code> (95% CI <code>[311.11, 313.89] ms</code>; <code>1/30</code> at <code>300 ms</code>, <code>29/30</code> at <code>325 ms</code>) and Firefox at <code>422.06 ms</code> (95% CI <code>[417.05, 430.26] ms</code>), and unify <code>dns_to_payload_ms</code> (DNS query-to-payload) and <code>a_to_aaaa_gap_ms</code> (response-arrival gap) across all 42 cells. See{' '}
           <code>docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md</code>.
         </div>
       </section>

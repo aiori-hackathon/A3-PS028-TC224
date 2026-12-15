@@ -1,5 +1,7 @@
 # PS-028 Phase D Experiment Protocol: Empirical Research Sweeps
 
+> **Grand Finals Scope Notice (2026-12-15):** This pre-registered November 2026 protocol governed the paused regional-round Phase D simulation artifacts (`lab/derived/phase-d/`). Its empirical research objectives were subsequently realized under a refined design through **National-Round N3 (`n3-v1.2`)** and separate **Partner Replication** (`JARVIS`, `280` trials). See [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md).
+
 - **Document Version**: `1.0.0` (Pre-Registered Research Protocol)
 - **Status**: **PRE-IMPLEMENTATION PROTOCOL (DESIGN GATE)**
 - **Governing Requirement**: AIORI-3 PS-028 / Master Prompt Section 4, 5, 7 (Step 0.7)

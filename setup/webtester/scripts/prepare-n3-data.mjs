@@ -20,14 +20,18 @@ export const TRUSTED_N3_MANIFEST_SHA256 =
   '1c941e6bcd8177a0ef1346a3739c13cf0948ab7df2131c643375aaf7fe958d55';
 export const TRUSTED_N3_V11_MANIFEST_SHA256 =
   '384a8c889aa07e3219926c44a8dd2cd879c8c1c3605b8592ac7d032c93b8fbc0';
+export const TRUSTED_N3_V12_MANIFEST_SHA256 =
+  '92514d94f12d58591bb428fe245b24d17f9b8d6b044982f87ac01b6a0566e1f2';
 export const APPROVED_N3_SCHEMAS = new Set([
   'ps028-n37-public-dataset-v1.0',
   'ps028-n37-public-dataset-v1.1',
+  'ps028-n37-public-dataset-v1.2',
 ]);
 
 const TRUSTED_MANIFESTS_BY_SCHEMA = {
   'ps028-n37-public-dataset-v1.0': TRUSTED_N3_MANIFEST_SHA256,
   'ps028-n37-public-dataset-v1.1': TRUSTED_N3_V11_MANIFEST_SHA256,
+  'ps028-n37-public-dataset-v1.2': TRUSTED_N3_V12_MANIFEST_SHA256,
 };
 
 const PRIVACY_PATTERNS = [
@@ -80,7 +84,7 @@ export function stageN3Data() {
   const repoRoot = path.resolve(webtesterRoot, '../..');
   const srcDir = process.env.PS028_N3_DATA_DIR
     ? path.resolve(process.env.PS028_N3_DATA_DIR)
-    : path.join(repoRoot, 'research', 'release-data', 'n3-v1.1');
+    : path.join(repoRoot, 'research', 'release-data', 'n3-v1.2');
   const dstDir = path.join(webtesterRoot, 'public', 'data', 'n3');
 
   if (!fs.existsSync(srcDir)) {

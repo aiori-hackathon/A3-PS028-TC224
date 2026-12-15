@@ -1,6 +1,6 @@
 # N3.1-B Parameterized Multidimensional Impairment Engine (`ps028-n3-impairment-v1.0`)
 
-**Status**: Implemented offline in `lab/impair.py` and `lab/privileged_helper.py` (awaiting owner approval, helper deployment, and live-host calibration in N3.2-A).
+**Status**: Implemented in `lab/impair.py` and `lab/privileged_helper.py`; subsequently calibrated on live host (`N3.2-A`) and executed across `N3.2-B` and `N3.3–N3.5` confirmatory campaigns (`research/release-data/n3-v1.2/`). *(Originally authored offline prior to `N3.2-A` calibration.)*
 
 ---
 

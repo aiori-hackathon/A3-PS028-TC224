@@ -47,7 +47,7 @@ PS-028 constructs an isolated, three-namespace Linux measurement laboratory to e
 | Comparative Research R1–R5 (PR #26) | `0d4070fc6dfd5db74dbe9d00a5197eeaaaf5ee1d` / `84432c69505f6d2e92abe6267376f1f51bba186b` | Merged; CI #63 (`47123793919`) passed all 4 jobs including 12/12 research tests |
 | Scientific Publication Package | [`publications/comparative-research-v1.0.0/`](publications/comparative-research-v1.0.0/README.md) | Integrated directly on `main` |
 | **N0–N2 National-Round Refinements** | [`docs/national-round/README.md`](docs/national-round/README.md) | Completed (`n2-v1.2`, transaction-correlated DNS, `S4`/`S5` refinements, Comparative Dashboard) |
-| **N3 Multidimensional Phase Diagram (`N3.3–N3.6`)** | [`research/release-data/n3-v1.1/`](docs/grand-finals/SCIENTIFIC_ACHIEVEMENTS.md#3-n3-multidimensional-happy-eyeballs-findings-n3-v11) | Completed (`1,020` eligible browser slots across `70` randomized blocks; `42` cells) |
+| **N3 Multidimensional Phase Diagram (`N3.3–N3.6`)** | [`research/release-data/n3-v1.2/`](docs/grand-finals/SCIENTIFIC_ACHIEVEMENTS.md#3-n3-multidimensional-happy-eyeballs-findings-n3-v12) | Completed (`1,020` eligible browser slots across `70` randomized blocks; `42` cells; `n3-v1.2` reconciled) |
 | **RACOG v0.3 Controlled Validation (`E1–E8`)** | [`research/racog/README.md`](research/racog/README.md) | Completed (`2,350` acquisitions; `10/12` prospective -> `12/12` corrected reanalysis at `d632cc5`) |
 | **Unified Research Observatory & Production Platform** | [ps028-happy-eyeballs.vercel.app](https://ps028-happy-eyeballs.vercel.app/) | Live on `main` (`6` routes, site-wide dark mode, `/`, `/evidence`, `/analytics`, `/n3-explorer`, `/racog`, `/tests/*`) |
 | **AIORI 3 Grand Finals Documentation Consolidation** | [`docs/grand-finals/README.md`](docs/grand-finals/README.md) | Frozen scientific scope & full repository documentation package |
@@ -58,7 +58,8 @@ PS-028 constructs an isolated, three-namespace Linux measurement laboratory to e
 
 | Resource | Deliverable | Details |
 |---|---|---|
-| **Grand Finals Master Documentation Package** | [`docs/grand-finals/README.md`](docs/grand-finals/README.md) | Consolidated achievements, innovations, provenance, reproducibility, errata (`E-N3-001`), & release status |
+| **Grand Finals Master Documentation Package** | [`docs/grand-finals/README.md`](docs/grand-finals/README.md) | Consolidated achievements, innovations, provenance, Phase D–N3 crosswalk, reproducibility, errata (`E-N3-001`, `E-N3-002`), & release status |
+| **Phase D to N3 Traceability Crosswalk** | [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md) | Maps regional-round Phase D (`D1–D5`) to completed N3 (`n3-v1.2`), N1.3-B, and `JARVIS` partner replication |
 | **Comparative Scientific Publication** | [`publications/comparative-research-v1.0.0/README.md`](publications/comparative-research-v1.0.0/README.md) | Approved v1.0.0 release (`38` artifacts, 9 SVG+PNG figures, 7 tables, `SHA256SUMS`) |
 | **17-Section Comparative Report** | [`HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md`](publications/comparative-research-v1.0.0/HAPPY_EYEBALLS_COMPARATIVE_ANALYSIS_REPORT.md) | Full 560-trial scientific analysis & reproducibility report |
 | **Live Interactive Web Application** | [ps028-happy-eyeballs.vercel.app](https://ps028-happy-eyeballs.vercel.app/) | Historical Evidence, Comparative Analytics, N3 Observatory, RACOG Studio, & live WebTester |
@@ -135,7 +136,7 @@ All historical v1.0.0 baseline values below are sourced from [`publications/comp
 
 ---
 
-## 10A. N3 Multidimensional Empirical Phase Diagram (`research/release-data/n3-v1.1/`)
+## 10A. N3 Multidimensional Empirical Phase Diagram (`research/release-data/n3-v1.2/`)
 
 Across `70` randomized blocks (`1,020` eligible browser observations from `1,022` physical attempts, `100%` valid PCAPs with `capture_loss=false`; evaluated browsers Google Chrome `157.0.8103.50` and Mozilla Firefox `162.0` with `OBSERVED_RUNTIME_ELF` provenance):
 
@@ -147,9 +148,9 @@ Across `70` randomized blocks (`1,020` eligible browser observations from `1,022
    - At `300 ms` IPv6 RTT, increasing `AAAA` delay (`0`, `100`, `250 ms`) kept Chrome at `0/20` fallbacks across all levels while shifting Firefox from `0/20` (`0 ms`) to `3/20` (`100 ms`, `15.00%`, Wilson 95% CI `[0.05, 0.36]`) and `20/20` (`250 ms`, `100.00%`, Wilson 95% CI `[0.84, 1.00]`). At `450 ms` IPv6 RTT, both browsers exhibited `20/20` (`100.00%`) fallbacks across all tested `AAAA` delays.
 3. **N3.5 SYN-Loss Characterization (`240` eligible slots, `242` attempts, `12` cells, `20` blocks)**:
    - Under `50%` router-level IPv6 SYN drop (`nftables` pre/post counter conservation `syn_dropped + syn_not_dropped == syn_total` verified on all measured trials), Chrome fell back in `5/20` (`25.00%`) at `150 ms` and `3/20` (`15.00%`) at `300 ms`, whereas Firefox fell back in `3/20` (`15.00%`) at `150 ms` and `11/20` (`55.00%`) at `300 ms`.
-4. **N3.6 Orthogonal Slice Synthesis & Erratum `E-N3-001`**:
+4. **N3.6 Orthogonal Slice Synthesis & Errata `E-N3-001` / `E-N3-002`**:
    - `N3.4` (`RTT × AAAA delay`) and `N3.5` (`RTT × SYN loss`) evaluate orthogonal 2D slices; joint nonzero AAAA delay × nonzero SYN loss is explicitly labeled `UNMEASURED`.
-   - For seven frozen narrative/CI discrepancies in `research/release-data/n3-v1.1/n3_rfc_standards_assessment.json`, see [`docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md`](docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md) (**Erratum `E-N3-001`**).
+   - Both frozen discrepancies in `n3-v1.1` (`E-N3-001` RFC standards narrative/CIs and `E-N3-002` 54 `dns_to_payload_ms` / `a_to_aaaa_gap_ms` summary-vs-array discrepancies) are documented in [`docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md`](docs/grand-finals/SCIENTIFIC_DOCUMENTATION_ERRATA.md) and reconciled in [`research/release-data/n3-v1.2/`](research/export_n3_v12_public_data.py) while keeping `n3-v1.0` and `n3-v1.1` immutable.
 
 ---
 

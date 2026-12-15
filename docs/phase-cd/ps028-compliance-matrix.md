@@ -72,7 +72,7 @@
 
 Of the eighteen tracked requirements across the problem statement and active amendments:
 - **18 are MET (100.0%)**, including all 15 core binding problem statement requirements (#1–#15), repository ownership transfer (#16), continuous integration verification (#17), and partner replication & comparative R1–R5 publication (#18).
-- **0 are PARTIAL (0.0%)**: Amendments A6 (uniform netem live sweep) and A11 (additional internal live S5 validation) have been permanently retired from the active plan by owner decision.
+- **0 are PARTIAL (0.0%)** *(Regional-Round Scope)*: Amendments A6 (uniform netem live sweep) and A11 (additional internal live S5 validation) were retired from the November 2026 regional-round plan, and were subsequently realized under National-Round authorization via `N1.3-B` (`200` live IPv6 SYN probes) and `N3` (`research/release-data/n3-v1.2/`). See [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](../grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md).
 - **0 are OWNER-ONLY (0.0%)**: Requirement #16 verified transferred to `aiori-hackathon` on 14 November 2026 via GitHub repository metadata.
 - **0 are PENDING (0.0%)**: Partner campaign `ps028-jarvis-fa673da-20261203T075250Z` and comparative publication completed. *(Note: Legacy #7 `0 indeterminate streams` reflects `connection_attempts.csv` schema `1.1.0`; subsequent N1.2-C evidence-aware dissection under `ps028-tcp-stream-evidence-v1` identifies `989` verified handshakes, `219` directional `RST`/`FIN` without verified handshake, and `326` unresolved at the observation boundary across `1,534` streams.)*
 

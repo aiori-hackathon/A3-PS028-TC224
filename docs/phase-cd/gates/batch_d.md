@@ -1,5 +1,7 @@
 # Quality Gate Report: Batch D (Milestone 6)
 
+> **Historical Scope Notice (2026-12-15):** This sealed gate report preserves the November 2026 simulation-only Batch D evaluation (`is_simulation=True`, `lab/derived/phase-d/`). Subsequent national-round authorization realized and expanded these empirical research objectives through **N3 (`n3-v1.2`)** and separate **Partner Replication** (`publications/comparative-research-v1.0.0/`). See [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](../../grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md).
+
 - **Date / Timestamp**: 2026-11-12T07:51:30Z
 - **Repository**: `<repo_root>`
 - **Work Branch**: `regional/ps028-phase-cd`

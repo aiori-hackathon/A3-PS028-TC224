@@ -1,6 +1,10 @@
 # PHASE D REMOVED FROM CURRENT DELIVERY PLAN BY OWNER DECISION
 
-- **Status**: **REMOVED FROM CURRENT DELIVERY PLAN BY OWNER DECISION**
+> [!NOTE]
+> **Dated Supersession Notice (2026-12-15):**
+> The pause and removal notice preserved below applied strictly to the **November 2026 regional-round delivery scope** (`regional/ps028-phase-cd`, `fix/phase-e-bundle-timeline-mapping`). Under subsequent **national-round authorization**, the Phase D empirical research objectives were resumed, refined, and realized through **N3 (`N3.1–N3.7`, `1,020` eligible observations in `research/release-data/n3-v1.2/`)**, and D5 partner replication was completed separately (`JARVIS`, `280` valid trials). All `lab/derived/phase-d/` files remain preserved as **simulation-only historical artifacts**. See [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](../grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md).
+
+- **Status**: **HISTORICAL REGIONAL-ROUND PAUSE (SUPERSEDED AT NATIONAL ROUND VIA N3 & PARTNER REPLICATION)** *(originally `REMOVED FROM CURRENT DELIVERY PLAN BY OWNER DECISION`)*
 - **Effective Date**: 2026-11-12 (Reconfirmed 2026-11-15 for Final Submission Readiness)
 - **Primary Project Focus**: Completion, Verification, and Submission of Core Phase C/E Deliverables on Authoritative Integration Branch `fix/phase-e-bundle-timeline-mapping`.
 

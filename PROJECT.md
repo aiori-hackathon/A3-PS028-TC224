@@ -3,7 +3,7 @@
 > [!NOTE]
 > **Archival Notice & Project Status**:
 > This document is an archived historical project specification and feature inventory created during the initiation of Phase C and Phase D (November 2026).
-> - **Milestone Outcomes**: Milestones M1, M2, M3, M4, M5, and M7 were fully completed, verified, and merged to `main` via PR #13 (commit `c6e561ed`). Milestone M6 (Phase D live research sweeps) was formally paused per owner directive ([`docs/phase-cd/phase-d-paused.md`](docs/phase-cd/phase-d-paused.md)) to prioritize Phase C empirical evidence and demonstration delivery.
+> - **Milestone Outcomes**: Milestones M1, M2, M3, M4, M5, and M7 were fully completed, verified, and merged to `main` via PR #13 (commit `c6e561ed`). Milestone M6 (Phase D live research sweeps) was initially paused for regional-round delivery ([`docs/phase-cd/phase-d-paused.md`](docs/phase-cd/phase-d-paused.md)), and its empirical research objectives were subsequently resumed, refined, and realized through **National-Round N3** (`n3-v1.2`) and separate **Partner Replication** (`publications/comparative-research-v1.0.0/`). See [`docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md`](docs/grand-finals/PHASE_D_TO_N3_RESEARCH_TRACEABILITY.md).
 > - **Current Documentation**: For the authoritative, current repository guide and results, see [`README.md`](README.md) and [`docs/README.md`](docs/README.md). Historical content below is preserved intact for audit trail integrity.
 
 ## Architecture

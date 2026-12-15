@@ -1,0 +1,140 @@
+{
+  "errata_addressed": [
+    "E-N3-001",
+    "E-N3-002"
+  ],
+  "ietf_draft_status_policy": "draft-ietf-happy-happyeyeballs-v3-04 (2026-07-02) is the historical pinned baseline; draft-ietf-happy-happyeyeballs-v3-06 (Datatracker revision 2026-11-26, published 2026-11-27) is an active Internet-Draft in WG Last Call and MUST NOT be described as a published RFC.",
+  "mode_assessments": {
+    "DNS_RTT_INTERACTION": [
+      {
+        "aspect": "Resolution Delay when A arrives before AAAA",
+        "chrome_observation": "0/20 fallback at 300 ms RTT across 0, 100, and 250 ms AAAA delay; waits for AAAA or completes IPv6 within CAD budget.",
+        "firefox_observation": "At 300 ms RTT, fallback rises 0.00 (0 ms) -> 0.15 (100 ms, Wilson [0.05, 0.36]) -> 1.00 (250 ms AAAA delay).",
+        "note": "Firefox shows nonlinear sensitivity when AAAA delay >=100 ms exceeds its effective resolution/racing threshold at 300 ms RTT.",
+        "standard": "RFC 8305 Section 3 & 4",
+        "status": "BROWSER_DIVERGENT_RESOLUTION_WINDOW"
+      },
+      {
+        "aspect": "Dual-stack setup latency under asymmetric DNS",
+        "chrome_observation": "Setup latency median remains ~301 ms at 300 ms RTT and ~325 ms (via IPv4 fallback) at 450 ms RTT.",
+        "firefox_observation": "At 300 ms RTT + 250 ms AAAA delay, fallback to IPv4 reduces setup time relative to waiting on 300 ms IPv6.",
+        "note": "Demonstrates why RFC 8305 explicitly separates DNS Resolution Delay from Connection Attempt Delay.",
+        "standard": "RFC 6555 / RFC 6556",
+        "status": "CONFORMANT_BOUNDED_SETUP"
+      }
+    ],
+    "RTT_CROSSOVER": [
+      {
+        "aspect": "IPv6-first initiation & Connection Attempt Delay (CAD)",
+        "chrome_observation": "Median CAD ~301.20 ms at crossover [300, 325] ms (interp 312.50 ms, 95% CI [311.11, 313.89] ms); 1/30 (3.33%) qualified fallback at 300 ms, 29/30 (96.67%) at 325 ms, 100% fallback >=350 ms.",
+        "firefox_observation": "Median CAD ~408.73 ms at crossover [400, 425] ms (interp 422.06 ms, 95% CI [417.05, 430.26] ms); 0/30 at 400 ms, 17/30 (56.67%) at 425 ms, 100% fallback >=450 ms.",
+        "note": "Both browsers initiate IPv6 first and fall back deterministically, but use larger empirical CADs (~301 ms and ~409 ms at crossover) than the RFC 8305 250 ms baseline.",
+        "standard": "RFC 8305 Section 5",
+        "status": "OBSERVED_CONFORMANT_WITH_HIGHER_CAD"
+      },
+      {
+        "aspect": "Default IPv6 preference under healthy/low-RTT conditions",
+        "chrome_observation": "100% DIRECT_IPV6 at 200-275 ms IPv6 RTT; 29/30 (96.67%) DIRECT_IPV6 at 300 ms.",
+        "firefox_observation": "100% DIRECT_IPV6 at 200-400 ms IPv6 RTT.",
+        "note": "IPv6 is strictly preferred whenever IPv6 handshake completes within the browser's CAD budget.",
+        "standard": "RFC 6724 Section 6",
+        "status": "CONFORMANT"
+      },
+      {
+        "aspect": "SVCB/HTTPS & QUIC/HTTP3 concurrency",
+        "chrome_observation": "Lab serves HTTP/1.1 over TCP with Type 65 NODATA.",
+        "firefox_observation": "Lab serves HTTP/1.1 over TCP with Type 65 NODATA.",
+        "note": "Draft-06 QUIC/SVCB extensions are out of scope of the HTTP/1.1 TCP confirmatory matrix.",
+        "standard": "draft-ietf-happy-happyeyeballs-v3-06",
+        "status": "NOT_ASSESSED"
+      }
+    ],
+    "SYN_LOSS_CHARACTERIZATION": [
+      {
+        "aspect": "TCP SYN retransmission timer (~1.0 s) vs Happy Eyeballs CAD",
+        "chrome_observation": "At 100% SYN loss, 20/20 qualified fallback at ~321 ms median setup (150 ms RTT) / ~322 ms (300 ms RTT), well before 1000 ms RFC 6298 RTO.",
+        "firefox_observation": "At 100% SYN loss, 20/20 qualified fallback at ~404 ms median setup (150 ms RTT) / ~473 ms (300 ms RTT), well before 1000 ms RFC 6298 RTO.",
+        "note": "Happy Eyeballs prevents multi-second RFC 6298 SYN-timeout stalls under 100% IPv6 SYN drop.",
+        "standard": "RFC 6298 & RFC 9293",
+        "status": "CONFORMANT_FAST_RECOVERY"
+      },
+      {
+        "aspect": "Partial (50%) SYN loss packet-vs-connection attribution",
+        "chrome_observation": "50% SYN loss: 0.25 fallback at 150 ms RTT, 0.15 at 300 ms RTT; router counters verify exact packet drops.",
+        "firefox_observation": "50% SYN loss: 0.15 fallback at 150 ms RTT, 0.55 at 300 ms RTT; retransmitted IPv6 SYNs compete with CAD timer.",
+        "note": "Router nftables SYN-drop proportion does not equal connection fallback probability because TCP SYN retransmissions and CAD timers race.",
+        "standard": "RFC 8305 Section 5 & RFC 6556",
+        "status": "CONFORMANT_WITH_RETRANSMISSION_RACE"
+      }
+    ]
+  },
+  "normative_keywords_standard": "RFC 2119 / RFC 8174",
+  "schema_version": "ps028-rfc-standards-assessment-v1.2",
+  "standards_catalog": [
+    {
+      "id": "RFC 8305",
+      "key_requirements": [
+        "Section 3 / 4: Issue AAAA and A DNS queries concurrently; wait up to Resolution Delay (50 ms) for AAAA if A arrives first.",
+        "Section 5: Initiate IPv6 first; wait Connection Attempt Delay (recommended 250 ms, min 10 ms, max 2000 ms) before starting IPv4."
+      ],
+      "status": "Published RFC (Proposed Standard)",
+      "title": "Happy Eyeballs Version 2: Better Connectivity Using Concurrency"
+    },
+    {
+      "id": "RFC 6555",
+      "key_requirements": [
+        "Section 4.1 / 5.5: Recommended 150-300 ms fallback delay without formal DNS Resolution Delay separation."
+      ],
+      "status": "Published RFC (Obsolete)",
+      "title": "Happy Eyeballs: Success with Dual-Stack Hosts (v1, obsoleted by RFC 8305)"
+    },
+    {
+      "id": "RFC 6556",
+      "key_requirements": [
+        "Section 3 / 4: Measure dual-stack connection setup time and fallback behavior under controlled blackhole/delay conditions."
+      ],
+      "status": "Published RFC (Informational)",
+      "title": "Testing Eyeballs Happiness"
+    },
+    {
+      "id": "RFC 6724",
+      "key_requirements": [
+        "Section 2.1 / 6: Prefer native IPv6 over IPv4 in destination address sorting before connection racing."
+      ],
+      "status": "Published RFC (Proposed Standard)",
+      "title": "Default Address Selection for Internet Protocol Version 6 (IPv6)"
+    },
+    {
+      "id": "RFC 6298",
+      "key_requirements": [
+        "Section 2 / 5: Initial RTO = 1.0 s (Linux TCP_SYN_RETRIES / exponential backoff) on unacknowledged SYN."
+      ],
+      "status": "Published RFC (Proposed Standard)",
+      "title": "Computing TCP's Retransmission Timer"
+    },
+    {
+      "id": "RFC 9293",
+      "key_requirements": [
+        "Section 3.5: Three-way handshake (SYN, SYN-ACK, ACK) and SYN retransmission state machine."
+      ],
+      "status": "Published RFC (Internet Standard)",
+      "title": "Transmission Control Protocol (TCP)"
+    },
+    {
+      "id": "draft-ietf-happy-happyeyeballs-v3-04",
+      "key_requirements": [
+        "Pinned specification baseline for PS-028 experimental design."
+      ],
+      "status": "Historical Pinned Internet-Draft (2026-07-02; NOT a published RFC)",
+      "title": "Happy Eyeballs Version 3: Better Connectivity Using Concurrency (Historical Pinned)"
+    },
+    {
+      "id": "draft-ietf-happy-happyeyeballs-v3-06",
+      "key_requirements": [
+        "Extends Happy Eyeballs concurrency to SVCB/HTTPS records and QUIC/HTTP3 racing; unassessed in HTTP/1.1 TCP lab."
+      ],
+      "status": "Active Internet-Draft in WG Last Call (2026-11-26 / 2026-11-27; NOT a published RFC)",
+      "title": "Happy Eyeballs Version 3: Better Connectivity Using Concurrency (Active WG Last Call)"
+    }
+  ]
+}

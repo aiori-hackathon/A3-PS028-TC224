@@ -19,7 +19,7 @@ Every quantitative figure in this ledger is anchored to committed release datase
 ## 2. Original PS-028 Laboratory & Comparative Research (`S0–S6`, `N0–N2`)
 
 - **Three-Namespace Linux Emulation**: Client (`ps028-cl`), Router/DNS (`ps028-rt`), and dual-stack Nginx Server (`ps028-sv`) connected with deterministic `tc netem` RTT/delay and `nftables` packet-level SYN drop, orchestrated by a fail-closed privileged helper with transactional installation and baseline restoration.
-- **Seven Controlled Scenarios (`S0–S6`)**: Baseline dual-stack (`S0`), IPv6 blackhole (`S1`), IPv6 TCP RST (`S2`), high IPv6 RTT (`S3`), DNS AAAA +300 ms delay (`S4`), 50% IPv6 SYN loss (`S5`), and DNS AAAA +500 ms delay (`S6`).
+- **Seven Controlled Scenarios (`S0–S6`)**: Baseline dual-stack (`S0`), IPv6 blackhole (`S1`), IPv6 TCP RST (`S2`), `150 ms` IPv6 RTT (`S3`), `600 ms` IPv6 RTT with symmetric `300 ms` IPv6 directional delays / `20 ms` IPv4 RTT / `0 ms` DNS delay (`S4`), `50%` IPv6 SYN loss (`S5`), and DNS `AAAA` `+500 ms` delay (`S6`).
 - **Comparative Reproducibility (`publications/comparative-research-v1.0.0/`)**:
   - Historical fallback: `126/280` (`45.00%`); Partner fallback: `125/280` (`44.64%`).
   - `12/14` scenario–browser cells exhibit identical observed fallback proportions; overall fallback difference `-0.36` percentage points (Newcombe-Wilson 95% CI `[-8.54, +7.83]` pp; Fisher exact `p = 1.0`).
@@ -28,7 +28,7 @@ Every quantitative figure in this ledger is anchored to committed release datase
 
 ---
 
-## 3. N3 Multidimensional Happy Eyeballs Findings (`n3-v1.1`)
+## 3. N3 Multidimensional Happy Eyeballs Findings (`n3-v1.2`)
 
 Across `70` randomized blocks (`1,020` eligible observations, `1,022` physical attempts, `100%` valid PCAPs and `capture_loss=false`, `2` N3.5 initial attempts failed closed on transient wrapper provenance mismatch and recovered on attempt 2):
 

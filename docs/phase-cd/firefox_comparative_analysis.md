@@ -86,3 +86,18 @@ To preserve scientific rigor, the substantial environmental differences between 
 The empirical findings from PS-028 campaign `ps028-a10-live-20261030-01` qualitatively confirm and extend the observations published by Sattler et al. (IMC 2025):
 1. Mozilla Firefox's networking architecture demonstrates disciplined adherence to the RFC 8305 Section 5 mandatory inter-attempt floor ($\ge 10\text{ ms}$), distinguishing its behavior from Chromium's aggressive sub-millisecond RST retry dynamics.
 2. In controlled stub-resolver environments, modern browsers continue to prioritize dual-stack IPv6 preference over Informative 50ms Resolution Delay pacing recommendations.
+
+---
+
+## 6. Longitudinal Extension: Partner Firefox 159 (Dec 2026) and N3 Firefox 162 (`n3-v1.2`)
+
+Following the October 2026 baseline above, two additional Firefox populations were observed under controlled PS-028 laboratory conditions (kept strictly separate due to host, OS/kernel, and browser-version differences):
+
+| Population | Firefox Build | Environment | Observed Fallback / Crossover Behavior |
+|---|---|---|---|
+| **Sattler et al. (IMC 2025)** | `132.0` | Native Linux/macOS/Windows, public dual-stack proxies | ~`250 ms` S1 median CAD; `>= 10 ms` S2 pacing; variable Resolution Delay |
+| **October 2026 Historical** (`ps028-a10-live-20261030-01`) | `159.0` | 3-namespace WSL2/Ubuntu 24.04 (`n2-v1.2`) | S1 median CAD `396.960 ms`; S2 `160.425 ms` (`0/20 < 10 ms`); S4 `397.94 ms` (`19/20`); S6 `0/20` fallback |
+| **December 2026 Partner** (`ps028-jarvis-fa673da-20261203T075250Z`) | `159.0` | `JARVIS` 3-namespace lab (`publications/comparative-research-v1.0.0/`) | Identical cell fallback rates in `12/14` N2 cells; S4 median CAD `483.04 ms` (`+85.10 ms` vs October, BH `q = 0.016408` across 8 eligible cells) |
+| **N3 Confirmatory** (`research/release-data/n3-v1.2/`) | `162.0` (`OBSERVED_RUNTIME_ELF`) | Controlled WSL2/Ubuntu 24.04 (`1,020` eligible slots) | N3.3 crossover bracket **`400–425 ms`** (`0/30` at `400 ms`, `17/30` at `425 ms`), interpolated **`422.06 ms`** (95% CI `[417.05, 430.26] ms`), `+109.56 ms` above Chrome `157.0.8103.50` (`312.50 ms`); N3.4 at `300 ms` RTT shifted `0/20 -> 3/20 -> 20/20` across `0/100/250 ms` `AAAA` delay |
+
+> **Qualification (Rule R7 & External Measurement Boundary):** Differences across Firefox `132.0`, `159.0`, and `162.0` reflect distinct testbed architectures, resolver configurations, and host environments; they do **not** prove an internal browser algorithm change, and externally observed CAD / crossover estimates must **not** be equated with undocumented internal browser timer constants.

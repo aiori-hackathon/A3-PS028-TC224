@@ -31,4 +31,8 @@ lab/trials/
 lab/campaigns/campaign-20261028*
 lab/campaigns/*/.campaign.lock
 
+# Generated Repomix repository snapshots (do not commit)
+/repomix-output.txt
+/repomix-output.xml
+
 

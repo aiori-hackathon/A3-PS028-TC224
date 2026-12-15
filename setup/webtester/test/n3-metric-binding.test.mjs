@@ -7,10 +7,10 @@ import {
   getCellMetricBinding,
 } from '../src/lib/research/n3-metric-helpers.ts';
 
-test('1. All 42 genuine N3 v1.1 cells reconcile ipv4_count == qualified_fallback', () => {
+test('1. All 42 genuine N3 v1.2 cells reconcile ipv4_count == qualified_fallback and timing medians', () => {
   const bundlePath = path.resolve(
     process.cwd(),
-    '../../research/release-data/n3-v1.1/n3_observatory_bundle.json'
+    '../../research/release-data/n3-v1.2/n3_observatory_bundle.json'
   );
   const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8'));
   const allCells = [
@@ -21,6 +21,12 @@ test('1. All 42 genuine N3 v1.1 cells reconcile ipv4_count == qualified_fallback
   assert.equal(allCells.length, 42);
   assert.equal(doMetricsCoincideAcrossCells(allCells), true);
 
+  const calcMedian = (arr) => {
+    const s = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 === 1 ? s[mid] : Number(((s[mid - 1] + s[mid]) / 2).toFixed(2));
+  };
+
   for (const c of allCells) {
     const ipv4 = getCellMetricBinding(c, 'ipv4_prob');
     const fb = getCellMetricBinding(c, 'fallback_prob');
@@ -29,6 +35,15 @@ test('1. All 42 genuine N3 v1.1 cells reconcile ipv4_count == qualified_fallback
     assert.equal(ipv4.denominator, c.eligible);
     assert.equal(fb.denominator, c.eligible);
     assert.equal(ipv4.probability, fb.probability);
+
+    for (const metric of ['dns_to_payload_ms', 'dns_response_to_payload_ms', 't_connect_ms', 't_setup_total_ms']) {
+      if (c[metric] && c.trial_series?.[metric]?.length) {
+        assert.ok(Math.abs(c[metric].median - calcMedian(c.trial_series[metric])) <= 0.01);
+      }
+    }
+    if (c.campaign === 'N3.4' && c.a_to_aaaa_gap_ms && c.trial_series?.a_to_aaaa_gap_ms?.length) {
+      assert.ok(Math.abs(c.a_to_aaaa_gap_ms.median - calcMedian(c.trial_series.a_to_aaaa_gap_ms)) <= 0.01);
+    }
   }
 });
 

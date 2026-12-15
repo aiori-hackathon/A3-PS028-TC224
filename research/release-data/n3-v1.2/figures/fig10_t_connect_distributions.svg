@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" style="background:#fff;font-family:Arial,sans-serif">
+<text x="380.0" y="24" text-anchor="middle" font-size="13" font-weight="bold" fill="#111">Fig 10: Winning-Flow T_connect Median Across N3.3</text>
+<line x1="89.8" y1="42" x2="89.8" y2="386" stroke="#e5e7eb"/>
+<text x="89.8" y="402" text-anchor="middle" font-size="10" fill="#333">200</text>
+<line x1="247.4" y1="42" x2="247.4" y2="386" stroke="#e5e7eb"/>
+<text x="247.4" y="402" text-anchor="middle" font-size="10" fill="#333">300</text>
+<line x1="326.2" y1="42" x2="326.2" y2="386" stroke="#e5e7eb"/>
+<text x="326.2" y="402" text-anchor="middle" font-size="10" fill="#333">350</text>
+<line x1="405.0" y1="42" x2="405.0" y2="386" stroke="#e5e7eb"/>
+<text x="405.0" y="402" text-anchor="middle" font-size="10" fill="#333">400</text>
+<line x1="483.8" y1="42" x2="483.8" y2="386" stroke="#e5e7eb"/>
+<text x="483.8" y="402" text-anchor="middle" font-size="10" fill="#333">450</text>
+<line x1="720.2" y1="42" x2="720.2" y2="386" stroke="#e5e7eb"/>
+<text x="720.2" y="402" text-anchor="middle" font-size="10" fill="#333">600</text>
+<line x1="74" y1="386.0" x2="736" y2="386.0" stroke="#e5e7eb"/>
+<text x="66" y="389.0" text-anchor="end" font-size="10" fill="#333">0.00</text>
+<line x1="74" y1="300.0" x2="736" y2="300.0" stroke="#e5e7eb"/>
+<text x="66" y="303.0" text-anchor="end" font-size="10" fill="#333">112.50</text>
+<line x1="74" y1="214.0" x2="736" y2="214.0" stroke="#e5e7eb"/>
+<text x="66" y="217.0" text-anchor="end" font-size="10" fill="#333">225.00</text>
+<line x1="74" y1="128.0" x2="736" y2="128.0" stroke="#e5e7eb"/>
+<text x="66" y="131.0" text-anchor="end" font-size="10" fill="#333">337.50</text>
+<line x1="74" y1="42.0" x2="736" y2="42.0" stroke="#e5e7eb"/>
+<text x="66" y="45.0" text-anchor="end" font-size="10" fill="#333">450.00</text>
+<rect x="74" y="42" width="662" height="344" fill="none" stroke="#333"/>
+<text x="405.0" y="428" text-anchor="middle" font-size="11">Configured IPv6 RTT (ms)</text>
+<text x="18" y="214.0" text-anchor="middle" font-size="11" transform="rotate(-90 18 214.0)">T_connect Median (ms)</text>
+<polyline fill="none" stroke="#1f77b4" stroke-width="2.2" points="89.8,232.7 247.4,156.2 286.8,370.2 326.2,370.2 365.6,370.2 405.0,370.2 444.4,370.2 483.8,370.2 720.2,370.2"/>
+<circle cx="89.8" cy="232.7" r="3.5" fill="#1f77b4"/>
+<circle cx="247.4" cy="156.2" r="3.5" fill="#1f77b4"/>
+<circle cx="286.8" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="326.2" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="365.6" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="405.0" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="444.4" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="483.8" cy="370.2" r="3.5" fill="#1f77b4"/>
+<circle cx="720.2" cy="370.2" r="3.5" fill="#1f77b4"/>
+<polyline fill="none" stroke="#d62728" stroke-width="2.2" points="89.8,232.9 247.4,156.4 286.8,137.4 326.2,118.3 365.6,99.1 405.0,80.1 444.4,370.5 483.8,370.5 720.2,370.5"/>
+<circle cx="89.8" cy="232.9" r="3.5" fill="#d62728"/>
+<circle cx="247.4" cy="156.4" r="3.5" fill="#d62728"/>
+<circle cx="286.8" cy="137.4" r="3.5" fill="#d62728"/>
+<circle cx="326.2" cy="118.3" r="3.5" fill="#d62728"/>
+<circle cx="365.6" cy="99.1" r="3.5" fill="#d62728"/>
+<circle cx="405.0" cy="80.1" r="3.5" fill="#d62728"/>
+<circle cx="444.4" cy="370.5" r="3.5" fill="#d62728"/>
+<circle cx="483.8" cy="370.5" r="3.5" fill="#d62728"/>
+<circle cx="720.2" cy="370.5" r="3.5" fill="#d62728"/>
+<rect x="86" y="54" width="220" height="48" fill="#fff" fill-opacity="0.9" stroke="#ccc"/>
+<line x1="94" y1="65" x2="112" y2="65" stroke="#1f77b4" stroke-width="2.2"/>
+<text x="118" y="69" font-size="10">Chrome</text>
+<line x1="94" y1="83" x2="112" y2="83" stroke="#d62728" stroke-width="2.2"/>
+<text x="118" y="87" font-size="10">Firefox</text>
+</svg>

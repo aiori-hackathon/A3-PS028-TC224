@@ -17,9 +17,9 @@ This directory consolidates the accepted **N0–N3** scientific, statistical, in
 | [`protocol-traceability.md`](./protocol-traceability.md) | Official IETF/RFC Editor reconciliation (`RFC 6555`, `RFC 6556`, `RFC 8305`, `RFC 9293`, `draft-ietf-happy-happyeyeballs-v3-04` vs `-06`), specification-to-measurement matrix, and AIORI PS-028 problem statement traceability status. |
 | [`reproducibility-guide.md`](./reproducibility-guide.md) | Portable offline CLI workflows for v1.0.0 publication, N1.1, N1.2-C, B1, B2, B3, and references to accepted live runbooks. |
 | [`research-limitations.md`](./research-limitations.md) | Explicit scientific, statistical, instrumentation, and external-validity limitations. |
-| [`future-acquisition-instrumentation.md`](./future-acquisition-instrumentation.md) | Future recorder & capture instrumentation specification required prior to N3/N4 live acquisitions (design specification only; not implemented). |
-| [`frontend-data-dictionary.md`](./frontend-data-dictionary.md) | Data dictionary for future N2 Comparative Research Dashboard integration, sanitization exclusions, and outstanding N2 stale downloadable exporter task. |
-| [`RELEASE_NOTES_N2.5.md`](./RELEASE_NOTES_N2.5.md) | Frozen N2.5 production release notes: approved `v1.2` dataset (`research/release-data/n2-v1.2/`), recorded browser versions, release build/CI contract, and deferred N3–N9 roadmap. |
+| [`future-acquisition-instrumentation.md`](./future-acquisition-instrumentation.md) | Recorder & capture instrumentation specification originally authored in N1.5 and subsequently implemented in `N3.1-A` (`lab/capture_telemetry.py`, `lab/privileged_helper.py`). |
+| [`frontend-data-dictionary.md`](./frontend-data-dictionary.md) | Data dictionary for N2 Comparative Research Dashboard integration (`n2-v1.2`). |
+| [`RELEASE_NOTES_N2.5.md`](./RELEASE_NOTES_N2.5.md) | Frozen N2.5 production release notes (`research/release-data/n2-v1.2/`); N3 was subsequently completed in `research/release-data/n3-v1.2/`, while N4–N9 remain deferred. |
 
 ---
 
